@@ -984,6 +984,7 @@ impl Pane {
     /// First batch of a folder: switch to it (history, address, title).
     fn install(&self, mut l: listing::Listing, to: &Path, record: bool) {
         let order = self.0.orders.get(to);
+        let same = to == self.path();
         let new_order;
         let shown = {
             let mut st = self.0.state.borrow_mut();
@@ -1005,7 +1006,11 @@ impl Pane {
         self.0.trouble.take();
         self.0.live.set(false);
         *self.0.watch.borrow_mut() = None;
-        self.keep_focus(|| self.0.model.replace(l));
+        if same {
+            self.keep_selection(|m| m.replace(l));
+        } else {
+            self.keep_focus(|| self.0.model.replace(l));
+        }
         if new_order {
             self.show_arrow(order);
         }
@@ -1125,11 +1130,17 @@ impl Pane {
             (r, watch)
         });
         let mut installed = false;
+        // A refresh swaps the rows once, when all are read. Going through a short first screen
+        // would lose the selection and the place in the list.
+        let refresh = !record && to == self.path() && !self.0.model.list().is_empty();
+        let mut fresh = None;
         while let Some(batch) = brx.next().await {
             if self.0.state.borrow().generation != generation {
                 return; // superseded; dropping brx also stops the reader
             }
-            if installed {
+            if refresh {
+                fresh = Some(batch);
+            } else if installed {
                 // Test hook: widen the window between batches so a script can interact.
                 if let Some(ms) = std::env::var("FM_TEST_BATCH_DELAY_MS")
                     .ok()
@@ -1159,6 +1170,11 @@ impl Pane {
         }
         self.0.busy.set(false);
         self.count_soon();
+        // Not after an error: part of a folder must not replace all of it.
+        if let Some(all) = fresh.filter(|_| matches!(r, Ok(Ok(true)))) {
+            installed = true;
+            self.install(all, &to, record);
+        }
         match r {
             Ok(Ok(true)) => {
                 if !installed {
@@ -1258,6 +1274,7 @@ fn toolbar() -> gtk::Box {
         ("Undo", "win.undo"),
         ("Refresh", "win.refresh"),
         ("Delete permanently", "win.delete"),
+        ("Properties", "win.properties"),
     ];
     b.append(&look::menu_button(
         "fm-ellipsis-symbolic",

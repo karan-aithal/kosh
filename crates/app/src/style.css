@@ -73,3 +73,8 @@ entry:focus-within { border-color: @accent; outline: 1px solid @accent; }
 list { background: @page; color: @ink; }
 .picker row { padding: 8px 10px; border-radius: 7px; margin: 1px 4px; }
 .picker row:selected { background: @picked; color: @ink; }
+
+.props { padding: 16px 18px; }
+.props .heading { font-weight: bold; }
+.props .dim-label { color: @dim; opacity: 1; }
+.props .monospace { font-family: monospace; font-size: 0.92em; }

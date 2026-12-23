@@ -36,9 +36,11 @@ use std::{
 };
 
 mod folders;
+mod perms;
 mod queue;
 mod trash;
 pub use folders::Folders;
+pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
 pub use trash::TrashCfg;
 

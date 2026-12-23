@@ -50,6 +50,7 @@ pub const ACTIONS: &[Action] = &[
     act("undo", "Undo", "<Control>z", true, |a| a.with_ops("Undo", |o| o.undo())),
     act("copy-path", "Copy path", "<Shift><Control>c", true, |a| a.copy_path()),
     act("open-tab", "Open in new tab", "<Control>Return", true, App::open_in_tabs),
+    act("properties", "Properties", "<Alt>Return", true, crate::props::open),
     act("menu", "Open the menu", "<Shift>F10", true, |a| a.with_pane(|p| a.popup_menu(p, None))),
     act("back", "Back", "<Alt>Left", false, |a| a.with_pane(|p| p.back())),
     act("forward", "Forward", "<Alt>Right", false, |a| a.with_pane(|p| p.forward())),

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-22.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-24.
 
 | Task | State |
 |---|---|
@@ -23,8 +23,9 @@
 | P1-16 | rename and new folder done; new file, duplicate and link not |
 | P1-17 | trash and undo done; no trash view |
 | P1-19 | undo done; no redo, no history list |
-| P1-21 | written, compiled, NOT TESTED: see "Tests moved to the end" |
-| P1-22, 24, 25 | not started |
+| P1-21 | done; short test on X11 passed 2026-12-23, the rest is in "Tests moved to the end" |
+| P1-22 | done; tried once by hand on a small folder, the rest is in "Tests moved to the end". Not undoable |
+| P1-24, 25 | not started |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
 | P1-26 | default app only |
 
@@ -226,12 +227,18 @@ From before:
 - P0-04 on Wayland, P0-05 other drives, P0-07 SSH check, P0-08 CI, P0-09 owner's impression.
 - Crash test 100 times; full disk, read-only, pulled drive; 100 quick folder switches; filter time per key; idle CPU for 60 s; ejecting a real USB stick; screen reader.
 
-P1-21, clipboard and drag and drop:
-- Unit tests for `share::encode` and `parse`: odd names, percent signs, newlines, invalid UTF-8, web links, other hosts, empty and damaged lists.
-- Copy, cut and paste both ways with GNOME Files; cut pastes once; text on the clipboard; a sender that never answers.
-- Drag out and in, X11 and Wayland: whether a drag starts at all from a row, several files at once, plain drop moves on one drive and copies to another, Ctrl and Shift, folder rows, sidebar, Drop Stack, folder into itself, the same folder.
+P1-21, clipboard and drag and drop. Passed by script on X11 (Xvfb) on 2026-12-23, with odd names (newline, percent sign, markup, invalid UTF-8): drag of one and of several files, move on one drive, copy to another, Ctrl, Shift, onto a folder row, a folder into itself, Drop Stack, to another process; copy both ways with GNOME Files 42; cut pastes once; paste beside the original; cut and paste in the same folder; web links left out; a sender that does not answer does not freeze the window. Still open:
+- Unit tests for `share::encode` and `parse`, also with damaged lists.
+- Wayland. Drag from and to GNOME Files and other programs. Cut (not copy) with GNOME Files. Dropping on the sidebar.
+- A very quick drop on a folder copies instead of moving, because the drive is not known yet. Safe, but not what was asked for.
 - A sender that deletes its files after a "move" drop: our copying happens later, so check that nothing is lost.
-- Paste beside the original makes a second copy; cut and paste in the same folder does nothing.
+- `GLib-GIO-CRITICAL check_unclosed` was logged in 2 of about 25 runs. Cause unknown.
+
+Refresh now swaps the rows once and keeps the selection (found by the test above: Ctrl+X after a paste did nothing, and the older copy was pasted again). Test: place in the list after F5 in a long folder, folder that vanishes or fails halfway, speed on 500,000 files.
+
+P1-22, properties. Seen working once: details, mixed boxes, recursive change of 4 items with links skipped, all three checksums equal to the system tools. Still open:
+- Unit tests for `ops::count` and `ops::change`: links to outside, items swapped while running, other owners, FAT, other drives inside, setuid kept, taking away one's own access, very deep folders.
+- Box to compare a checksum, big file, closing the window halfway, a file that changes meanwhile, a link, a pipe, `/`, 500,000 selected files.
 
 New window:
 - All file work and focus checks from the window of P1-01 again, now with tabs in both panes; session with both panes; closing the last right tab; Alt+1 to 9 in each half; changed keys reach both.

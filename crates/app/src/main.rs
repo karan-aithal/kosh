@@ -5,6 +5,7 @@ mod look;
 mod model;
 mod pane;
 mod picker;
+mod props;
 mod share;
 mod sidebar;
 
@@ -313,7 +314,7 @@ impl App {
     fn popup_menu(&self, pane: &Pane, at: Option<(f64, f64)>) {
         let any = !pane.selected().is_empty();
         let menu = gio::Menu::new();
-        let groups: [&[&str]; 4] = [
+        let groups: [&[&str]; 5] = [
             if any { &["open", "open-tab"] } else { &[] },
             if any {
                 &["cut", "copy", "paste", "copy-path"]
@@ -326,6 +327,7 @@ impl App {
                 &["new-folder", "undo", "refresh", "hidden"]
             },
             if any { &["trash", "delete"] } else { &[] },
+            &["properties"],
         ];
         for ids in groups {
             let part = gio::Menu::new();
@@ -631,7 +633,8 @@ impl App {
     fn copy_sel(self: &Rc<Self>, cut: bool) {
         let items = self.current().map_or(vec![], |p| p.selected());
         if items.is_empty() {
-            return;
+            // Said aloud, because an earlier copy is still there and would be pasted.
+            return self.say("Nothing is selected");
         }
         let app = self.clone();
         glib::spawn_future_local(async move {
