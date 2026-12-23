@@ -10,6 +10,7 @@ mod pane;
 mod picker;
 mod prefs;
 mod props;
+mod session;
 mod share;
 mod sidebar;
 mod sides;
@@ -24,7 +25,6 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex},
@@ -1325,37 +1325,70 @@ impl App {
         }
     }
 
-    fn save_session(&self) {
-        // Paths end with a zero byte; one more zero byte starts the right half.
-        let mut out = Vec::new();
-        for (i, h) in self.halves.iter().enumerate() {
-            if i > 0 {
-                out.push(0);
-            }
-            for p in h.panes.borrow().iter() {
-                out.extend_from_slice(p.path().as_os_str().as_bytes());
-                out.push(0);
+    fn session(&self) -> Vec<u8> {
+        let mut tabs = vec![];
+        for (half, h) in self.halves.iter().enumerate() {
+            let front = h.book.current_page();
+            for (i, p) in h.panes.borrow().iter().enumerate() {
+                tabs.push(session::Tab {
+                    half,
+                    front: front == Some(i as u32),
+                    place: p.place_to_keep(),
+                });
             }
         }
-        let _ = std::fs::write(data_dir().join("session"), out);
+        session::encode(&session::Session {
+            right: self.at.get() == 1,
+            tabs,
+        })
+    }
+
+    /// Now and then too, because nothing tells the program that the computer shuts down.
+    fn save_session_often(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        let mut saved = vec![];
+        glib::timeout_add_seconds_local(20, move || {
+            let Some(a) = app.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let now = a.session();
+            if now != saved {
+                saved.clone_from(&now);
+                gio::spawn_blocking(move || session::write(&session_file(), &now));
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Opens the tabs of the last time. All that could not be found is said at once.
+    fn restore(self: &Rc<Self>, s: session::Session, note: String) {
+        let notes = Rc::new(RefCell::new(vec![note]));
+        let mut front = [0, 0];
+        for t in s.tabs {
+            let pane = self.add_tab(t.half, &t.place.dir, false);
+            if t.front {
+                front[t.half] = self.halves[t.half].book.n_pages() - 1;
+            }
+            let (app, notes) = (Rc::downgrade(self), notes.clone());
+            glib::spawn_future_local(async move {
+                let Some(gone) = pane.restore(t.place).await else {
+                    return;
+                };
+                notes.borrow_mut().push(gone);
+                if let Some(a) = app.upgrade() {
+                    a.say(notes.borrow().join("\n").trim());
+                }
+            });
+        }
+        for (h, i) in self.halves.iter().zip(front) {
+            h.book.set_current_page(Some(i));
+        }
+        self.at.set(usize::from(s.right && self.is_dual()));
     }
 }
 
-fn load_session() -> [Vec<PathBuf>; 2] {
-    let all = std::fs::read(data_dir().join("session")).unwrap_or_default();
-    let mut halves = [vec![], vec![]];
-    let mut at = 0;
-    for s in all.split(|&b| b == 0) {
-        if s.is_empty() {
-            at = 1;
-            continue;
-        }
-        let p = PathBuf::from(std::ffi::OsString::from_vec(s.to_vec()));
-        if p.is_dir() {
-            halves[at].push(p);
-        }
-    }
-    halves
+fn session_file() -> PathBuf {
+    data_dir().join("session")
 }
 
 fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
@@ -1662,6 +1695,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         let book = &a.half().book;
         if i < book.n_pages() as i32 {
             book.set_current_page(Some(i as u32));
+            a.with_pane(|p| p.focus_list()); // or a toolbar button would get the keys
         }
     });
     win.add_action(&action);
@@ -1679,38 +1713,41 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     }
     state.apply_keys();
 
-    let [mut left, right] = match (&arg, bench) {
-        (Some(p), _) => [vec![p.clone()], vec![]],
-        (None, false) => load_session(),
-        _ => Default::default(),
+    let mut before = match &arg {
+        None if !bench => session::decode(&std::fs::read(session_file()).unwrap_or_default()),
+        _ => session::Session::default(),
     };
-    if left.is_empty() {
-        left.push(glib::home_dir());
+    if !before.tabs.iter().any(|t| t.half == 0) {
+        before.tabs.push(session::Tab {
+            half: 0,
+            front: true,
+            place: pane::Place {
+                dir: arg.clone().unwrap_or_else(glib::home_dir),
+                ..Default::default()
+            },
+        });
     }
-    let first = left[0].clone();
-    let mut panes = Vec::new();
-    for p in &left {
-        panes.push(state.add_tab(0, p, !bench));
-    }
-    for p in &right {
-        state.add_tab(1, p, true);
-    }
-    for h in &state.halves {
-        h.book.set_current_page(Some(0));
-    }
-    state.at.set(0);
-    state.sync();
-    // Only now: opening a folder clears the message before it.
-    state.tell_prefs(note.clone());
+    let first = before.tabs[0].place.dir.clone();
+    let mut start_note = note.clone();
     if !notes.is_empty() {
         eprintln!("{}", notes.join("\n"));
-        let m = format!("Recovered after an interrupted run: {}\n{note}", notes[0]);
-        state.say(m.trim_end());
+        start_note = format!("Recovered after an interrupted run: {}\n{note}", notes[0]);
+    }
+    let bench_pane = bench.then(|| state.add_tab(0, &first, false));
+    if !bench {
+        state.restore(before, start_note.clone());
+    }
+    state.sync();
+    // Only now: opening a folder clears the message before it.
+    state.tell_prefs(note);
+    if !notes.is_empty() {
+        state.say(start_note.trim_end());
     }
     if !bench {
+        state.save_session_often();
         let a = state.clone();
         win.connect_close_request(move |_| {
-            a.save_session();
+            let _ = session::write(&session_file(), &a.session());
             glib::Propagation::Proceed
         });
     }
@@ -1718,8 +1755,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     // So that the file keys work without a click first.
     state.with_pane(|p| p.focus_list());
 
-    if bench {
-        let pane = panes.remove(0);
+    if let Some(pane) = bench_pane {
         let win = win.clone();
         glib::spawn_future_local(async move {
             glib::timeout_future(std::time::Duration::from_millis(300)).await;

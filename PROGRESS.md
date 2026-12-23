@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-07, 12.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open part of P1-12, then the phase 1 gate.
 
 | Task | State |
 |---|---|
@@ -14,7 +14,7 @@
 | P1-01 | done, see "Window" below; "drive removed" and "server offline" states are not there |
 | P1-02, 03, 04, 06, 08 | done; not checked: 100 quick switches (P1-03), filter time per key (P1-06) |
 | P1-05 | done, see "Address and history of places (P1-05)" at the end |
-| P1-07 | tabs and sort restored; the second pane, scroll position and nearest parent are not |
+| P1-07 | done, see "Restart (P1-07)" at the end |
 | P1-09 | done except that plugging and ejecting a real USB stick was not tried |
 | P1-10 | done |
 | P1-11 | done, see "Grid, columns, pictures" below; pictures only from the desktop's own cache until the worker exists (phase 2) |
@@ -315,3 +315,18 @@ New window:
 
 - 2026-12-23: development goes on in `main`. The four icon pictures (`crates/app/icons/*x*/apps/`) are not in it, nor in its history, because their author and licence are not known. They stay on the owner's computer and are ignored by git; without them the program uses the system's file manager icon and the settings do not offer a choice.
 - The old local branch `master` still contains the pictures: never push it. Commit numbers quoted above are those of `master`.
+
+## Restart (P1-07)
+
+- `session.rs`: tabs of both panes, the front tab of each, the pane used last, scroll position and the item with the focus. Saved at closing and, if something changed, every 20 seconds, because nothing announces a shutdown. The file of the previous version is still read.
+- A folder that is gone opens its nearest parent, with one notice for all of them. Folders are looked for off the UI thread, so a sleeping drive does not hold up the window.
+- A tab in the background gets its scroll position when it is first shown.
+- Alt+1 to 9 now puts the focus in the list; before, a toolbar button had it and file keys did nothing.
+- Tried 2026-12-23 in a hidden window: closing, `kill -9`, both panes, missing folder, old session file.
+- Not kept: a whole selection, the columns view, hidden files shown for one tab only, window size. Two windows open at once overwrite each other's session, and starting with a folder on the command line replaces it.
+- Not tried: a real shutdown, a folder on an unplugged drive or hanging server, grid view, very large folders.
+
+## GitHub
+
+- First run of the checks, 2026-12-23: build, clippy, all tests (with the 3 live-update tests that cannot start on the owner's computer) and the window under Xvfb passed. `cargo deny` failed because our crates counted as published ones; they now say `publish = false`. Not yet run again.
+- `LICENSE`: text of the GPL, version 3.

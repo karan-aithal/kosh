@@ -3,6 +3,7 @@ name = "app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 [dependencies]
 listing = { path = "../listing" }
 ops = { path = "../ops" }

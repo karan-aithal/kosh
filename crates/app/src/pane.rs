@@ -269,14 +269,14 @@ impl Orders {
 }
 
 /// A folder that was open and how it was left.
-#[derive(Clone, Default)]
-struct Place {
-    dir: PathBuf,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
+    pub dir: PathBuf,
     /// The row to go to there. An empty name means the first.
-    item: Option<Vec<u8>>,
+    pub item: Option<Vec<u8>>,
     /// Select it too.
-    select: bool,
-    scroll: Option<f64>,
+    pub select: bool,
+    pub scroll: Option<f64>,
 }
 
 /// What a load means for back and forward.
@@ -706,6 +706,16 @@ impl Pane {
                 Pane(p).pictures_soon();
             }
         });
+        let weak = Rc::downgrade(&pane.0);
+        pane.0.scroll.connect_map(move |_| {
+            if let Some(p) = weak
+                .upgrade()
+                .map(Pane)
+                .filter(|p| !p.0.busy.get() && p.0.model.n_items() > 0)
+            {
+                p.arrive(true);
+            }
+        });
         // In the columns view Left goes to the folder above, Right into the selected one.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1016,6 +1026,44 @@ impl Pane {
         });
     }
 
+    /// As `place`, or where this tab was about to go: one that was never in front since the
+    /// start has not scrolled yet.
+    pub fn place_to_keep(&self) -> Place {
+        let coming = self.0.arrival.borrow().clone();
+        coming
+            .filter(|c| c.dir == self.path() && c.item.as_ref().is_none_or(|i| !i.is_empty()))
+            .unwrap_or_else(|| self.place())
+    }
+
+    /// Opens a folder of the last time as it was left, or else the nearest one above it. Then
+    /// the answer says so.
+    pub async fn restore(&self, place: Place) -> Option<String> {
+        *self.0.arrival.borrow_mut() = Some(place.clone());
+        let dir = place.dir.clone();
+        // Not on the UI thread: a drive may be asleep or a server gone.
+        let near =
+            gio::spawn_blocking(move || dir.ancestors().find(|a| a.is_dir()).map(Path::to_owned));
+        let near = near.await.ok().flatten().unwrap_or(place.dir.clone());
+        if self.0.state.borrow().generation > 0 {
+            return None; // went somewhere else meanwhile
+        }
+        let gone = (near != place.dir).then(|| {
+            format!(
+                "{} was not found, so {} is open",
+                place.dir.display(),
+                near.display()
+            )
+        });
+        if gone.is_some() {
+            let mut st = self.0.state.borrow_mut();
+            st.path.clone_from(&near);
+            st.visited[0].dir.clone_from(&near);
+            self.0.arrival.take();
+        }
+        self.load(near, Go::New).await;
+        gone
+    }
+
     fn expect(&self, dir: &Path, name: Vec<u8>) {
         *self.0.arrival.borrow_mut() = Some(Place {
             dir: dir.to_owned(),
@@ -1090,8 +1138,8 @@ impl Pane {
             Some(name) if name.is_empty() => (all_read && self.0.model.n_items() > 0).then_some(0),
             Some(name) => self.0.model.list().position_of(name),
         };
-        // The first rows are too few to scroll in.
-        if !all_read && (at.is_none() || wanted.scroll.is_some()) {
+        // The first rows are too few to scroll in, and a tab in the background has no height.
+        if !self.0.scroll.is_mapped() || !all_read && (at.is_none() || wanted.scroll.is_some()) {
             return;
         }
         self.0.arrival.take();
