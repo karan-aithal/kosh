@@ -154,7 +154,7 @@ fn looks_inside_files() {
     let go = AtomicBool::new(false);
     let (all, more) = lines(&t.0.join("a/one"), &q("needle"), 9, &go).unwrap();
     let got: Vec<_> = all.iter().map(|l| (l.number, l.marks.len())).collect();
-    assert_eq!((got, more), (vec![(2, 2), (4, 1)], false));
+    assert_eq!((got, more), (vec![(Some(2), 2), (Some(4), 1)], false));
     assert!(lines(&t.0.join("a/one"), &q("needle"), 1, &go).unwrap().1);
     assert!(lines(&t.0.join("picture"), &q("needle"), 9, &go).is_err());
     assert!(lines(&pipe, &q("needle"), 9, &go).is_err());

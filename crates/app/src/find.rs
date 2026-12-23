@@ -495,7 +495,7 @@ fn words(r: &Report, inside: bool) -> String {
         };
         return match r.not_text {
             0 => text,
-            n => format!("{text}, {} without plain text left out", number(n)),
+            n => format!("{text}, {} without text left out", number(n)),
         };
     }
     match r.end {

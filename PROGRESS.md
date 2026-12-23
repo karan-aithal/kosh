@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-09, text from PDF and Office files inside the worker.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-10, a cache for the text of documents.
 
 | Task | State |
 |---|---|
@@ -36,7 +36,8 @@
 | P2-05 | done, see "Search inside files (P2-05)" at the end |
 | P2-06 | done, see "Results as a tree (P2-06)" at the end. "By file" is not a view of its own: the flat list is one row per file, with the lines of the selected one below |
 | P2-07 | done for names and contents |
-| P2-08 | done, see "The worker (P2-08)" at the end. The window does not use it yet: that is P2-09 |
+| P2-08 | done, see "The worker (P2-08)" at the end |
+| P2-09 | done, see "PDF and Office files (P2-09)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -387,7 +388,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 
 ## Search inside files (P2-05)
 - `crates/search/src/inside.rs`, with `grep-searcher`, `grep-regex`, `grep-matcher` (ripgrep's own libraries). `Query.inside` chooses between names and contents; walk, filters, limits, stop and endings are the same. A file is read only up to its first match. No memory-mapping. Files are opened without following links and without waiting (pipes), and only regular files are read.
-- Text is taken as typed, or as a regular expression. Files with a zero byte count as "without plain text" and are counted, not listed; this includes PDF and Office files until P2-09. Files over 256 MB, lines over 32 MB and unreadable files are listed as not searched.
+- Text is taken as typed, or as a regular expression. Files with a zero byte count as "without plain text" and are counted, not listed. Files over 256 MB, lines over 32 MB and unreadable files are listed as not searched.
 - "Accents matter" does nothing here and is greyed out: "é" and "e" are always different inside files.
 - Ctrl+Shift+F, or "Inside files" in the search bar. `crates/app/src/lines.rs`: below the hits, the first 500 matching lines of the selected file, read when it is selected, so nothing is stored for the other hits.
 - Compared with ripgrep 14.1.1 (`-uu -l`), same files each time: downloaded crates (3 searches: any case, exact case, regular expression), `/usr/share`, `/usr/share/doc`, `/etc`. Cancelling a search of `/usr` ended it in 3 ms (one try).
@@ -418,7 +419,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tested: one test of the tree, and by hand in a hidden window: both kinds of search, 100,000 hits in `/usr`, sorting, grid, columns, right-click menu, trashing all hits and undo. Not tested: speed, screen reader, drag and drop with folder rows, two panes.
 
 ## The worker (P2-08)
-- Crate `worker`: a program that reads one file and ends, and the library that starts it and distrusts its answer. So far it only returns plain text; PDF and Office files are P2-09.
+- Crate `worker`: a program that reads one file and ends, and the library that starts it and distrusts its answer.
 - Outside, bubblewrap: an empty, read-only world with the worker, the loader, `libc`, `libm` and `libgcc_s`. Tighter than the skill's tested command: no `/usr`, `/proc`, `/dev` or `/tmp`. No network, no environment, no other processes.
 - Inside, before the file is looked at: every descriptor above 2 closed, Landlock without any allowed path, limits (1 GB memory, 20 s of processor time, no core dump, no file writing, 3 descriptors), and 19 allowed system calls. No threads and no executable memory, both stricter than the skill asks. Anything else ends the worker.
 - The file arrives as the standard input instead of descriptor 3: the same thing, without `unsafe` code to renumber descriptors.
@@ -426,3 +427,13 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - New libraries: `seccompiler` 0.5.0 (rust-vmm, Apache-2.0 or BSD-3-Clause, 2025-03) and `landlock` 0.4.8 (MIT or Apache-2.0, 2026-11-20). `unsafe`: one call in the worker, one in its test.
 - No cgroup: the memory limit is per process, and a worker is one process.
 - Tested by `crates/worker/tests/sandbox.rs`, which plays the attacker: each attack against bubblewrap alone, the lock alone and both, and as a check of the test without either. Six protections were taken out one at a time, and the test noticed each. A cancel took 16 ms. `scripts/check-sandbox.sh`: all 7 PASS. Not tested: other processors, Ubuntu 24.04, fuzzing (needs the parsers).
+
+## PDF and Office files (P2-09)
+- "Inside files" now also finds text in PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, their templates and the forms with macros. `crates/worker/src/documents.rs`, used only by the program `worker`; the app holds none of this code (its symbols were looked through). Which files go to the worker is decided by the ending; what they are, by their content.
+- A paragraph is a line, in sheets a row is. Also read: headers, footers, notes, comments, sheet names. Not read: deleted text, formulas, PDF forms and annotations, pictures of text (such files count as "without text"). Dates in Excel files are found only as Excel's own number for them.
+- Said and listed as not searched: over 50 MB, over 20 s, password, damaged, DOC, XLS and PPT from before 2007, and files read only in part without a match in that part (over 32 MB of text, a broken page, letters the library cannot decode).
+- At most 4 workers at a time: each may take 1 GB.
+- New libraries: `pdf-extract` 0.12.1 (MIT, 2026-09-16), `zip` 9.9.0 (MIT, 2026-11-28, pinned: newer ones are under 14 days old), `quick-xml` 0.42.0 (MIT, 2026-08-22); `rangemap` held at 1.9.0 in `Cargo.lock` for the same reason. No prebuilt parts, no threads.
+- A panic in the worker used to be killed by its own lock, because the usual message asks for the number of the thread. There is no message now, so one broken page of a PDF costs only that page.
+- Tried: 213 documents that were on this computer (77 PDF, 75 OTT and others): no crash, the slowest 1.2 s. For 61 of the PDFs `pdftotext` gives words to compare. In 51 at least 95 % of them were found. Of the other 10, three are reported as read in part (such as Japanese without a letter table). In seven it goes unnoticed, so a word can be missed without a notice: accents stand beside their letter, words come apart ("h b _ f a c e"), and in two small samples of mathematical fonts most words are missing. 8,914 + 592 damaged copies of these files: no crash, no hang, at most 0.6 s. That was without bubblewrap, with the worker's own lock.
+- Tested by `crates/worker/tests/documents.rs` (each kind, damaged, password, entities, 40 MB in a small file, and a search), and by hand in a hidden window with files from LibreOffice; PDF passwords with files from Ghostscript. Not tested: files from Microsoft Office itself, real XLSX and PPTX in number, speed, the 24 hours of fuzzing of the gate.

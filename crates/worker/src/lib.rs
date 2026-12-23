@@ -18,7 +18,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
@@ -38,17 +37,27 @@ pub enum Trouble {
     Crashed,
     /// It answered nonsense.
     Nonsense,
-    /// What the worker says about the file.
+    /// What the worker says about the file, as in "is damaged".
     Refused(String),
 }
 
+/// To be read after the name of the file.
 impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Trouble::NoSandbox(why) => write!(f, "the safety sandbox isn't working: {why}"),
-            Trouble::Stopped => write!(f, "stopped"),
-            Trouble::TooLarge => write!(f, "larger than {} MB", MOST_INPUT / 1_000_000),
-            Trouble::TooSlow => write!(f, "took longer than {} seconds", MOST_TIME.as_secs()),
+            Trouble::NoSandbox(why) => {
+                write!(
+                    f,
+                    "was not read, because the safety sandbox isn't working: {why}"
+                )
+            }
+            Trouble::Stopped => write!(f, "was not read to its end"),
+            Trouble::TooLarge => write!(f, "is larger than {} MB", MOST_INPUT / 1_000_000),
+            Trouble::TooSlow => write!(
+                f,
+                "took longer than {} seconds to read",
+                MOST_TIME.as_secs()
+            ),
             Trouble::Crashed | Trouble::Nonsense => {
                 write!(f, "could not be read: it is damaged or too complicated")
             }
@@ -63,7 +72,7 @@ pub fn text(
     worker: &Path,
     file: File,
     most: u32,
-    cancel: &AtomicBool,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<(String, bool), Trouble> {
     let job = ["text".to_owned(), most.to_string()];
     let (text, cut) = ask(worker, &job, file, most, MOST_TIME, cancel)?;
@@ -93,7 +102,7 @@ pub fn ask(
     file: File,
     most: u32,
     time: Duration,
-    cancel: &AtomicBool,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, bool), Trouble> {
     let no = |why: String| Trouble::NoSandbox(why);
     // Pipes and devices could keep it waiting, and are no documents.
@@ -101,7 +110,7 @@ pub fn ask(
         .metadata()
         .map_err(|e| Trouble::Refused(e.to_string()))?;
     if !m.is_file() {
-        return Err(Trouble::Refused("not a regular file".into()));
+        return Err(Trouble::Refused("is not a regular file".into()));
     }
     if m.len() > MOST_INPUT {
         return Err(Trouble::TooLarge);
@@ -119,7 +128,7 @@ pub fn ask(
     let mut got: Vec<u8> = vec![];
     let mut part = vec![0; 64 << 10];
     loop {
-        if cancel.load(Relaxed) {
+        if cancel() {
             return Err(Trouble::Stopped);
         }
         if Instant::now() >= end {

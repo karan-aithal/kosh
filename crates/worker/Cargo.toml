@@ -11,6 +11,12 @@ rustix = { workspace = true, features = ["thread"] }
 seccompiler = "0.5"
 landlock = "0.4"
 libc = "0.2"
+# Documents. None of them may start a thread: the lock ends the program for that.
+pdf-extract = "0.12"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+quick-xml = "0.42"
+[dev-dependencies]
+search = { path = "../search" }
 [[test]]
 name = "sandbox"
 # Its own `main`: the same program plays the attacker inside the sandbox.

@@ -108,7 +108,7 @@ impl Lines {
         for l in lines {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             let number = gtk::Label::builder()
-                .label(l.number.to_string())
+                .label(l.number.map_or(String::new(), |n| n.to_string()))
                 .xalign(1.0)
                 .width_chars(5)
                 .css_classes(["number", "small"])

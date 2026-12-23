@@ -1,4 +1,5 @@
-//! Looks for text inside files, with the libraries of ripgrep.
+//! Looks for text inside files, with the libraries of ripgrep. PDF and Office files are turned
+//! into text by the worker, never here.
 use crate::Query;
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -11,8 +12,12 @@ use std::{
     fs::File,
     io::{self, Read},
     ops::Range,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Condvar, Mutex,
+    },
+    time::Duration,
 };
 
 /// Larger text files are left out, and that is reported.
@@ -23,12 +28,22 @@ const MOST_LINE: usize = 32 << 20;
 const BEFORE: usize = 60;
 const SHOWN: usize = 400;
 
+/// Read by the worker. The last three are from before 2007: it can only say so.
+const DOCUMENTS: [&str; 23] = [
+    "pdf", "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm", "pptx", "pptm", "ppsx",
+    "ppsm", "potx", "odt", "ott", "ods", "ots", "odp", "otp", "doc", "xls", "ppt",
+];
+/// Of the text of a document. Reaching it is reported.
+const MOST_TEXT: u32 = 32 << 20;
+/// Workers at a time: each may take 1 GB of memory before it is ended.
+const MOST_WORKERS: usize = 4;
+
 /// What is in one file.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Look {
     Hit,
     Nothing,
-    /// Pictures, programs, but also PDF: no plain text.
+    /// Pictures, programs, and scanned pages in a PDF: no text.
     NotText,
     /// Gone, or not a regular file any more.
     NoFile,
@@ -38,7 +53,8 @@ pub(crate) enum Look {
 /// A line with a match, shortened if it is long.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    pub number: u64,
+    /// `None` in a document, which has no lines that could be counted.
+    pub number: Option<u64>,
     pub text: String,
     /// The matches, as bytes in `text`.
     pub marks: Vec<Range<usize>>,
@@ -78,6 +94,38 @@ impl<F: FnMut(&SinkMatch) -> bool> Sink for Take<F> {
 pub(crate) struct Inside {
     text: RegexMatcher,
     searcher: Searcher,
+    worker: Option<PathBuf>,
+}
+
+/// One of the few that may run at a time.
+struct Turn;
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+impl Turn {
+    /// `None` if nobody waits for it any more.
+    fn wait(stop: &dyn Fn() -> bool) -> Option<Turn> {
+        let mut n = RUNNING.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= MOST_WORKERS {
+            if stop() {
+                return None;
+            }
+            let short = Duration::from_millis(20);
+            let woken = RUNNING.1.wait_timeout(n, short);
+            n = woken.unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *n += 1;
+        Some(Turn)
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        RUNNING.1.notify_one();
+    }
+}
+
+fn is_document(path: &Path) -> bool {
+    let ending = path.extension().and_then(|e| e.to_str());
+    ending.is_some_and(|e| DOCUMENTS.iter().any(|d| d.eq_ignore_ascii_case(e)))
 }
 
 impl Inside {
@@ -98,7 +146,11 @@ impl Inside {
             .line_number(numbers)
             .heap_limit(Some(MOST_LINE))
             .build();
-        Ok(Inside { text, searcher })
+        Ok(Inside {
+            text,
+            searcher,
+            worker: worker::beside(),
+        })
     }
 
     fn read(
@@ -113,11 +165,13 @@ impl Inside {
             Ok(f) => f,
             Err(e) => return failed(&e.into()),
         };
+        let document = is_document(path);
         match fstat(&file) {
             Ok(s) if FileType::from_raw_mode(s.st_mode) != FileType::RegularFile => {
                 return Look::NoFile
             }
-            Ok(s) if s.st_size as u64 > MOST_BYTES => {
+            // Another size holds for documents, and the worker knows it.
+            Ok(s) if !document && s.st_size as u64 > MOST_BYTES => {
                 return Look::Skipped("is larger than 256 MB".into())
             }
             Ok(_) => {}
@@ -128,6 +182,9 @@ impl Inside {
             any: false,
             binary: false,
         };
+        if document {
+            return self.document(file.into(), stop, take);
+        }
         let from = Stoppable(file.into(), stop);
         let done = self.searcher.search_reader(&self.text, from, &mut take);
         match done {
@@ -138,6 +195,42 @@ impl Inside {
             }
             Err(e) => failed(&e),
             Ok(()) if take.binary => Look::NotText,
+            Ok(()) => Look::Nothing,
+        }
+    }
+
+    fn document(
+        &mut self,
+        file: File,
+        stop: [&AtomicBool; 2],
+        mut take: Take<impl FnMut(&SinkMatch) -> bool>,
+    ) -> Look {
+        let stop = || stop.iter().any(|s| s.load(Relaxed));
+        let Some(worker) = &self.worker else {
+            return Look::Skipped(
+                "could not be read: this program does not know where it is".into(),
+            );
+        };
+        let Some(turn) = Turn::wait(&stop) else {
+            return Look::Nothing;
+        };
+        let read = worker::text(worker, file, MOST_TEXT, &stop);
+        drop(turn);
+        let (text, cut) = match read {
+            Ok(read) => read,
+            Err(e) => return Look::Skipped(e.to_string()),
+        };
+        let done = self
+            .searcher
+            .search_slice(&self.text, text.as_bytes(), &mut take);
+        match done {
+            _ if take.any => Look::Hit,
+            Err(e) => failed(&e),
+            // Not finding it means little then.
+            Ok(()) if cut => {
+                Look::Skipped("could be read only in part, and that part has no match".into())
+            }
+            Ok(()) if text.trim().is_empty() || take.binary => Look::NotText,
             Ok(()) => Look::Nothing,
         }
     }
@@ -172,20 +265,21 @@ pub fn lines(
     let look = inside.read(path, [cancel, cancel], |m| {
         more = found.len() == most;
         if !more {
-            found.push(cut(&text, m.bytes(), m.line_number().unwrap_or(0)));
+            let number = m.line_number().filter(|_| !is_document(path));
+            found.push(cut(&text, m.bytes(), number));
         }
         !more
     });
     match look {
         Look::Hit | Look::Nothing => Ok((found, more)),
-        Look::NotText => Err("This file is not plain text".into()),
+        Look::NotText => Err("There is no text in this file".into()),
         Look::NoFile => Err("This file is not there any more".into()),
         Look::Skipped(why) => Err(format!("This file {why}")),
     }
 }
 
 /// The part of a line around its first match, with everything that matches in that part.
-fn cut(matcher: &RegexMatcher, line: &[u8], number: u64) -> Line {
+fn cut(matcher: &RegexMatcher, line: &[u8], number: Option<u64>) -> Line {
     let line = line.trim_ascii_end();
     let letter = |i: usize| line.get(i).is_none_or(|b| b & 0xC0 != 0x80);
     let first = matcher.find(line).ok().flatten().map_or(0, |m| m.start());
@@ -240,7 +334,7 @@ fn lines_are_cut_and_marked() {
         ..Query::default()
     };
     let marked = |q: &Query, line: &[u8]| {
-        let l = cut(&Inside::new(q, true).unwrap().text, line, 7);
+        let l = cut(&Inside::new(q, true).unwrap().text, line, Some(7));
         let marks: Vec<String> = l.marks.iter().map(|m| l.text[m.clone()].into()).collect();
         (l.text, marks.join("|"))
     };

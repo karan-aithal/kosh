@@ -117,7 +117,7 @@ pub struct Report {
     pub hits: usize,
     /// Files and folders whose name was compared, or files that were read.
     pub looked: u64,
-    /// Files that were passed over because they hold no plain text.
+    /// Files that were passed over because they hold no text.
     pub not_text: u64,
     /// Hidden files and folders passed over. What is inside them is not counted.
     pub hidden: u64,

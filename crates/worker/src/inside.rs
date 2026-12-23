@@ -24,6 +24,9 @@ pub fn serve(job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
     if lock().is_err() {
         return 3;
     }
+    // The usual message about a panic asks for the number of the thread, which the filter forbids.
+    // Without it a job can catch a panic and go on.
+    std::panic::set_hook(Box::new(|_| {}));
     let run = || -> io::Result<()> {
         let mut out = io::stdout().lock();
         out.write_all(b"R")?;

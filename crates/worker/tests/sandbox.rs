@@ -105,10 +105,11 @@ fn main() -> ExitCode {
 fn tests(me: &Path, hello: &Path, dir: &Path) {
     let go = AtomicBool::new(false);
     let second = Duration::from_secs(5);
+    let stop = || go.load(Relaxed);
     let run = |mode: &str, what: &[&str], time| {
         let mut job = vec!["probe".to_owned(), mode.to_owned()];
         job.extend(what.iter().map(|w| (*w).to_owned()));
-        ask(me, &job, File::open(hello).unwrap(), 4999, time, &go)
+        ask(me, &job, File::open(hello).unwrap(), 4999, time, &stop)
     };
     let locked = |what: &str| run("locked", &[what], second);
 
@@ -207,7 +208,7 @@ fn tests(me: &Path, hello: &Path, dir: &Path) {
 
     // The real program.
     let real = PathBuf::from(env!("CARGO_BIN_EXE_worker"));
-    let text = |file: &Path, most| worker::text(&real, File::open(file).unwrap(), most, &go);
+    let text = |file: &Path, most| worker::text(&real, File::open(file).unwrap(), most, &stop);
     assert_eq!(text(hello, 100), Ok(("hällo".into(), false)));
     assert_eq!(
         text(hello, 2),
@@ -232,7 +233,7 @@ fn tests(me: &Path, hello: &Path, dir: &Path) {
         matches!(text(dir, 10), Err(Trouble::Refused(_))),
         "a folder"
     );
-    let gone = worker::text(&dir.join("none"), File::open(hello).unwrap(), 9, &go);
+    let gone = worker::text(&dir.join("none"), File::open(hello).unwrap(), 9, &stop);
     assert!(matches!(gone, Err(Trouble::NoSandbox(_))));
 }
 

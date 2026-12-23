@@ -6,6 +6,8 @@ license.workspace = true
 publish = false
 [dependencies]
 listing = { path = "../listing" }
+# Reads PDF and Office files in a sandbox. Nothing here takes them apart.
+worker = { path = "../worker" }
 rustix.workspace = true
 # Used only as a fast parallel walk: none of its .gitignore rules are switched on.
 ignore = "0.4"
