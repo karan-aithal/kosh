@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 use pane::{next_frame, Pane};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::OsStr,
     io,
     os::unix::ffi::{OsStrExt, OsStringExt},
@@ -29,6 +29,9 @@ struct App {
     win: gtk::ApplicationWindow,
     tabs: gtk::Notebook,
     panes: RefCell<Vec<Pane>>,
+    work: gtk::Paned,
+    second: RefCell<Option<Pane>>,
+    in_second: Cell<bool>,
     status: gtk::Label,
     stop: gtk::Button,
     ops: Arc<Mutex<ops::Ops>>,
@@ -59,6 +62,11 @@ fn rss_mb() -> u64 {
 
 impl App {
     fn current(&self) -> Option<Pane> {
+        if self.in_second.get() {
+            if let Some(p) = self.second.borrow().clone() {
+                return Some(p);
+            }
+        }
         let i = self.tabs.current_page()? as usize;
         self.panes.borrow().get(i).cloned()
     }
@@ -68,12 +76,78 @@ impl App {
     }
 
     fn reload_all(&self) {
-        for p in self.panes.borrow().iter() {
+        for p in self
+            .panes
+            .borrow()
+            .iter()
+            .chain(self.second.borrow().iter())
+        {
             p.refresh();
         }
     }
 
-    fn add_tab(self: &Rc<Self>, path: &Path, load: bool) -> Pane {
+    /// F3: show or hide a second folder pane beside the tabs.
+    fn toggle_dual(self: &Rc<Self>) {
+        if self.second.borrow_mut().take().is_some() {
+            self.work.set_end_child(gtk::Widget::NONE);
+            self.in_second.set(false);
+            return;
+        }
+        let start = self.current().map_or_else(glib::home_dir, |p| p.path());
+        let pane = self.make_pane(&start);
+        self.watch_focus(&pane, true);
+        self.work.set_end_child(Some(&pane.0.root));
+        self.work.set_position(self.work.width() / 2);
+        pane.navigate(start);
+        *self.second.borrow_mut() = Some(pane);
+    }
+
+    /// Remembers which pane was used last: keys and paste act on it.
+    fn watch_focus(self: &Rc<Self>, pane: &Pane, second: bool) {
+        let fc = gtk::EventControllerFocus::new();
+        let app = Rc::downgrade(self);
+        fc.connect_enter(move |_| {
+            if let Some(a) = app.upgrade() {
+                a.in_second.set(second);
+            }
+        });
+        pane.0.root.add_controller(fc);
+        // A click on an empty part of the pane gives no focus event, so watch clicks too.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let app = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(a) = app.upgrade() {
+                a.in_second.set(second);
+            }
+        });
+        pane.0.root.add_controller(click);
+    }
+
+    /// F6 / Shift+F6: copy or move the selection into the folder of the other pane.
+    fn send_to_other(self: &Rc<Self>, cut: bool) {
+        let Some(second) = self.second.borrow().clone() else {
+            return self.say("Press F3 to open a second pane first");
+        };
+        let tab = self
+            .tabs
+            .current_page()
+            .and_then(|i| self.panes.borrow().get(i as usize).cloned());
+        let (from, to) = if self.in_second.get() {
+            (Some(second), tab)
+        } else {
+            (tab, Some(second))
+        };
+        let (Some(from), Some(to)) = (from, to) else {
+            return;
+        };
+        let items = from.selected();
+        if !items.is_empty() {
+            self.paste_into(items, cut, to.path());
+        }
+    }
+
+    fn make_pane(self: &Rc<Self>, path: &Path) -> Pane {
         let pane = Pane::new(path);
         let app = Rc::downgrade(self);
         *pane.0.on_message.borrow_mut() = Some(Box::new({
@@ -90,11 +164,19 @@ impl App {
                 if let Some(a) = app.upgrade() {
                     let path = p.path();
                     let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy());
-                    a.tabs.set_tab_label_text(&p.0.root, &name);
+                    if a.tabs.page_num(&p.0.root).is_some() {
+                        a.tabs.set_tab_label_text(&p.0.root, &name);
+                    }
                 }
             }
         }));
         self.attach_shortcuts(&pane);
+        pane
+    }
+
+    fn add_tab(self: &Rc<Self>, path: &Path, load: bool) -> Pane {
+        let pane = self.make_pane(path);
+        self.watch_focus(&pane, false);
         self.panes.borrow_mut().push(pane.clone());
         let n = self
             .tabs
@@ -161,7 +243,10 @@ impl App {
         let (Some(p), Some((items, cut))) = (self.current(), self.clip.borrow().clone()) else {
             return;
         };
-        let dst = p.path();
+        self.paste_into(items, cut, p.path());
+    }
+
+    fn paste_into(self: &Rc<Self>, items: Vec<PathBuf>, cut: bool, dst: PathBuf) {
         let clashes: Vec<&PathBuf> = items
             .iter()
             .filter(|i| {
@@ -534,6 +619,14 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         win: win.clone(),
         tabs: tabs.clone(),
         panes: RefCell::new(vec![]),
+        work: gtk::Paned::builder()
+            .start_child(&tabs)
+            .shrink_end_child(false)
+            .resize_start_child(true)
+            .resize_end_child(true)
+            .build(),
+        second: RefCell::new(None),
+        in_second: Cell::new(false),
         status: status.clone(),
         stop: stop.clone(),
         ops: Arc::new(Mutex::new(journal)),
@@ -580,7 +673,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     bottom.append(&status);
     bottom.append(&stop);
     let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    main.append(&tabs);
+    main.append(&state.work);
     main.append(&bottom);
     let split = gtk::Paned::builder()
         .start_child(&side)
@@ -610,6 +703,9 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             let p = a.current().map_or_else(glib::home_dir, |p| p.path());
             a.add_tab(&p, true);
         }),
+        ("dual", "F3", |a| a.toggle_dual()),
+        ("send-copy", "F6", |a| a.send_to_other(false)),
+        ("send-move", "<Shift>F6", |a| a.send_to_other(true)),
         ("close-tab", "<Control>w", |a| a.close_tab()),
         ("refresh", "F5", |a| {
             if let Some(p) = a.current() {

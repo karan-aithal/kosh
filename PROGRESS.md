@@ -38,7 +38,7 @@ Done and tested:
 
 Not done yet (Phase 1 gate cannot pass without these):
 - inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
-- Dual panes (F3), grid view, columns view, Ctrl+K frequent-folder jump, per-folder remembered view/sort, sort by column.
+- Grid view, columns view, Ctrl+K frequent-folder jump, per-folder remembered view/sort, sort by column.
 - Durable queue: pause/resume/retry and queue surviving restart (journal recovers interrupted ops but pending items are lost). One conflict choice applies to the whole batch, not per kind.
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
@@ -73,3 +73,11 @@ Not done yet (Phase 1 gate cannot pass without these):
 - Tests in `crates/ops/tests/symlink.rs` (7): planted link in destination, link as replaced item, symlinked folder in source, planted staging names, destination swap race (400x2 copies while a thread flips a folder/symlink), source swap race (4000 copies), planted/loose per-drive trash. Run against the OLD path-based code, 3 of 7 FAIL (destination race wrote 5 files outside, source race copied a secret through a link, planted trash accepted); the new code passes all 7. The other 4 pass on both (the planted-staging test does not discriminate).
 - Regression: 13 ops tests pass, kill-at-random-points test passes (30 kills, 27 operations caught mid-flight, nothing lost), GUI smoke (select all, Delete, Ctrl+Z) still works.
 - Remaining limits: the first path resolution is path-based by design; the race tests are probabilistic, not proofs; hard-link/sparse handling unchanged.
+
+## Dual panes (Phase 1)
+
+Done: F3 shows or hides a second folder pane beside the tabs. The pane last clicked or focused is the active one: Ctrl+L, paste, Delete, rename, Ctrl+Z act on it. F6 copies and Shift+F6 moves the selection into the other pane's folder (same conflict dialog as paste). Second pane has its own history, filter, hidden toggle and live updates.
+
+Checked (Xvfb, scripted, release build): open pane, point it at another folder, select all on the left, F6 copies both files; select all on the right, Delete trashes them; Ctrl+Z restores them; F3 closes the pane. Clippy clean.
+
+Not done: second pane is not saved in the session file; no Tab key to switch panes (click only); no drag and drop between panes; not tried on a real Wayland or X11 desktop; Shift+F6 move and the conflict dialog from F6 not scripted.
