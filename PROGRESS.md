@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-08, the separate worker process for reading risky files, in its sandbox.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-09, text from PDF and Office files inside the worker.
 
 | Task | State |
 |---|---|
@@ -36,6 +36,7 @@
 | P2-05 | done, see "Search inside files (P2-05)" at the end |
 | P2-06 | done, see "Results as a tree (P2-06)" at the end. "By file" is not a view of its own: the flat list is one row per file, with the lines of the selected one below |
 | P2-07 | done for names and contents |
+| P2-08 | done, see "The worker (P2-08)" at the end. The window does not use it yet: that is P2-09 |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -415,3 +416,13 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Fixed on the way: the cells for size, type and date used the row number from when the row object was made. After rows came or went above, this was another file's, or past the end, which ended the program. They use the position now, as the name did.
 - Also fixed: after a refresh (F5, or a file action) no row had the keyboard, so Enter and the arrow keys did nothing. `keep_selection` gives it back to the same file.
 - Tested: one test of the tree, and by hand in a hidden window: both kinds of search, 100,000 hits in `/usr`, sorting, grid, columns, right-click menu, trashing all hits and undo. Not tested: speed, screen reader, drag and drop with folder rows, two panes.
+
+## The worker (P2-08)
+- Crate `worker`: a program that reads one file and ends, and the library that starts it and distrusts its answer. So far it only returns plain text; PDF and Office files are P2-09.
+- Outside, bubblewrap: an empty, read-only world with the worker, the loader, `libc`, `libm` and `libgcc_s`. Tighter than the skill's tested command: no `/usr`, `/proc`, `/dev` or `/tmp`. No network, no environment, no other processes.
+- Inside, before the file is looked at: every descriptor above 2 closed, Landlock without any allowed path, limits (1 GB memory, 20 s of processor time, no core dump, no file writing, 3 descriptors), and 19 allowed system calls. No threads and no executable memory, both stricter than the skill asks. Anything else ends the worker.
+- The file arrives as the standard input instead of descriptor 3: the same thing, without `unsafe` code to renumber descriptors.
+- The other side: a time limit of 20 s, files over 50 MB refused, the announced length checked before room is made for it, text checked. Without bubblewrap nothing is read, and there is no way around it.
+- New libraries: `seccompiler` 0.5.0 (rust-vmm, Apache-2.0 or BSD-3-Clause, 2025-03) and `landlock` 0.4.8 (MIT or Apache-2.0, 2026-11-20). `unsafe`: one call in the worker, one in its test.
+- No cgroup: the memory limit is per process, and a worker is one process.
+- Tested by `crates/worker/tests/sandbox.rs`, which plays the attacker: each attack against bubblewrap alone, the lock alone and both, and as a check of the test without either. Six protections were taken out one at a time, and the test noticed each. A cancel took 16 ms. `scripts/check-sandbox.sh`: all 7 PASS. Not tested: other processors, Ubuntu 24.04, fuzzing (needs the parsers).

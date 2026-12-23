@@ -8,14 +8,17 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    container: ubuntu:22.04          # the real target, not the runner's own system
+    container:
+      image: ubuntu:22.04            # the real target, not the runner's own system
+      # Containers may not make sandboxes of their own by default; the tests of the worker do.
+      options: --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     timeout-minutes: 45
     steps:
       - name: Install packages
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config curl git ca-certificates \
+            bubblewrap build-essential pkg-config curl git ca-certificates \
             libgtk-4-dev libadwaita-1-dev xvfb xauth adwaita-icon-theme fonts-dejavu-core
       - uses: actions/checkout@v4    # P0-08: replace the tag by its commit
         with:

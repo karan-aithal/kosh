@@ -1,0 +1,19 @@
+[package]
+name = "worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+[dependencies]
+rustix = { workspace = true, features = ["thread"] }
+# The two layers inside the program, besides bubblewrap around it. No build scripts that fetch
+# anything, no prebuilt parts.
+seccompiler = "0.5"
+landlock = "0.4"
+libc = "0.2"
+[[test]]
+name = "sandbox"
+# Its own `main`: the same program plays the attacker inside the sandbox.
+harness = false
+[lints]
+workspace = true
