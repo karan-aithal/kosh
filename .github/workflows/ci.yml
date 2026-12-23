@@ -1,0 +1,46 @@
+name: ci
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04          # the real target, not the runner's own system
+    timeout-minutes: 45
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl git ca-certificates \
+            libgtk-4-dev libadwaita-1-dev xvfb xauth adwaita-icon-theme fonts-dejavu-core
+      - uses: actions/checkout@v4    # P0-08: replace the tag by its commit
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c rustfmt,clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Start the window and measure (records only; shared machines are noisy)
+        run: |
+          mkdir /tmp/many && cd /tmp/many && seq -f 'f%06g' 100000 | xargs -n 5000 touch && cd -
+          GSK_RENDERER=cairo BENCH=1 timeout 120 xvfb-run -a ./target/release/app /tmp/many | tee bench.txt
+          grep -q '^files=100000 ' bench.txt
+      - name: Check it can start on 22.04
+        run: |
+          max=$(objdump -T target/release/app | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)
+          echo "$max"; [ "$(printf '%s\nGLIBC_2.35\n' "$max" | sort -V | tail -1)" = GLIBC_2.35 ]
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-deny --locked && cargo deny check

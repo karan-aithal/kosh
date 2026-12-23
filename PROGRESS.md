@@ -1,0 +1,312 @@
+# Progress
+
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-07, 12.
+
+| Task | State |
+|---|---|
+| P0-01, 02, 03 | done |
+| P0-04 | X11 done; Wayland and Cairo on Wayland not measured |
+| P0-05 | organizer tests pass on ext4 only; other drives need the owner's permission |
+| P0-06 | done: all 7 sandbox checks PASS on this machine |
+| P0-07 | blocked: `openssh-server` is not installed (needed before phase 3) |
+| P0-08 | CI file and `deny.toml` in place, never run; action tags not pinned yet |
+| P0-09 | owner has not tried it for a minute and commented yet |
+| P1-01 | done, see "Window" below; "drive removed" and "server offline" states are not there |
+| P1-02, 03, 04, 06, 08 | done; not checked: 100 quick switches (P1-03), filter time per key (P1-06) |
+| P1-05 | done, see "Address and history of places (P1-05)" at the end |
+| P1-07 | tabs and sort restored; the second pane, scroll position and nearest parent are not |
+| P1-09 | done except that plugging and ejecting a real USB stick was not tried |
+| P1-10 | done |
+| P1-11 | done, see "Grid, columns, pictures" below; pictures only from the desktop's own cache until the worker exists (phase 2) |
+| P1-12 | own small tables, not `schema.sql`; no migrations yet |
+| P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
+| P1-16 | done, see "New things and the trash" below |
+| P1-17 | done, see "New things and the trash" below |
+| P1-19 | done, see "Redo and history" below; no undo for merges and permission changes |
+| P1-21 | done; short test on X11 passed 2026-12-23, the rest is in "Tests moved to the end" |
+| P1-22 | done; tried once by hand on a small folder, the rest is in "Tests moved to the end". Not undoable |
+| P1-24 | done for the settings that exist: colours, row height, folders first, hidden files, ask before trash. Others come with their features. Keys stay in their own file |
+| P1-25 | done as far as GTK 4.6 allows; tried with Orca 42 (text output, no sound), high contrast, double text size. One `unsafe` call, see `look::spoken` |
+| P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
+| P1-26 | done; tried with stand-in programs and six odd names. The real `gnome-terminal` was not started |
+
+## Where the screenshots in the owner's `references/` folder lead
+Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
+| Seen there | Here |
+|---|---|
+| Sections in the sidebar, bookmarks, clickable path, tabs with close buttons, type column, item count, right-click menu, command palette, split panes | P1-01, done |
+| Folder jump | done earlier (P1-08) |
+| Tabs and toolbar in both panes, coloured kinds, striped rows, status line per pane, transfer card, Drop Stack | done; the card counts items, not bytes |
+| Folder tree in the sidebar, zoom, preview pane, items per folder in the Size column | not done |
+| Search in contents | phase 2 |
+| Servers in the sidebar and beside local files | phase 3 |
+| Terminal with search | phase 5 |
+| Batch rename, folder clean-up by size | phase 6 |
+| Tags, tab colours, pinned and linked tabs, workspaces | not in the spec, ask first |
+
+## Current phase: 1 (core browser) — IN PROGRESS, gate NOT passed
+
+## Machine
+Ubuntu 22.04, GTK 4.6.9, 16 cores, 31 GB RAM, X11 session, rustc 1.100.1 (rustup stable). Real GPU/driver, default GSK renderer.
+
+## Gate results (release build, warm cache, 5 runs, 500,000 files)
+| Measure | Budget | Measured |
+|---|---|---|
+| All sorted and on screen | 1000 ms | read+sort 243-253 ms, shown 281-291 ms |
+| Scroll jump p95 | 1.5 frames (25 ms @60Hz) | 10.2-10.3 ms (p50 10.0) |
+| Memory, empty | 150 MB | 119-120 MB (run 1, cold: 168 MB) |
+| Memory, loaded | 300 MB | 153-154 MB (run 1: 200 MB) |
+Checks: cargo fmt, clippy -D warnings, cargo test all pass.
+
+## Not yet done
+- Wayland session test, manual resize/scroll by eye.
+- Idle CPU over 60 s not measured.
+- CI (.github/workflows/ci.yml) written, never run. `cargo deny` needs a deny.toml (not yet written).
+- Cross-drive organizer test (needs sudo tmpfs mount).
+- Jump of ~10 ms looks tied to display refresh (~100 Hz?) — confirm.
+
+## Open bugs
+- First run rss_empty 168 MB > 150 MB budget (cold start); runs 2-5 pass.
+
+## Decisions
+- Project at /home/xlr8/filemanager. Product name undecided.
+
+## Phase 1 so far
+Done and tested:
+- `ops` crate: safe copy/move (staging folder, fsync, NOREPLACE rename, verify before removing source), rename, mkdir, freedesktop trash (home + per-drive), conflict policies (skip, keep both, replace-to-trash, merge), undo that refuses on changed files, batch undo, SQLite journal with crash recovery. 13 integration tests + kill test.
+- Gate "killing the app at random points during 200 copies and moves loses no file": PASSED. 30 SIGKILLs spread across a 408 ms run of 200 ops (copies + moves, 4 MiB files mixed in), 21 operations caught mid-flight, every file intact and complete, no staging left, resume finishes all.
+- `listing`: hidden-file toggle and type-to-filter (words in any order, case/accent-insensitive) on an index array, base listing untouched.
+- App: tabs, sidebar (places, mounted drives, unmounted volumes with click-to-mount), address bar (Ctrl+L), back/forward/up, hidden toggle, Ctrl+F filter / type-to-filter, copy/cut/paste with conflict dialog, F2 rename, Del trash, Shift+Del permanent (explicit confirm), Ctrl+Shift+N new folder, Ctrl+Z undo (whole batch), Ctrl+T/W tabs, F5, tab session restore, cancel button for running jobs.
+- Speed with the real UI, 500,000 files, 3 runs: read+sort 266-281 ms, shown 285-302 ms, jump p95 10.4-10.6 ms, RSS empty 139-140 MB (budget 150: little headroom), loaded 171 MB.
+- Smoke test under Xvfb+xdotool: select all, Delete trashes 3 items, Ctrl+Z restores all 3.
+
+Not done yet (Phase 1 gate cannot pass without these):
+- Vim mode (optional).
+- Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
+- Clipboard is internal to the app (no copy/paste with other programs).
+- Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
+- No tests for the GTK layer beyond the one manual smoke run.
+
+## inotify live updates (verified later, see "Remembered sort, and live updates verified")
+- `listing::watch`: ONE inotify instance and thread for the whole app (the default per-user limit is 128 instances and this machine's IDE tools already use them all, so one per tab would fail). Events debounced (40 ms quiet, 250 ms cap), names re-statted, sent as `Delta`s; more than 2000 names or an overflow becomes `Reload`. No access/open events watched. Our `.fm-tmp-*` staging folders are ignored. Idle thread sleeps in poll().
+- `Listing::apply`: inserts/removes/updates in sorted order and keeps the hidden/filter view, returning exact display positions; the model tells GTK per row, so selection and scroll stay.
+- Watch starts before the folder read, so nothing is missed; consumer holds only a weak pane reference.
+- Tested: `apply_keeps_order_view_and_positions` passes (order, hidden files, filter, file<->folder flip).
+- NOT run: the 3 watcher tests in `crates/listing/tests/live.rs` (create/rename/delete, no self-trigger on listing, burst batching, flood -> reload, drop stops updates). `inotify_init` fails here with EMFILE: this user already holds ~180 inotify instances against a limit of 128 (CsharpDevTools alone has 48). The app handles it: it shows "Live updates unavailable ... press F5 to refresh" and keeps working (verified under Xvfb).
+- To verify: `sudo sysctl fs.inotify.max_user_instances=512` (persist in /etc/sysctl.d), then `cargo test -p listing` and the 500,000-file one-file-added check.
+
+## First screen in 50 ms (done)
+Superseded in part: batches are no longer merged, the whole folder replaces the first rows (see the last section). The numbers here were measured while inotify was failing, so they left out the cost of the watch.
+- `listing::read_streaming`: first batch of 512 entries (statted, sorted) is emitted right away, the rest follows as one sorted batch; `Listing::merge` does a linear merge, dedupes by name, and rebuilds the view. `position_of` finds a row by name.
+- Pane: first batch switches the view (history, address, title); later batches keep selection by file name and the top visible row stays put (scroll anchor by name). A newer navigation cancels the reader.
+- Live-update deltas are applied only after the whole folder has been merged (a delta for a name not yet merged would be duplicated or resurrected).
+- Measured, 500,000 files, 5 runs: first rows installed 22.9-25.9 ms, first rows painted 42.5-45.3 ms (budget 50 ms, little headroom); all sorted and shown 428-443 ms (budget 1000; was ~285 ms before streaming, the 3 merges and GTK notifications cost the difference); jump p95 10.3-10.4 ms (one run 60.8 ms, one earlier too: a rare stall, not yet explained); RSS empty 139-140 MB, loaded 176-177 MB.
+- 1,000 files: first rows 20.8-23.4 ms, all on screen 66-70 ms (budget 100 ms).
+- Verified by script under Xvfb (test hook `FM_TEST_BATCH_DELAY_MS` widens the gap between batches): scrolled down, selected a row, waited for the merge: top row unchanged and the selection stayed on the same file.
+- Tests: streaming batches equal a single read, early stop and cancel report incomplete, empty folder still emits once, merge dedupes and respects hidden files.
+- Not tuned: batch schedule is fixed (512, rest). A 500,000-file folder shows only 512 sorted-within-batch rows for ~400 ms and then reorders to full sorted order; per-batch merges cost a full GTK `items_changed` each.
+
+## ops is symlink-safe (done)
+- A user-supplied path is resolved once, to the folder holding the item (links followed, as the user meant). Everything below works through folder fds with `*at` calls and NOFOLLOW: `openat`, `statat`, `mkdirat`, `symlinkat`, `renameat_with(NOREPLACE)`, `unlinkat`, `fchmod`/`futimens`/xattrs on fds. Strings are kept only for messages, the journal and trash `Path=`. Own recursive delete (std's re-resolves paths).
+- Source files are opened NOFOLLOW|NONBLOCK and fstat-checked against the earlier lstat (type + dev/ino), so a swapped-in FIFO or link is refused. Source folders are re-verified by dev/ino after opening.
+- Staging folder is `.fm-tmp-<id>-<random 64 bits>`, created with mkdirat (an existing name is never reused), checked as ours. Recovery removes only entries with that id prefix that are real folders owned by us.
+- Per-drive trash (`.Trash/<uid>` or `.Trash-<uid>`): opened NOFOLLOW; must be owned by the real user with mode 0700, else the trash is refused and the file stays. Same checks for `files` and `info`. Fixed a latent issue: ownership is now checked against the real uid, not `TrashCfg::uid` (that only names the folder).
+- "Folder into itself" now compares dev/ino up the `..` chain instead of canonical path strings.
+- Tests in `crates/ops/tests/symlink.rs` (7): planted link in destination, link as replaced item, symlinked folder in source, planted staging names, destination swap race (400x2 copies while a thread flips a folder/symlink), source swap race (4000 copies), planted/loose per-drive trash. Run against the OLD path-based code, 3 of 7 FAIL (destination race wrote 5 files outside, source race copied a secret through a link, planted trash accepted); the new code passes all 7. The other 4 pass on both (the planted-staging test does not discriminate).
+- Regression: 13 ops tests pass, kill-at-random-points test passes (30 kills, 27 operations caught mid-flight, nothing lost), GUI smoke (select all, Delete, Ctrl+Z) still works.
+- Remaining limits: the first path resolution is path-based by design; the race tests are probabilistic, not proofs; hard-link/sparse handling unchanged.
+
+## Dual panes (Phase 1)
+
+Done: F3 shows or hides a second folder pane beside the tabs. The pane last clicked or focused is the active one: Ctrl+L, paste, Delete, rename, Ctrl+Z act on it. F6 copies and Shift+F6 moves the selection into the other pane's folder (same conflict dialog as paste). Second pane has its own history, filter, hidden toggle and live updates.
+
+Checked (Xvfb, scripted, release build): open pane, point it at another folder, select all on the left, F6 copies both files; select all on the right, Delete trashes them; Ctrl+Z restores them; F3 closes the pane. Clippy clean.
+
+Not done: second pane is not saved in the session file; no Tab key to switch panes (click only); no drag and drop between panes; not tried on a real Wayland or X11 desktop; Shift+F6 move and the conflict dialog from F6 not scripted.
+
+## Ctrl+K folder jump (Phase 1)
+
+Done: Ctrl+K opens a small window with a search box and up to 12 folders. Letters narrow the list, Up/Down move, Enter or a click goes there in the active pane, Esc closes. Empty box lists the most used folders. History is the file `jump` in the app data folder (NUL-separated: path, visit count, last visit in seconds; any file name is safe; written by write-then-rename). A folder opened again within 30 s (reload, refresh) does not count as a new visit. A folder that no longer exists is dropped when you pick it (kept if its parent is gone too: an unplugged drive). At most 2000 folders kept (lowest score dropped).
+
+Ranking: visits times a recency weight (last hour x4, last day x2, last week x0.5, older x0.25), times match quality (name starts with the text, name contains it, path contains it, letters in order, then edit distance of 1 or more for text of 4+ letters, where swapped neighbours count as one edit).
+
+Checked: unit test `jump::tests` (ranking by use and age, swapped letters "docuemnts", missing letter "phtos", no match, save/load round trip with a newline in a name, forget). Xvfb run on the release build: visited three folders, Ctrl+K, typed "phtos", Enter opened Photos; history file had the three records. Clippy clean.
+
+Not done: no timing measured (the list is small; each key press scans all rows and folds each path, fine for 2000 rows, not measured); history only records folders opened in this app; typo matching looks at the folder name only (not "docs proj" style multi-word queries); no way to clear history from the UI; popup position not checked under a real window manager.
+
+Bug fixed after the first commit: listing a remembered folder that no longer existed crashed the app (reproduced, then fixed and rerun). The list no longer touches the disk while typing.
+
+## Durable queue (Phase 1)
+
+Done:
+- `ops::Queue` (`crates/ops/src/queue.rs`): jobs and items in the journal database. All copy, move, trash and delete work goes through it, one job at a time. Pause, resume, cancel, retry failed, dismiss. Unfinished work survives a crash or closing the window and waits for "Resume N unfinished"; it never starts by itself.
+- After a crash the journal row of the cut-short item tells whether it finished. One undo reverts a whole job, also when it ran in several parts.
+- A new folder is now built in the hidden staging folder and renamed into place when complete. Before, a cancelled or killed folder copy left a half-filled folder that a later "skip" would have taken for finished.
+- Merge skips files whose contents are identical (compared byte by byte) instead of adding "(copy)", so a merge can be repeated safely.
+- A copy is refused if the source's modification time changed during it (before: only its size was checked).
+- Conflicts are asked per kind: one answer for files, one for folders. The check runs off the UI thread.
+- Rename, new folder and undo use a second journal connection and are written not to wait for a running copy (tested at the library level only).
+- Lock file: a second window no longer runs crash repair on the first window's work.
+- Focus: keys such as Ctrl+V did nothing in an empty folder, and Ctrl+A did nothing after clicking blank space. Both fixed.
+
+Checked:
+- `tests/queue.rs`, 6 tests: undo as one, retry, cancel leaves nothing, pause holds, merge, second window, and 48 SIGKILLs over 12 rounds (37 mid-operation in the last run) after which both trees matched exactly with no duplicates and no half folder ever visible.
+- `tests/crash.rs` still 30 kills (23 mid-operation in the last run); now split over 5 workers, 26 s instead of about 100 s. 12 ops and 7 symlink tests pass. Clippy clean.
+- Xvfb, release build: 3,001 items with a file and a folder conflict, paused at 449, `kill -9`, restart, resume: all files correct, no duplicates. Unreadable file: reported, retried after chmod, undone. Cancel during a 1,500-file folder: nothing left.
+- 500,000 files, 5 runs, X11: first painted 42.4-46.0 ms (budget 50), full load 424-432 ms, jump p95 10.3-10.5 ms, RSS 139-143/176-180 MB. The app window is closer to its 50 ms and 150 MB budgets than is comfortable.
+
+Limits:
+- A restart begins the item that was cut short from its start (a large folder counts as one item). Pause while the app stays open loses nothing.
+- Killed in the instant between the final rename and its journal entry: a "keep both" copy may be made twice, and that one item cannot be undone.
+- No byte progress, speed or time left; no list of queued jobs, only the current one; jobs do not run in parallel.
+- Power loss was not tested, only SIGKILL. Moves between drives were not killed mid-way inside the queue test.
+- Two windows sharing the queue: tested in one process only.
+
+## Sort by column (Phase 1)
+
+Done: clicking Name, Size or Modified sorts by it, clicking again reverses. Folders always come first; ties go by name; folders stay in name order when sorting by size (they show none). The selection is kept, the list goes to the top. The base rows stay in name order and only the display index is sorted, so streaming and live updates work in every order; a file whose size or date changes moves to its new place.
+
+Checked: `every_order_survives_live_changes` (6 orders, with and without a filter, 18,000 random changes against an independently written order, positions and announced changes included). Xvfb: all header states, selection kept, Delete after sorting trashed the right file, order carried into the next folder. Sorting 500,000 made-up rows in memory: 13.5-16.2 ms by size or date, 2.2-6.3 ms by name; the redraw after it was not timed. Browsing speed, 500,000 files, 3 runs: first painted 41.9-44.3 ms, jump p95 10.3 ms, no regression.
+
+Not done: headers cannot be reached by keyboard; a selection of more than 5,000 files is cleared when sorting; live re-sorting not seen in the running app here (inotify limit), only tested in the library.
+
+## Natural name order (Phase 1)
+
+Done: "file2" before "file10"; case and accents ignored; leading zeros ignored; numbers of any length. Names that differ only in those ways are ordered by their bytes, so lookups stay exact. This is now the base order (`crates/listing/src/natural.rs`), so streaming, live changes, ties in other columns and lookups all use it. Plain ASCII names are compared directly; if a folder has other names, keys are built once per name. (`Listing::merge` was removed later.)
+
+Checked: a hand-written list; 200,000 random name pairs where the direct comparison must equal the key comparison; two-batch merge equals one sort; the live-change test with mixed case, zeros and accents in all 6 orders. Xvfb: ascending and descending. 500,000 files, 5 runs, X11: first painted 42.7-47.3 ms (budget 50), full load 578-599 ms (was 421-433; budget 1000), jump p95 10.3-10.4 ms, RSS 139-140/176-177 MB.
+
+Limits: not the system language's own alphabet order (for example Swedish puts "ä" after "z", here it sorts with "a"); punctuation sorts by character code; minus signs and decimals are not understood ("1.10" comes after "1.9").
+
+## Remembered sort, and live updates verified (Phase 1)
+
+Remembered sort: a folder sorted differently keeps that order, also after a restart or a crash; every other folder opens by name. Choosing Name ascending forgets the entry. Stored in the app's database (`folders` table, one row per folder), never in the folder. Read once at start; written by one background thread.
+
+Live updates: inotify slots became free on this machine, so the kernel tests ran for the first time. They found:
+- Bug, fixed: when the watched folder itself was deleted, the pane was never told. It now reports "Cannot open".
+- Bug, fixed: starting a watch on a folder with 500,000 cached names takes the kernel about 50 ms, and it ran on the UI thread before anything was shown. First paint was really 83-103 ms, not the 42-47 ms recorded above, which held only because the watch failed. Now: show the first 512 rows, start the watch on the worker, read the whole folder and swap it in.
+
+Checked: all listing tests pass, including the 3 kernel ones. A test changes files between the first look and the watch and nothing is missed. Gate "create one file in a 500,000-file folder updates without full reload": PASSED (strace: 113 directory reads before, 113 after, file shown). Xvfb: remembered order over navigation, `kill -9` and restart; one header arrow; a growing file moved to its place when sorted by size with the selection kept; deleted folder reported; scroll position kept when the full folder arrives. All ops tests pass.
+
+500,000 files, 5 runs, X11, watch working: first painted 44.6-51.0 ms (budget 50: one run of five over), full load 628-650 ms (budget 1000), jump p95 10.3-20.2 ms (two runs near 20), RSS 139-140/176-177 MB.
+
+Limits: renaming or moving a folder loses its order; a second window learns a new order only after its own restart; view type and columns are not remembered. Inotify still ran out during one parallel test run here, so the system limit of 128 should be raised.
+
+## Shortcut list and remapping (Phase 1)
+
+Done: F1, or the Shortcuts button at the bottom right, lists every shortcut in force. Choosing a key and pressing another changes it at once in every open list; Backspace leaves an action without a key, Escape cancels, "Reset all" restores the defaults. If the new key belongs to another action, the window says which one and asks before taking it. Keys that would break typing, text editing or moving around are refused. All actions and default keys are now in one table (`crates/app/src/keys.rs`). Only changed keys are stored, in `keys` in the app's data folder, written to a new file and renamed; bad lines in it are ignored.
+
+Checked: unit tests (defaults never clash, swapped/removed/duplicate keys, nonsense lines, round trip, refused keys). Xvfb: refusal, conflict accepted and cancelled, Ctrl+W pressed as a new key did not close the tab, file key and window key changed in an open window with the old key dead, removed key dead, kept after `kill -9`, reset, hand-edited file with bad lines. All tests pass, clippy clean.
+
+500,000 files, X11, 15 runs: first painted 43.2-48.8 ms in 14 runs and 5.25 s in one; jump p95 10.3-10.5 ms in 10 runs and 40-61 ms in 5. The previous commit, run in turn with it, showed the same slow jumps (2 of 8 runs, against 2 of 8). In Xvfb, without a desktop compositor, 10 runs had no outlier (first painted 51.9-55.9 ms with software drawing, jump p95 17.8-18.4 ms). Likely the desktop holding frames back from a covered or busy window; not proven. The 5.25 s run was seen once and only in this version, so it stays open.
+
+Limits: a second open window learns new keys only after its own restart; dialogs' own keys, Enter, Ctrl+A and arrows are fixed; the key for a digit with Shift is shown as its symbol (Ctrl+Shift+1 as "Shift+Ctrl+!"); keys taken by the desktop itself never reach the app; no Vim mode.
+
+## Window (P1-01)
+
+Done: header with back, forward, up, clickable path (Ctrl+L or a click on its empty part types one), bookmark star, filter, second pane, menu. Sidebar with places, bookmarks (Ctrl+D), drives with free space and eject; it hides below 900 px, F9 toggles. Tabs with close buttons, middle click, Ctrl+Shift+T, Ctrl+Tab, Alt+1 to 9. Type column, sortable and remembered (`crates/listing/src/kind.rs`, by extension only). Status line with counts and selected size. Right-click menu, Ctrl+Shift+P command palette, Ctrl+Shift+C copy path, Ctrl+Enter new tab, Ctrl+H hidden files, Backspace up. Messages with a way out for empty, filtered out, all hidden, no permission, and moved or deleted folders. The active pane has a border. In a narrow pane the type, then the date, make room for names.
+
+Changed keys, following `ui.md`: F6 now goes to the other pane, F7 copies and F8 moves there.
+
+Fixed on the way: after a refresh the keyboard focus went to the tab, so Ctrl+A and F8 did nothing until a click. Closing a tab did not free its rows and its watch.
+
+Checked in Xvfb: every state above, 800-wide window, light and dark theme, a name with `<b>` and `&`; copy, move all, undo, trash all, undo by keyboard only with contents of both folders listed after each step.
+
+500,000 files, X11, 5 runs: first painted 32.4-40.3 ms (budget 50), full load 560-588 ms, jump p95 10.3-10.8 ms, RSS 153-154 empty and 189-193 MB loaded. In an earlier set of 5 the same day one run painted after 262 ms, cause unknown. The Type column pushed the first screen to 57 ms (budget 50); the first batch is now 100 rows instead of 512, because GTK builds up to about 200 rows of widgets for a screen of 25.
+
+Tests: everything passes except 3 live-update tests, which could not start in this session because the system's inotify limit was used up by other programs. They passed on 2026-12-23 earlier; the watcher was not touched since, but `FIRST` was.
+
+Open, for the owner: memory of an empty window is 153-155 MB (budget 150). 55 MB of it is LLVM, loaded by the AMD graphics driver. With `GSK_RENDERER=cairo` it is 105 MB with the same scroll time (one run).
+
+## Tests moved to the end (owner's decision, 2026-12-23)
+
+New work is compiled, linted and looked at, but not tested, until the other phases are written. Every gate waits too. No release, and no use on files without a copy elsewhere, before this list is done. Add to it with each task.
+
+From before:
+- 3 live-update tests with free inotify slots; `FIRST` changed to 100 rows since they last passed.
+- P0-04 on Wayland, P0-05 other drives, P0-07 SSH check, P0-08 CI, P0-09 owner's impression.
+- Crash test 100 times; full disk, read-only, pulled drive; 100 quick folder switches; filter time per key; idle CPU for 60 s; ejecting a real USB stick; screen reader.
+
+P1-21, clipboard and drag and drop. Passed by script on X11 (Xvfb) on 2026-12-23, with odd names (newline, percent sign, markup, invalid UTF-8): drag of one and of several files, move on one drive, copy to another, Ctrl, Shift, onto a folder row, a folder into itself, Drop Stack, to another process; copy both ways with GNOME Files 42; cut pastes once; paste beside the original; cut and paste in the same folder; web links left out; a sender that does not answer does not freeze the window. Still open:
+- Unit tests for `share::encode` and `parse`, also with damaged lists.
+- Wayland. Drag from and to GNOME Files and other programs. Cut (not copy) with GNOME Files. Dropping on the sidebar.
+- A very quick drop on a folder copies instead of moving, because the drive is not known yet. Safe, but not what was asked for.
+- A sender that deletes its files after a "move" drop: our copying happens later, so check that nothing is lost.
+- `GLib-GIO-CRITICAL check_unclosed` was logged in 2 of about 25 runs. Cause unknown.
+
+Refresh now swaps the rows once and keeps the selection (found by the test above: Ctrl+X after a paste did nothing, and the older copy was pasted again). Test: place in the list after F5 in a long folder, folder that vanishes or fails halfway, speed on 500,000 files.
+
+P1-22, properties. Seen working once: details, mixed boxes, recursive change of 4 items with links skipped, all three checksums equal to the system tools. Still open:
+- Unit tests for `ops::count` and `ops::change`: links to outside, items swapped while running, other owners, FAT, other drives inside, setuid kept, taking away one's own access, very deep folders.
+- Box to compare a checksum, big file, closing the window halfway, a file that changes meanwhile, a link, a pipe, `/`, 500,000 selected files.
+
+App icon: `box.png` (owner asked for box or cube) from the owner's `icons/` folder, made smaller. **Its author and licence are not known: settle this before anything is published.**
+
+P1-26, opening files. Still open:
+- Real programs and the real terminal; several files of different types; more than 20; no program for a type; a program that fails to start; a file on a drive that is asleep or gone.
+- `scripts/install-launcher.sh` was run only in a throwaway home folder.
+
+P1-25, accessibility. Orca read out: rows with name, type, size, date and position; buttons, tabs, settings, messages, the chosen result in Ctrl+K and the command list. Tab leaves the list. Still open:
+- A person who uses a screen reader. Orca with real speech, on Wayland, with live updates, in 500,000 files; Properties and dialogs; the card of a running job.
+- Naming each row costs about 2 ms per jump, 3 ms at the first screen and 5 MB (3 alternating runs, 500,000 files, against 43fb9ba): now first screen 36 ms, jump p95 17-18 ms (limit 25), memory 148 MB empty (limit 150), 193 MB loaded. The jump was 10 ms before the new look.
+- Icons do not grow with the text. With large text only the name column may fit. The Drop Stack needs a mouse.
+- Column titles cannot be reached by keyboard; the "Sort by" button can.
+- Switching to high contrast or another text size while running.
+- A row index is no longer worked out from the row height (names with a line break could make a click or drag hit another file). One drag in a scrolled list of 60 such names was right; right click and dropping on such rows not tried.
+
+P1-24, settings. Unit test passes: broken file kept, wrong values fall back alone, comments and unknown keys kept. Seen working: window, start with a broken file, start with changed settings, edits to the file picked up when the window comes to the front. Still open:
+- Choosing colours and row height by hand in the window; `settings.toml` as a link; read-only or full drive; many quick changes; high-contrast theme.
+- Folders among files: 500,000 files, live changes under each order (add `mixed` to `every_order_survives_live_changes`).
+- Message at the start after an interrupted run: it was never visible before, because opening the first folder cleared it. Moved, not tried.
+
+New window:
+- All file work and focus checks from the window of P1-01 again, now with tabs in both panes; session with both panes; closing the last right tab; Alt+1 to 9 in each half; changed keys reach both.
+- Transfer card: pause, resume, cancel, retry, left-over jobs. Messages disappear after 8 seconds: is that long enough for errors?
+- Speed and memory again: toolbars, coloured icons and stripes were added after the last measurement. Cairo against the graphics card, also in a large window.
+- High-contrast theme, large text, switching light and dark while running.
+
+## Grid, columns, pictures (P1-11), and the choice of icon
+- Settings has "Icon of this program" (box, folder, cube, maze: all four pictures of the owner's `icons/` folder) and "Show folders as". The icon also changes the menu entry made by `install-launcher.sh`, unless its `Icon=` line was changed by hand. Author and licence of all four pictures are still unknown; settle before publishing.
+- Ctrl+1 list, Ctrl+2 grid, Ctrl+3 columns, or the last button above the files. List and grid are remembered per folder (`folders.view`, added to older databases at start). Columns belong to the tab and stay while going around; they are not restored after a restart unless they are the default.
+- Columns: the open folder is the usual list, so all file actions work on it. `sides.rs` adds up to four folders above it on the left and the selected folder on the right. Left and Right move; a click in a side column makes that folder the open one.
+- Pictures (`thumbs.rs`): read from `~/.cache/thumbnails`, off the UI thread, for visible tiles only, 100 ms after the last scrolling; address and time of change are checked. The files themselves are never decoded here. A file no other program made a picture of shows its icon.
+- Going up now selects the folder one came from, in every view.
+- Tried by script in a hidden window: all three views, keys, clicks, right-click menu, drag into a folder, trash and undo, filter, dark colours, two panes, restart. Unit test for `thumbs.rs`; the `ops` tests pass.
+- 500,000 files, X11: first painted 34-39 ms in all views (limit 50); jump p95 17-20 ms (limit 25) in 17 of 20 runs. Three runs one after another, one list and two grid, had 37-44 ms; 8 repeats of the grid did not show it again. Cause unknown. 148-150 MB empty (limit 150: no room left), 193-194 MB loaded. The folder has no pictures in the cache, so memory with many pictures is not measured.
+- Limits: side columns take no drops and have no right-click menu; the right column stays empty for a file (preview is phase 2); no zoom; the grid may jump once when scrolled while a large folder is still loading.
+- Moved to the end: live changes in the side columns (inotify was used up during the tries), pictures from the owner's real cache, double-pixel screens, high contrast and screen reader in the grid, a real desktop picking up a changed menu icon.
+
+## New things (P1-16) and the trash (P1-17)
+- New file (Ctrl+Alt+N), duplicate (Ctrl+Shift+D), make a link (Ctrl+Shift+L), also in the menus. All can be undone; what undo takes away goes to the trash. Several duplicates or links undo as one.
+- The name window refuses empty names, "/", "." and "..", and names over 255 bytes while typing. If the drive refuses (name taken, no permission) it stays open with the text. The new or renamed item is selected afterwards.
+- Trash window (sidebar, menu, command list): items of every drive, with where they were and when they were deleted. Restore, delete permanently, empty. Restoring never replaces: if the name is taken, both are kept. A missing folder is made again. Restoring can be undone.
+- Info files on other drives are not trusted: a path that leaves the drive is refused, so a USB stick cannot put files into the home folder.
+- A trash folder others can read is now used (USB sticks give all folders the same permissions; GNOME uses them too). One that others can write to is still refused, and named in the trash window.
+- A drive without a usable trash: nothing happens to the files, and a separate question offers to delete them permanently.
+- Tests: 2 new in `ops.rs` (new file and link; restore and purge), 1 in `trash.rs` (info files, mounts), 1 for names in the app. All `ops` and `app` tests pass.
+- Tried by script in a hidden window with a read-only system and two made-up drives: all of the above, except a missing permission, a missing folder and a refused trash folder.
+- 500,000 files, X11, 5 runs: first painted 33-42 ms (limit 50), jump p95 17-18 ms (limit 25), 149-151 MB empty (limit 150: one run over), 193-196 MB loaded.
+- Limits: the trash is a window of its own, not a folder view; it opens no files and does not update when another program changes the trash (F5 does); its columns show no sort arrow (cause not found; sorting works); a folder without write permission inside the trash cannot be deleted; links to folders have a file icon in lists; nothing can be dropped on "Trash" in the sidebar.
+- Moved to the end: trash shared with GNOME Files both ways, real USB sticks (FAT, NTFS), a network drive that does not answer, 100,000 items in the trash, a crash while restoring or emptying, screen reader in the trash window.
+
+## Redo and history (P1-19)
+- Redo (Ctrl+Shift+Z) is the exact reverse of undo: nothing is copied again, the item comes back out of the trash or is moved again. It works for copy (also with replace), move, rename, trash, restore, new folder, new file and link. After a new action the key has nothing to redo; the history still offers it.
+- History window (Ctrl+Shift+H, menu, command list): the latest 200 actions, each with Undo or Redo, in any order. Survives a restart, like the journal it reads.
+- Undo and redo refuse an item that changed since, with the reason; the other items of the same job are still done. After a refusal the next Ctrl+Z takes the action before it (it used to get stuck there).
+- After a crash during the undo of a move between drives, its staging folder is now removed too. No test for it.
+- The journal got three columns; one from the version before opened without loss. Actions undone before that cannot be redone.
+- The file keys work right after the start; before, a click into the list was needed.
+- Tests: 2 new in `ops.rs` (every kind undone and redone twice, comparing both folders each time; refusals, order, history). All `ops` and `app` tests pass. One queue test tripped over a file that was being moved while it counted; its counting now allows for that. The 3 live-update tests could not run: the system's inotify limit (128) is used up.
+- Tried by script in a hidden window: four undos and three redos in a row, the buttons in the history, restart, undo after it.
+- 500,000 files, X11, 5 runs: first painted 36-40 ms, jump p95 17-19 ms, 149 MB empty, 193-194 MB loaded.
+- Limits: the journal is never shortened; undoing or redoing a very large job shows no progress and cannot be cancelled; if redo replaces a file again, a change made to that file since goes to the trash with it.
+- Moved to the end: a crash during redo, redo between two real drives, history with a million entries, screen reader in the history window.
+
+## Address and history of places (P1-05)
+
+- Typing in the address entry (Ctrl+L) lists matching folders, at most 100, read off the UI thread. Up/Down choose, Enter opens, Tab writes the folder and goes on inside it, Escape closes the list. Case and accents do not matter; hidden folders appear after a dot. `~`, `..` and names relative to the open folder work.
+- Back and forward restore scroll position and the focused or selected item. Only one item is selected again, not a whole selection. A place that cannot be opened is dropped from back and forward.
+- Tried 2026-12-23 in a hidden window (list and grid, keyboard and mouse, a non-UTF-8 name, deleted folders). 500,000 files, X11, 5 runs: first painted 35-41 ms, jump p95 17-18 ms, 149-150 MB empty, 193-194 MB loaded.
+- Known limit: an item that has the focus but is not selected is not found again if the folder was left through the address entry; the scroll position is.
+- Not tried: slow or hanging network folders, a real screen reader, back and forward in the columns view, restoring the scroll position in a very large folder.
+- Test note: without a D-Bus session GTK 4.6 starts `dbus-launch` for every row, so a sealed test needs a bus of its own (`dbus-run-session`).

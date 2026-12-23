@@ -1,0 +1,97 @@
+window, .sidebar, headerbar { background: @chrome; color: @ink; }
+headerbar { box-shadow: none; border-bottom: none; min-height: 44px; padding: 0 6px; }
+headerbar button, .tools button { background: none; border: none; box-shadow: none; color: @ink; }
+headerbar button:hover, .tools button:hover, .crumbs button:hover { background: alpha(@ink, 0.10); }
+headerbar button:disabled, .tools button:disabled { opacity: 0.4; }
+headerbar button.on image { color: @accent; }
+separator, paned > separator { background: @line; min-width: 1px; min-height: 1px; }
+
+.section { font-size: 0.82em; font-weight: bold; color: @dim; padding: 12px 8px 4px 10px; }
+.sidebar row { border-radius: 7px; margin: 1px 8px; padding: 4px 8px; color: @ink; }
+.sidebar row:hover { background: alpha(@ink, 0.06); }
+.sidebar row:selected { background: @here; color: @ink; font-weight: bold; }
+.sidebar image { color: @folder; }
+.small { font-size: 0.82em; font-weight: normal; color: @dim; }
+.shelf { border: 1px dashed alpha(@ink, 0.3); border-radius: 8px; margin: 4px 12px 12px 12px; padding: 8px; }
+.shelf:drop(active) { border-color: @accent; background: alpha(@accent, 0.15); box-shadow: none; }
+
+.crumbs { background: @page; border: 1px solid @line; border-radius: 8px; }
+.crumbs button { min-height: 24px; padding: 1px 6px; margin: 2px 0; font-weight: normal; border: none; box-shadow: none; background: none; color: @ink; }
+.crumbs button.here { font-weight: bold; }
+.crumbs image { color: @folder; }
+.crumbs image.sep { color: @dim; }
+.crumbs button.star image { color: @dim; }
+.crumbs button.star.on image { color: #FAB005; }
+
+notebook, notebook > stack, .pane { background: @page; }
+notebook > header { background: @page; border: none; border-bottom: 1px solid @line; padding: 4px 6px; }
+notebook > header tab { border: none; box-shadow: none; border-radius: 7px; padding: 3px 8px; min-height: 26px; margin-right: 4px; background: none; color: @dim; }
+notebook > header tab:hover { background: alpha(@ink, 0.06); }
+notebook > header tab:checked { background: alpha(@ink, 0.08); color: @ink; }
+notebook.active > header tab:checked { background: @tab; box-shadow: inset 0 -2px @accent; }
+.tab-label image { color: @folder; }
+.tab-label button { min-width: 18px; min-height: 18px; padding: 0; background: none; border: none; box-shadow: none; }
+.tab-label button image { color: @dim; }
+
+.tools { padding: 3px 8px; }
+.tools button { min-width: 26px; min-height: 26px; padding: 0 3px; }
+.foot { background: @chrome; border-top: 1px solid @line; padding: 5px 12px; font-size: 0.92em; color: @dim; }
+
+.files, .files listview { background: @page; color: @ink; border: none; }
+.files > header { background: @page; }
+.files > header button { background: none; border: none; box-shadow: none; font-size: 0.85em; font-weight: bold; color: @ink; }
+.files listview { padding: 0 8px; }
+.files listview row { background: none; border-radius: 6px; color: @ink; }
+.files listview row.odd { background: @stripe; }
+.files listview row:hover { background: alpha(@ink, 0.05); }
+.files listview row:selected { background: @picked; color: @ink; }
+.files listview row.drop-here { background: alpha(@accent, 0.25); box-shadow: inset 0 0 0 1px @accent; }
+.files listview row cell { padding: 3px 8px; border: none; }
+.rows-compact .files listview row cell { padding-top: 0; padding-bottom: 0; }
+.rows-comfortable .files listview row cell { padding-top: 7px; padding-bottom: 7px; }
+.side { border-right: 1px solid @line; }
+.below { border-left: 1px solid @line; }
+.below .side { border-right: none; }
+.side listview row { padding: 3px 8px; }
+.tiles { background: @page; color: @ink; padding: 8px; }
+.tiles > child { background: none; border-radius: 9px; padding: 8px 6px; margin: 2px; color: @ink; }
+.tiles > child:hover { background: alpha(@ink, 0.05); }
+.tiles > child:selected { background: @picked; color: @ink; }
+.tiles > child.drop-here { background: alpha(@accent, 0.25); box-shadow: inset 0 0 0 1px @accent; }
+.tiles .kind { border-radius: 12px; }
+.number { font-feature-settings: "tnum"; }
+.files .note { color: @dim; }
+.kind { min-width: 16px; min-height: 16px; padding: 3px; border-radius: 5px; color: @dim; background: alpha(@ink, 0.08); }
+.kind.fm-folder-full-symbolic { color: @folder; background: none; }
+.kind.fm-database-symbolic, .kind.fm-file-code-symbolic, .kind.fm-globe-symbolic { color: @teal; background: alpha(@teal, 0.16); }
+.kind.fm-music-symbolic { color: @orange; background: alpha(@orange, 0.16); }
+.kind.fm-image-symbolic { color: @violet; background: alpha(@violet, 0.16); }
+.kind.fm-film-symbolic { color: @pink; background: alpha(@pink, 0.16); }
+.kind.fm-archive-symbolic, .kind.fm-disc-symbolic { color: @amber; background: alpha(@amber, 0.16); }
+.kind.fm-presentation-symbolic { color: @red; background: alpha(@red, 0.16); }
+.state-title { font-size: 1.15em; }
+
+.card, .toast { background: @page; color: @ink; border: 1px solid alpha(@ink, 0.22); border-radius: 9px; padding: 12px 14px; margin: 14px; box-shadow: 0 3px 12px alpha(black, 0.25); }
+.toast { padding: 8px 14px; margin-bottom: 40px; }
+.card-title { font-weight: bold; }
+progressbar > trough { min-height: 5px; border-radius: 3px; background: alpha(@ink, 0.15); border: none; }
+progressbar > trough > progress { min-height: 5px; border-radius: 3px; background: @accent; border: none; }
+
+popover > contents, popover.menu > contents { background: @page; color: @ink; border: 1px solid @line; border-radius: 9px; }
+popover modelbutton:hover { background: @accent; color: @on_accent; border-radius: 6px; }
+popover modelbutton:hover accelerator { color: @on_accent; }
+entry { background: @page; color: @ink; border: 1px solid @line; border-radius: 8px; box-shadow: none; }
+entry:focus-within { border-color: @accent; outline: 1px solid @accent; }
+entry.error { border-color: @red; }
+list { background: @page; color: @ink; }
+.picker row { padding: 8px 10px; border-radius: 7px; margin: 1px 4px; }
+.picker row:selected { background: @picked; color: @ink; }
+
+.props { padding: 16px 18px; }
+.props .icon-choice { padding: 5px; background: none; border: 2px solid transparent; box-shadow: none; }
+.props .icon-choice:hover { background: alpha(@ink, 0.08); }
+.props .icon-choice:checked { border-color: @accent; background: @picked; }
+.props .heading { font-weight: bold; }
+.props .dim-label { color: @dim; opacity: 1; }
+.props .monospace { font-family: monospace; font-size: 0.92em; }
+.files listview row:selected .note, .sidebar row:selected .small { color: @ink; }

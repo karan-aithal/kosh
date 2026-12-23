@@ -1,0 +1,10 @@
+[package]
+name = "listing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+rustix.workspace = true
+unicode-normalization = "0.1"
+[lints]
+workspace = true

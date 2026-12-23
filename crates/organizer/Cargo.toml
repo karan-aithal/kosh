@@ -1,0 +1,9 @@
+[package]
+name = "organizer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+rustix.workspace = true
+[lints]
+workspace = true

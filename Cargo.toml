@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/ops", "crates/listing", "crates/organizer", "crates/app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.dependencies]
+rustix = { version = "1", features = ["fs", "process", "event", "rand"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
