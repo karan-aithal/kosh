@@ -1449,14 +1449,6 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         .shrink_start_child(false)
         .shrink_end_child(false)
         .build();
-    let line = |class: &str| {
-        gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .css_classes([class])
-            .build()
-    };
     let status = gtk::Label::builder()
         .css_classes(["toast"])
         .accessible_role(gtk::AccessibleRole::Alert)
@@ -1470,33 +1462,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     let stop = look::button("fm-x-symbolic", "Cancel", "");
     let hold = look::button("fm-pause-symbolic", "Pause", "");
     let retry = look::button("fm-rotate-ccw-symbolic", "Retry failed", "");
-    let card = Card {
-        root: gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .css_classes(["card"])
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::End)
-            .width_request(340)
-            .visible(false)
-            .build(),
-        title: line("card-title"),
-        from: line("small"),
-        state: line("state"),
-        bar: gtk::ProgressBar::new(),
-        detail: line("small"),
-    };
-    look::spoken(&card.bar, "Progress");
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    row.append(&card.state);
-    for b in [&retry, &hold, &stop] {
-        row.append(b);
-    }
-    card.root.append(&card.title);
-    card.root.append(&card.from);
-    card.root.append(&row);
-    card.root.append(&card.bar);
-    card.root.append(&card.detail);
+    let card = transfer_card(&[&retry, &hold, &stop]);
     let over = gtk::Overlay::new();
     over.set_child(Some(&work));
     over.add_overlay(&status);
@@ -1514,45 +1480,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     );
     side_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     side_box.append(&sidebar::shelf());
-    let menu = gio::Menu::new();
-    for ids in [
-        &["new-folder", "new-file"][..],
-        &["undo", "redo", "history", "reopen-tab"],
-        &["hidden", "refresh", "jump", "trash-open"],
-        &["palette", "keys", "settings"],
-    ] {
-        let part = gio::Menu::new();
-        for a in ids
-            .iter()
-            .filter_map(|id| keys::ACTIONS.iter().find(|a| a.id == *id))
-        {
-            part.append(Some(a.what), Some(&format!("win.{}", a.id)));
-        }
-        menu.append_section(None, &part);
-    }
-    let header = gtk::HeaderBar::new();
-    header.pack_start(&look::button(
-        "fm-panel-left-symbolic",
-        "Show or hide the sidebar",
-        "win.sidebar",
-    ));
-    let dual = look::button(
-        "fm-columns-2-symbolic",
-        "Show or hide the second pane",
-        "win.dual",
-    );
-    header.pack_end(&look::menu_button("fm-menu-symbolic", "Menu", &menu));
-    header.pack_end(&look::button(
-        "fm-command-symbolic",
-        "Find a command",
-        "win.palette",
-    ));
-    header.pack_end(&dual);
-    header.pack_end(&look::button(
-        "fm-search-symbolic",
-        "Search for names here and below",
-        "win.search",
-    ));
+    let (header, dual) = header_bar();
     let win = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Files")
@@ -1652,35 +1580,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             a.side_box.set_visible(wide);
         }
     });
-    let mon = gio::VolumeMonitor::get();
-    {
-        let a = Rc::downgrade(&state);
-        let go = move || {
-            if let Some(a) = a.upgrade() {
-                a.side.fill(&a);
-                a.sync();
-            }
-        };
-        let g = go.clone();
-        let quick = state.quick.clone();
-        mon.connect_mount_added(move |_, _| {
-            g();
-            let quick = quick.clone();
-            gio::spawn_blocking(move || {
-                // Half a copy may be on it from when it was unplugged.
-                let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = ops.sweep() {
-                    eprintln!("cannot look for half copies: {e}");
-                }
-            });
-        });
-        let g = go.clone();
-        mon.connect_mount_removed(move |_, _| g());
-        let g = go.clone();
-        mon.connect_volume_added(move |_, _| g());
-        mon.connect_volume_removed(move |_, _| go());
-    }
-
+    watch_drives(&state);
     let split = gtk::Paned::builder()
         .start_child(&side_box)
         .end_child(&over)
@@ -1690,51 +1590,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         .build();
     win.set_child(Some(&split));
 
-    // Window-wide keys. File keys live on each list (see attach_shortcuts).
-    // Every action exists here, so that menus can use it too.
-    for act in keys::ACTIONS {
-        let action = gio::SimpleAction::new(act.id, None);
-        let s = Rc::downgrade(&state);
-        action.connect_activate(move |_, _| {
-            if let Some(a) = s.upgrade() {
-                (act.run)(&a)
-            }
-        });
-        win.add_action(&action);
-    }
-    let action = gio::SimpleAction::new("open", None);
-    let s = Rc::downgrade(&state);
-    action.connect_activate(move |_, _| {
-        if let Some(a) = s.upgrade() {
-            a.with_pane(|p| p.open_selected());
-        }
-    });
-    win.add_action(&action);
-    let action = gio::SimpleAction::new("tab", Some(glib::VariantTy::INT32));
-    let s = Rc::downgrade(&state);
-    action.connect_activate(move |_, i| {
-        let (Some(a), Some(i)) = (s.upgrade(), i.and_then(|i| i.get::<i32>())) else {
-            return;
-        };
-        let book = &a.half().book;
-        if i < book.n_pages() as i32 {
-            book.set_current_page(Some(i as u32));
-            a.with_pane(|p| p.focus_list()); // or a toolbar button would get the keys
-        }
-    });
-    win.add_action(&action);
-    let action = gio::SimpleAction::new("sort", Some(glib::VariantTy::STRING));
-    let s = Rc::downgrade(&state);
-    action.connect_activate(move |_, by| {
-        let order = by.and_then(|b| listing::Order::parse(b.str()?));
-        if let (Some(a), Some(order)) = (s.upgrade(), order) {
-            a.with_pane(|p| p.sort_by(order.by));
-        }
-    });
-    win.add_action(&action);
-    for i in 0..9 {
-        app.set_accels_for_action(&format!("win.tab({i})"), &[&format!("<Alt>{}", i + 1)]);
-    }
+    add_actions(app, &state);
     state.apply_keys();
 
     let mut before = match &arg {
@@ -1783,36 +1639,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     state.with_pane(|p| p.focus_list());
 
     if let Some(pane) = bench_pane {
-        let win = win.clone();
-        glib::spawn_future_local(async move {
-            glib::timeout_future(std::time::Duration::from_millis(300)).await;
-            let empty = rss_mb();
-            let t = Instant::now();
-            pane.load(first, pane::Go::Here).await;
-            let n = pane.0.model.list().len();
-            let loaded = t.elapsed();
-            next_frame(&pane.0.scroll).await;
-            let shown = t.elapsed();
-            let adj = pane.0.scroll.vadjustment();
-            let mut ms: Vec<f64> = Vec::new();
-            for i in 0..200 {
-                let f = Instant::now();
-                adj.set_value((adj.upper() - adj.page_size()) * f64::from(i * 37 % 200) / 200.0);
-                next_frame(&pane.0.scroll).await;
-                ms.push(f.elapsed().as_secs_f64() * 1e3);
-            }
-            ms.sort_by(f64::total_cmp);
-            let ms_of = |d: Option<std::time::Duration>| d.map_or(-1.0, |d| d.as_secs_f64() * 1e3);
-            let (first_rows, first_painted) = (
-                ms_of(pane.0.first_rows.get()),
-                ms_of(pane.0.first_painted.get()),
-            );
-            println!("files={n} first_rows={first_rows:.1}ms first_painted={first_painted:.1}ms read+sort={}ms shown={}ms jump_p50={:.1}ms jump_p95={:.1}ms rss_empty={empty}MB rss_loaded={}MB since_start={}ms",
-                loaded.as_millis(), shown.as_millis(), ms[100], ms[190], rss_mb(), t0.elapsed().as_millis());
-            if std::env::var_os("HOLD").is_none() {
-                win.close();
-            }
-        });
+        glib::spawn_future_local(benchmark(win, pane, first, t0));
     }
 }
 
@@ -1834,5 +1661,199 @@ fn bad_names_are_noticed() {
     }
     for good in ["a", "...", ".hidden", "a b", &"é".repeat(127)] {
         assert_eq!(name_problem(good), "", "{good}");
+    }
+}
+
+fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
+    let menu = gio::Menu::new();
+    for ids in [
+        &["new-folder", "new-file"][..],
+        &["undo", "redo", "history", "reopen-tab"],
+        &["hidden", "refresh", "jump", "trash-open"],
+        &["palette", "keys", "settings"],
+    ] {
+        let part = gio::Menu::new();
+        for a in ids
+            .iter()
+            .filter_map(|id| keys::ACTIONS.iter().find(|a| a.id == *id))
+        {
+            part.append(Some(a.what), Some(&format!("win.{}", a.id)));
+        }
+        menu.append_section(None, &part);
+    }
+    let header = gtk::HeaderBar::new();
+    header.pack_start(&look::button(
+        "fm-panel-left-symbolic",
+        "Show or hide the sidebar",
+        "win.sidebar",
+    ));
+    let dual = look::button(
+        "fm-columns-2-symbolic",
+        "Show or hide the second pane",
+        "win.dual",
+    );
+    header.pack_end(&look::menu_button("fm-menu-symbolic", "Menu", &menu));
+    header.pack_end(&look::button(
+        "fm-command-symbolic",
+        "Find a command",
+        "win.palette",
+    ));
+    header.pack_end(&dual);
+    header.pack_end(&look::button(
+        "fm-search-symbolic",
+        "Search for names here and below",
+        "win.search",
+    ));
+    (header, dual)
+}
+
+/// The card that tells how far a copy or another long job is.
+fn transfer_card(buttons: &[&gtk::Button]) -> Card {
+    let line = |class: &str| {
+        gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .css_classes([class])
+            .build()
+    };
+    let card = Card {
+        root: gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .css_classes(["card"])
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .width_request(340)
+            .visible(false)
+            .build(),
+        title: line("card-title"),
+        from: line("small"),
+        state: line("state"),
+        bar: gtk::ProgressBar::new(),
+        detail: line("small"),
+    };
+    look::spoken(&card.bar, "Progress");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    row.append(&card.state);
+    for b in buttons {
+        row.append(*b);
+    }
+    card.root.append(&card.title);
+    card.root.append(&card.from);
+    card.root.append(&row);
+    card.root.append(&card.bar);
+    card.root.append(&card.detail);
+    card
+}
+
+/// Keeps the sidebar right when drives come and go.
+fn watch_drives(state: &Rc<App>) {
+    let mon = gio::VolumeMonitor::get();
+    {
+        let a = Rc::downgrade(state);
+        let go = move || {
+            if let Some(a) = a.upgrade() {
+                a.side.fill(&a);
+                a.sync();
+            }
+        };
+        let g = go.clone();
+        let quick = state.quick.clone();
+        mon.connect_mount_added(move |_, _| {
+            g();
+            let quick = quick.clone();
+            gio::spawn_blocking(move || {
+                // Half a copy may be on it from when it was unplugged.
+                let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = ops.sweep() {
+                    eprintln!("cannot look for half copies: {e}");
+                }
+            });
+        });
+        let g = go.clone();
+        mon.connect_mount_removed(move |_, _| g());
+        let g = go.clone();
+        mon.connect_volume_added(move |_, _| g());
+        mon.connect_volume_removed(move |_, _| go());
+    }
+}
+
+fn add_actions(app: &gtk::Application, state: &Rc<App>) {
+    // Window-wide keys. File keys live on each list (see attach_shortcuts).
+    // Every action exists here, so that menus can use it too.
+    for act in keys::ACTIONS {
+        let action = gio::SimpleAction::new(act.id, None);
+        let s = Rc::downgrade(state);
+        action.connect_activate(move |_, _| {
+            if let Some(a) = s.upgrade() {
+                (act.run)(&a)
+            }
+        });
+        state.win.add_action(&action);
+    }
+    let action = gio::SimpleAction::new("open", None);
+    let s = Rc::downgrade(state);
+    action.connect_activate(move |_, _| {
+        if let Some(a) = s.upgrade() {
+            a.with_pane(|p| p.open_selected());
+        }
+    });
+    state.win.add_action(&action);
+    let action = gio::SimpleAction::new("tab", Some(glib::VariantTy::INT32));
+    let s = Rc::downgrade(state);
+    action.connect_activate(move |_, i| {
+        let (Some(a), Some(i)) = (s.upgrade(), i.and_then(|i| i.get::<i32>())) else {
+            return;
+        };
+        let book = &a.half().book;
+        if i < book.n_pages() as i32 {
+            book.set_current_page(Some(i as u32));
+            a.with_pane(|p| p.focus_list()); // or a toolbar button would get the keys
+        }
+    });
+    state.win.add_action(&action);
+    let action = gio::SimpleAction::new("sort", Some(glib::VariantTy::STRING));
+    let s = Rc::downgrade(state);
+    action.connect_activate(move |_, by| {
+        let order = by.and_then(|b| listing::Order::parse(b.str()?));
+        if let (Some(a), Some(order)) = (s.upgrade(), order) {
+            a.with_pane(|p| p.sort_by(order.by));
+        }
+    });
+    state.win.add_action(&action);
+    for i in 0..9 {
+        app.set_accels_for_action(&format!("win.tab({i})"), &[&format!("<Alt>{}", i + 1)]);
+    }
+}
+
+/// Measures speed and memory, prints them and closes the window.
+async fn benchmark(win: gtk::ApplicationWindow, pane: Pane, first: PathBuf, t0: Instant) {
+    glib::timeout_future(std::time::Duration::from_millis(300)).await;
+    let empty = rss_mb();
+    let t = Instant::now();
+    pane.load(first, pane::Go::Here).await;
+    let n = pane.0.model.list().len();
+    let loaded = t.elapsed();
+    next_frame(&pane.0.scroll).await;
+    let shown = t.elapsed();
+    let adj = pane.0.scroll.vadjustment();
+    let mut ms: Vec<f64> = Vec::new();
+    for i in 0..200 {
+        let f = Instant::now();
+        adj.set_value((adj.upper() - adj.page_size()) * f64::from(i * 37 % 200) / 200.0);
+        next_frame(&pane.0.scroll).await;
+        ms.push(f.elapsed().as_secs_f64() * 1e3);
+    }
+    ms.sort_by(f64::total_cmp);
+    let ms_of = |d: Option<std::time::Duration>| d.map_or(-1.0, |d| d.as_secs_f64() * 1e3);
+    let (first_rows, first_painted) = (
+        ms_of(pane.0.first_rows.get()),
+        ms_of(pane.0.first_painted.get()),
+    );
+    println!("files={n} first_rows={first_rows:.1}ms first_painted={first_painted:.1}ms read+sort={}ms shown={}ms jump_p50={:.1}ms jump_p95={:.1}ms rss_empty={empty}MB rss_loaded={}MB since_start={}ms",
+        loaded.as_millis(), shown.as_millis(), ms[100], ms[190], rss_mb(), t0.elapsed().as_millis());
+    if std::env::var_os("HOLD").is_none() {
+        win.close();
     }
 }

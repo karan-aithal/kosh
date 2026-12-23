@@ -521,16 +521,7 @@ pub fn open(app: &Rc<App>) {
         foot(&note);
     }
     win.set_child(Some(&page));
-    let esc = gtk::EventControllerKey::new();
-    let w = win.downgrade();
-    esc.connect_key_pressed(move |_, key, _, _| match (key, w.upgrade()) {
-        (gtk::gdk::Key::Escape, Some(w)) => {
-            w.close();
-            glib::Propagation::Stop
-        }
-        _ => glib::Propagation::Proceed,
-    });
-    win.add_controller(esc);
+    look::escape_closes(&win);
     win.present();
 }
 

@@ -58,6 +58,20 @@ pub fn icon(name: &str) -> gtk::Image {
         .build()
 }
 
+/// Escape closes this window.
+pub fn escape_closes(win: &gtk::Window) {
+    let keys = gtk::EventControllerKey::new();
+    let w = win.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| match (key, w.upgrade()) {
+        (gtk::gdk::Key::Escape, Some(w)) => {
+            w.close();
+            glib::Propagation::Stop
+        }
+        _ => glib::Propagation::Proceed,
+    });
+    win.add_controller(keys);
+}
+
 /// How much larger than usual the text is, for sizes given in pixels.
 pub fn text_scale(w: &impl IsA<gtk::Widget>) -> f64 {
     let sample = w.create_pango_layout(Some("0000-00-00 00:00"));

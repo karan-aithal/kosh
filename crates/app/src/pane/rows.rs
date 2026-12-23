@@ -1,0 +1,253 @@
+//! How one file looks: the cells of the list and the tiles of the grid.
+use super::*;
+
+pub(super) fn text_column(
+    title: &str,
+    width: i32,
+    model: &FileModel,
+    text: Text,
+) -> gtk::ColumnViewColumn {
+    let f = gtk::SignalListItemFactory::new();
+    let number = title == "Size";
+    f.connect_setup(move |_, it| {
+        let l = gtk::Label::builder()
+            .xalign(if number { 1.0 } else { 0.0 })
+            .css_classes(["number", "note"])
+            .build();
+        it.downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(Some(&l));
+    });
+    let model = model.downgrade();
+    f.connect_bind(move |_, it| {
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        let (Some(m), Some(row), Some(label)) = (
+            model.upgrade(),
+            it.item().and_downcast::<RowObject>(),
+            it.child().and_downcast::<gtk::Label>(),
+        ) else {
+            return;
+        };
+        label.set_text(&text(&m.list(), row.index()));
+    });
+    let c = gtk::ColumnViewColumn::new(Some(title), Some(f));
+    c.set_fixed_width(width);
+    c
+}
+
+/// Picture and name in one line, for the list and the columns.
+pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    let model = model.downgrade();
+    let m = model.clone();
+    f.connect_setup(move |_, it| {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        b.append(&look::icon(""));
+        b.append(
+            &gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .build(),
+        );
+        // Where a search found it.
+        b.append(
+            &gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .css_classes(["small"])
+                .visible(false)
+                .build(),
+        );
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        it.set_child(Some(&b));
+        let m = m.clone();
+        // Every other row is tinted. The position changes when rows come and go above.
+        it.connect_position_notify(move |it| {
+            let (Some(cell), Some(m)) = (it.child(), m.upgrade()) else {
+                return;
+            };
+            mark_row(&cell, &m, it.position());
+            let odd = it.position() % 2 == 1;
+            if let Some(row) = row_of(&cell).filter(|r| r.has_css_class("odd") != odd) {
+                if odd {
+                    row.add_css_class("odd");
+                } else {
+                    row.remove_css_class("odd");
+                }
+            }
+        });
+    });
+    f.connect_bind(move |_, it| {
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        if let (Some(m), Some((b, img, label))) = (model.upgrade(), parts(it)) {
+            let i = it.position() as usize;
+            let l = m.list();
+            let icon = listing::kind(l.name(i), l.row(i).is_dir).1;
+            img.set_icon_name(Some(icon));
+            img.set_css_classes(&["kind", icon]);
+            // set_text, never set_markup: file names are untrusted.
+            let (dir, name) = split(l.name(i));
+            label.set_text(&String::from_utf8_lossy(name));
+            if let Some(at) = label.next_sibling().and_downcast::<gtk::Label>() {
+                at.set_text(&String::from_utf8_lossy(dir));
+                at.set_visible(!dir.is_empty());
+            }
+            drop(l);
+            mark_row(&b, &m, it.position());
+        }
+    });
+    f
+}
+
+/// The box, picture and name of a bound cell.
+pub(super) fn parts(it: &gtk::ListItem) -> Option<(gtk::Widget, gtk::Image, gtk::Label)> {
+    let b = it.child()?;
+    let img = b.first_child()?;
+    let label = img.next_sibling()?;
+    Some((b, img.downcast().ok()?, label.downcast().ok()?))
+}
+
+/// The side of the square a picture has in the grid, without scaling.
+pub(super) const TILE: i32 = 96;
+/// By name: the time of change and the picture.
+pub(super) type Pictures = Rc<RefCell<HashMap<Vec<u8>, (i64, gtk::gdk::Texture)>>>;
+
+pub(super) fn show_picture(img: &gtk::Image, t: &gtk::gdk::Texture) {
+    use gtk::gdk::prelude::TextureExt;
+    img.set_css_classes(&["picture"]);
+    img.set_paintable(Some(t));
+    // Small ones keep their size instead of being blown up.
+    img.set_pixel_size((t.width().max(t.height()) / img.scale_factor()).min(TILE));
+}
+
+/// Picture above name, for the grid.
+pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    let (model, pictures) = (model.downgrade(), pictures.clone());
+    let m = model.clone();
+    f.connect_setup(move |_, it| {
+        let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let img = look::icon("");
+        img.set_size_request(TILE, TILE);
+        img.set_halign(gtk::Align::Center);
+        b.append(&img);
+        b.append(
+            &gtk::Label::builder()
+                .justify(gtk::Justification::Center)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .lines(2)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .width_chars(13)
+                .max_width_chars(13)
+                .valign(gtk::Align::Start)
+                .build(),
+        );
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        it.set_child(Some(&b));
+        let m = m.clone();
+        it.connect_position_notify(move |it| {
+            if let (Some(cell), Some(m)) = (it.child(), m.upgrade()) {
+                mark_row(&cell, &m, it.position());
+            }
+        });
+    });
+    f.connect_bind(move |_, it| {
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        if let (Some(m), Some((b, img, label))) = (model.upgrade(), parts(it)) {
+            let i = it.position() as usize;
+            let l = m.list();
+            let (name, row) = (l.name(i), l.row(i));
+            let known = pictures.borrow();
+            match known.get(name).filter(|p| p.0 == row.mtime && !row.is_dir) {
+                Some((_, t)) => show_picture(&img, t),
+                None => {
+                    let icon = listing::kind(name, row.is_dir).1;
+                    img.set_icon_name(Some(icon));
+                    img.set_css_classes(&["kind", icon]);
+                    img.set_pixel_size(if row.is_dir { 72 } else { 40 });
+                }
+            }
+            // A line break in a name would make its tile, and so its whole line, taller.
+            let text = String::from_utf8_lossy(split(name).1).replace(char::is_control, " ");
+            label.set_text(&text);
+            drop((known, l));
+            mark_row(&b, &m, it.position());
+        }
+    });
+    f
+}
+
+/// "notes.md, Text, 2 kB, changed yesterday 14:05, 2 of 214": a row for a screen reader.
+pub(super) fn row_words(l: &listing::Listing, i: usize) -> String {
+    let (row, name) = (l.row(i), String::from_utf8_lossy(l.name(i)));
+    let mut s = format!("{name}, {}", listing::kind(l.name(i), row.is_dir).0);
+    if !row.is_dir {
+        s += &format!(", {}", glib::format_size(row.size));
+    }
+    let at = glib::DateTime::from_unix_local(row.mtime);
+    if let (Ok(at), Ok(now)) = (at, glib::DateTime::now_local()) {
+        let same = |d: Result<glib::DateTime, _>| d.is_ok_and(|d| d.ymd() == at.ymd());
+        let day = if same(Ok(now.clone())) {
+            "today %H:%M"
+        } else if same(now.add_days(-1)) {
+            "yesterday %H:%M"
+        } else {
+            "%e %B %Y"
+        };
+        s += &format!(", changed {}", at.format(day).unwrap_or_default().trim());
+    }
+    s + &format!(", {} of {}", i + 1, l.len())
+}
+
+/// Tells the row around a name cell which file it stands for. The position is kept as the
+/// name of the cell: a row widget does not know its own.
+pub(super) fn mark_row(cell: &gtk::Widget, model: &FileModel, i: u32) {
+    cell.set_widget_name(&i.to_string());
+    let l = model.list();
+    if let Some(row) = row_of(cell).filter(|_| (i as usize) < l.len()) {
+        look::spoken(&row, &row_words(&l, i as usize));
+    }
+}
+
+/// The row, or the tile of a grid, around a name cell.
+pub(super) fn row_of(cell: &gtk::Widget) -> Option<gtk::Widget> {
+    let around = cell.parent()?;
+    match around.css_name().as_str() {
+        "cell" => around.parent(),
+        _ => Some(around),
+    }
+}
+
+/// The name cell of a row, and the position `mark_row` left there.
+pub(super) fn cell_of(row: &gtk::Widget) -> Option<(gtk::Widget, u32)> {
+    let mut cell = row.first_child()?;
+    loop {
+        if let Ok(i) = cell.widget_name().parse() {
+            return Some((cell, i));
+        }
+        cell = cell.first_child()?;
+    }
+}
+
+/// The row at a point of the widget that holds the rows.
+pub fn row_under(rows: &gtk::Widget, x: f64, y: f64) -> Option<(u32, gtk::Widget)> {
+    if y < 0.0 {
+        return None; // the column titles
+    }
+    // The space beside a row belongs to it. That beside a tile does not.
+    let tiles = rows.is::<gtk::GridView>();
+    let mut child = rows.first_child();
+    while let Some(c) = child {
+        let (left, top) = c.translate_coordinates(rows, 0.0, 0.0)?;
+        // Not worked out from the height: a name with a line break makes a taller row.
+        if c.is_mapped()
+            && (top..top + f64::from(c.height())).contains(&y)
+            && (!tiles || (left..left + f64::from(c.width())).contains(&x))
+        {
+            return cell_of(&c).map(|(_, i)| (i, c));
+        }
+        child = c.next_sibling();
+    }
+    None
+}

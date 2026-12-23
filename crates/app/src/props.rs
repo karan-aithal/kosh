@@ -203,16 +203,7 @@ fn show(app: &Rc<App>, items: Vec<PathBuf>, facts: Facts) {
         c.store(true, Ordering::Relaxed);
         glib::Propagation::Proceed
     });
-    let esc = gtk::EventControllerKey::new();
-    let w = win.downgrade();
-    esc.connect_key_pressed(move |_, key, _, _| match (key, w.upgrade()) {
-        (gtk::gdk::Key::Escape, Some(w)) => {
-            w.close();
-            glib::Propagation::Stop
-        }
-        _ => glib::Propagation::Proceed,
-    });
-    win.add_controller(esc);
+    crate::look::escape_closes(&win);
 
     let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
     page.add_css_class("props");

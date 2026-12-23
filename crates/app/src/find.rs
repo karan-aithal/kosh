@@ -1,7 +1,7 @@
 //! The parts of a pane for searching by name: the box in the header, the line with what limits
 //! the search, and the line that says how it ended. The hits are shown by the pane's own list.
 use crate::look;
-use gtk::{glib, prelude::*};
+use gtk::prelude::*;
 use search::{End, Query, Report};
 use std::{cell::Cell, cell::RefCell, rc::Rc};
 
@@ -320,16 +320,7 @@ impl Find {
             .child(&gtk::ScrolledWindow::builder().child(&list).build())
             .build();
         win.set_transient_for(over.root().and_downcast::<gtk::Window>().as_ref());
-        let esc = gtk::EventControllerKey::new();
-        let w = win.downgrade();
-        esc.connect_key_pressed(move |_, key, _, _| match (key, w.upgrade()) {
-            (gtk::gdk::Key::Escape, Some(w)) => {
-                w.close();
-                glib::Propagation::Stop
-            }
-            _ => glib::Propagation::Proceed,
-        });
-        win.add_controller(esc);
+        look::escape_closes(&win);
         win.present();
     }
 }
