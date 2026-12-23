@@ -13,10 +13,17 @@ fn main() {
     let app_icons = [32, 48, 128, 256].into_iter().flat_map(|s| {
         ["", "-folder", "-cube", "-maze"].map(|n| format!("{s}x{s}/apps/filemanager-dev{n}.png"))
     });
+    // They are not in the public source: their licence is not known.
+    let pictures: Vec<String> = app_icons
+        .filter(|f| Path::new("icons").join(f).exists())
+        .collect();
+    if pictures.len() == 16 {
+        println!("cargo:rustc-env=APP_PICTURES=1");
+    }
     let files: String = names
         .iter()
         .map(|n| format!("scalable/actions/{n}"))
-        .chain(app_icons)
+        .chain(pictures)
         .map(|f| format!("<file>{f}</file>"))
         .collect();
     let out = env::var("OUT_DIR").expect("OUT_DIR");

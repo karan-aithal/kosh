@@ -310,3 +310,8 @@ New window:
 - Known limit: an item that has the focus but is not selected is not found again if the folder was left through the address entry; the scroll position is.
 - Not tried: slow or hanging network folders, a real screen reader, back and forward in the columns view, restoring the scroll position in a very large folder.
 - Test note: without a D-Bus session GTK 4.6 starts `dbus-launch` for every row, so a sealed test needs a bus of its own (`dbus-run-session`).
+
+## The public repository
+
+- 2026-12-23: development goes on in `main`. The four icon pictures (`crates/app/icons/*x*/apps/`) are not in it, nor in its history, because their author and licence are not known. They stay on the owner's computer and are ignored by git; without them the program uses the system's file manager icon and the settings do not offer a choice.
+- The old local branch `master` still contains the pictures: never push it. Commit numbers quoted above are those of `master`.

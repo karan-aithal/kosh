@@ -55,6 +55,8 @@ const PICKS: [Pick; 4] = [
         ],
     ),
 ];
+/// Whether the program was built with the pictures of its own icons.
+const PICTURES: bool = option_env!("APP_PICTURES").is_some();
 /// In the order of the values of "icon".
 const ICONS: [&str; 4] = [
     "filemanager-dev",
@@ -98,7 +100,11 @@ impl Prefs {
     }
     /// The name of the program's icon.
     pub fn icon(&self) -> &'static str {
-        ICONS[self.picks[ICON]]
+        if PICTURES {
+            ICONS[self.picks[ICON]]
+        } else {
+            "system-file-manager"
+        }
     }
     pub fn folders_first(&self) -> bool {
         self.flags[0]
@@ -269,6 +275,9 @@ fn set_aside(path: &Path) -> io::Result<PathBuf> {
 /// Gives the entry in the applications menu the same icon, if `install-launcher.sh` made one.
 /// The desktop takes the icon of a running program from there too, not from its window.
 fn icon_in_menu(icon: &str) -> io::Result<()> {
+    if !PICTURES {
+        return Ok(());
+    }
     let data = glib::user_data_dir();
     let entry = data.join("applications/filemanager-dev.desktop");
     let text = read(&entry)?;
@@ -444,6 +453,9 @@ pub fn open(app: &Rc<App>) {
     let now = *app.prefs.borrow();
     let mut y = 0;
     for (i, (_, what, values)) in PICKS.iter().enumerate() {
+        if i == ICON && !PICTURES {
+            continue;
+        }
         if i == ICON {
             label(what, y, icon_row(app).upcast_ref());
             y += 1;

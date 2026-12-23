@@ -11,7 +11,10 @@ if [ "${1:-}" = remove ]; then
     exit
 fi
 [ -x "$here/target/release/app" ] || { echo "Build it first: cargo build --release" >&2; exit 1; }
+icon=filemanager-dev
 for s in 32 48 128 256; do
+    # The pictures are not in the public source.
+    [ -f "$here/crates/app/icons/${s}x$s/apps/filemanager-dev.png" ] || { icon=system-file-manager; break; }
     install -Dm644 "$here/crates/app/icons/${s}x$s/apps/filemanager-dev.png" \
         "$data/icons/hicolor/${s}x$s/apps/filemanager-dev.png"
 done
@@ -22,10 +25,10 @@ Type=Application
 Name=File Manager (development)
 Comment=Browse and organise files
 Exec="$here/target/release/app"
-Icon=filemanager-dev
+Icon=$icon
 Terminal=false
 Categories=System;FileManager;
 StartupWMClass=filemanager-dev
 END
 echo "Installed: $entry"
-echo "An icon chosen in the settings is used here from the next start of the program on."
+[ "$icon" = system-file-manager ] || echo "An icon chosen in the settings is used here from the next start of the program on."
