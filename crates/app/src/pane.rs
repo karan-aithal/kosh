@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{atomic::AtomicBool, atomic::Ordering, Arc},
+    time::Instant,
 };
 
 type OnChange = RefCell<Option<Box<dyn Fn(&Pane)>>>;
@@ -108,6 +109,9 @@ pub struct Inner {
     pub on_change: OnChange,
     pub on_message: OnMessage,
     busy: Cell<bool>,
+    /// Time from the start of a load to the first rows being installed / painted.
+    pub first_rows: Cell<Option<std::time::Duration>>,
+    pub first_painted: Cell<Option<std::time::Duration>>,
     watch: RefCell<Option<listing::Watch>>,
     live: Cell<bool>,
 }
@@ -207,6 +211,8 @@ impl Pane {
             on_change: RefCell::new(None),
             on_message: RefCell::new(None),
             busy: Cell::new(false),
+            first_rows: Cell::new(None),
+            first_painted: Cell::new(None),
             watch: RefCell::new(None),
             live: Cell::new(false),
         }));
@@ -375,8 +381,83 @@ impl Pane {
         }
     }
 
-    /// Reads a folder off the UI thread. A newer navigation cancels this one.
+    /// First batch of a folder: switch to it (history, address, title).
+    fn install(&self, mut l: listing::Listing, to: &Path, record: bool) {
+        let shown = {
+            let mut st = self.0.state.borrow_mut();
+            l.set_view(st.hidden, &st.query);
+            if record && st.path != to {
+                let old = std::mem::replace(&mut st.path, to.to_owned());
+                st.back.push(old);
+                st.forward.clear();
+            } else {
+                st.path = to.to_owned();
+            }
+            st.shown_addr = to.to_string_lossy().into_owned();
+            st.shown_addr.clone()
+        };
+        self.0.addr.set_text(&shown);
+        self.0.live.set(false);
+        *self.0.watch.borrow_mut() = None;
+        self.0.model.replace(l);
+        self.update_buttons();
+        if let Some(f) = &*self.0.on_change.borrow() {
+            f(self);
+        }
+    }
+
+    /// Adds a later batch while the user may already be scrolling or selecting.
+    /// Selection is kept by file name, and the row at the top of the view stays
+    /// at the top, so rows arriving above it do not make the list jump.
+    async fn merge_batch(&self, batch: listing::Listing) {
+        let model = &self.0.model;
+        let n = model.list().len();
+        let sel = self.0.sel.selection();
+        let picked: Vec<Vec<u8>> = if sel.size() <= 5000 {
+            let l = model.list();
+            (0..sel.size())
+                .map(|k| l.name(sel.nth(k as u32) as usize).to_vec())
+                .collect()
+        } else {
+            vec![]
+        };
+        let adj = self.0.scroll.vadjustment();
+        let anchor = (adj.value() > 0.0 && n > 0).then(|| {
+            let row_h = adj.upper() / n as f64;
+            let idx = ((adj.value() / row_h) as usize).min(n - 1);
+            (
+                model.list().name(idx).to_vec(),
+                adj.value() - idx as f64 * row_h,
+                row_h,
+            )
+        });
+        model.merge(batch);
+        if !picked.is_empty() {
+            let keep = gtk::Bitset::new_empty();
+            {
+                let l = model.list();
+                for name in &picked {
+                    if let Some(p) = l.position_of(name) {
+                        keep.add(p as u32);
+                    }
+                }
+            }
+            let all = gtk::Bitset::new_range(0, model.list().len() as u32);
+            self.0.sel.set_selection(&keep, &all);
+        }
+        if let Some((name, off, row_h)) = anchor {
+            let pos = model.list().position_of(&name);
+            if let Some(pos) = pos {
+                next_frame(&self.0.view).await; // wait for the new height
+                adj.set_value(pos as f64 * row_h + off);
+            }
+        }
+    }
+
+    /// Reads a folder off the UI thread, in batches: the first screen appears
+    /// at once and the rest is merged in. A newer navigation cancels this one.
     pub async fn load(&self, to: PathBuf, record: bool) {
+        let t0 = Instant::now();
         let (cancel, generation) = {
             let mut st = self.0.state.borrow_mut();
             st.cancel.store(true, Ordering::Relaxed);
@@ -385,6 +466,7 @@ impl Pane {
             (st.cancel.clone(), st.generation)
         };
         self.0.busy.set(true);
+        self.0.first_rows.set(None);
         // Watch before reading, so a change during the read is not missed.
         // Applying a change twice is harmless: each one is looked up afresh.
         let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<listing::Delta>>();
@@ -397,55 +479,82 @@ impl Pane {
                 None
             }
         };
+        let (btx, mut brx) = futures_channel::mpsc::unbounded::<listing::Listing>();
         let p = to.clone();
-        let r = gio::spawn_blocking(move || {
-            listing::read(&p, &cancel).map(|l| {
-                l.map(|mut l| {
-                    l.sort_by_name();
-                    l
-                })
-            })
-        })
-        .await;
+        let worker = gio::spawn_blocking(move || {
+            listing::read_streaming(&p, &cancel, |b| btx.unbounded_send(b).is_ok())
+        });
+        let mut installed = false;
+        while let Some(batch) = brx.next().await {
+            if self.0.state.borrow().generation != generation {
+                return; // superseded; dropping brx also stops the reader
+            }
+            if installed {
+                // Test hook: widen the window between batches so a script can interact.
+                if let Some(ms) = std::env::var("FM_TEST_BATCH_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    glib::timeout_future(std::time::Duration::from_millis(ms)).await;
+                }
+                self.merge_batch(batch).await;
+            } else {
+                installed = true;
+                self.install(batch, &to, record);
+                self.0.first_rows.set(Some(t0.elapsed()));
+                let pane = self.clone();
+                glib::spawn_future_local(async move {
+                    next_frame(&pane.0.view).await;
+                    pane.0.first_painted.set(Some(t0.elapsed()));
+                });
+            }
+        }
+        let r = worker.await;
         if self.0.state.borrow().generation != generation {
-            return; // superseded
+            return;
         }
         self.0.busy.set(false);
         match r {
-            Ok(Ok(Some(mut l))) => {
-                let shown = {
-                    let mut st = self.0.state.borrow_mut();
-                    l.set_view(st.hidden, &st.query);
-                    if record && st.path != to {
-                        let old = std::mem::replace(&mut st.path, to.clone());
-                        st.back.push(old);
-                        st.forward.clear();
-                    } else {
-                        st.path = to.clone();
-                    }
-                    st.shown_addr = to.to_string_lossy().into_owned();
-                    st.shown_addr.clone()
-                };
-                self.0.addr.set_text(&shown);
-                self.0.model.replace(l);
-                self.0.live.set(watch.is_some());
+            Ok(Ok(true)) => {
+                if !installed {
+                    self.install(listing::Listing::default(), &to, record);
+                }
                 let live = watch.is_some();
+                self.0.live.set(live);
                 *self.0.watch.borrow_mut() = watch;
                 if live {
                     self.follow(rx, generation);
                 }
-                self.update_buttons();
-                if let Some(f) = &*self.0.on_change.borrow() {
-                    f(self);
-                }
             }
-            Ok(Ok(None)) => {}
+            Ok(Ok(false)) => {}
             Ok(Err(e)) => {
-                let shown = self.0.state.borrow().shown_addr.clone();
-                self.0.addr.set_text(&shown);
-                self.message(&format!("Cannot open {}: {e}", to.display()));
+                if !installed {
+                    let shown = self.0.state.borrow().shown_addr.clone();
+                    self.0.addr.set_text(&shown);
+                    self.message(&format!("Cannot open {}: {e}", to.display()));
+                } else {
+                    self.message(&format!("Stopped reading {}: {e}; press F5", to.display()));
+                }
             }
             Err(_) => self.message("Reading the folder failed unexpectedly"),
         }
     }
+}
+
+/// Resolves after the next frame has been laid out and painted.
+pub async fn next_frame(w: &impl IsA<gtk::Widget>) {
+    let Some(clock) = w.as_ref().frame_clock() else {
+        return;
+    };
+    let (tx, rx) = futures_channel::oneshot::channel::<()>();
+    let tx = RefCell::new(Some(tx));
+    let id = clock.connect_after_paint(move |_| {
+        if let Some(tx) = tx.take() {
+            let _ = tx.send(());
+        }
+    });
+    clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
+    w.as_ref().queue_draw();
+    let _ = rx.await;
+    clock.disconnect(id);
 }

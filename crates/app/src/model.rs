@@ -66,6 +66,12 @@ impl FileModel {
         *self.imp().list.borrow_mut() = l;
         self.items_changed(0, old, self.n_items());
     }
+    /// Merges a sorted batch of a folder that is still being read.
+    pub fn merge(&self, b: listing::Listing) {
+        let old = self.n_items();
+        self.imp().list.borrow_mut().merge(b);
+        self.items_changed(0, old, self.n_items());
+    }
     /// Applies one live change and tells GTK exactly which row appeared,
     /// vanished or changed, so selection and scroll position stay put.
     pub fn apply(&self, d: &listing::Delta) {

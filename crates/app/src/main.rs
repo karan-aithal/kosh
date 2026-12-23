@@ -5,7 +5,7 @@ mod pane;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
-use pane::Pane;
+use pane::{next_frame, Pane};
 use std::{
     cell::RefCell,
     ffi::OsStr,
@@ -55,22 +55,6 @@ fn rss_mb() -> u64 {
         })
         .unwrap_or(0)
         / 1024
-}
-
-/// Resolves after the next frame has been laid out and painted.
-async fn next_frame(w: &impl IsA<gtk::Widget>) {
-    let clock = w.as_ref().frame_clock().expect("window is shown");
-    let (tx, rx) = futures_channel::oneshot::channel::<()>();
-    let tx = RefCell::new(Some(tx));
-    let id = clock.connect_after_paint(move |_| {
-        if let Some(tx) = tx.take() {
-            let _ = tx.send(());
-        }
-    });
-    clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
-    w.as_ref().queue_draw();
-    let _ = rx.await;
-    clock.disconnect(id);
 }
 
 impl App {
@@ -705,7 +689,12 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
                 ms.push(f.elapsed().as_secs_f64() * 1e3);
             }
             ms.sort_by(f64::total_cmp);
-            println!("files={n} read+sort={}ms shown={}ms jump_p50={:.1}ms jump_p95={:.1}ms rss_empty={empty}MB rss_loaded={}MB since_start={}ms",
+            let ms_of = |d: Option<std::time::Duration>| d.map_or(-1.0, |d| d.as_secs_f64() * 1e3);
+            let (first_rows, first_painted) = (
+                ms_of(pane.0.first_rows.get()),
+                ms_of(pane.0.first_painted.get()),
+            );
+            println!("files={n} first_rows={first_rows:.1}ms first_painted={first_painted:.1}ms read+sort={}ms shown={}ms jump_p50={:.1}ms jump_p95={:.1}ms rss_empty={empty}MB rss_loaded={}MB since_start={}ms",
                 loaded.as_millis(), shown.as_millis(), ms[100], ms[190], rss_mb(), t0.elapsed().as_millis());
             if std::env::var_os("HOLD").is_none() {
                 win.close();

@@ -161,3 +161,77 @@ fn dropping_the_watch_ends_the_thread_and_folder_removal_asks_for_reload() {
     assert!(collect(&rx2, Duration::from_millis(500)).contains(&Delta::Reload));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn streaming_gives_sorted_batches_that_merge_to_the_same_listing() {
+    let d = tmp("stream");
+    for i in 0..6000 {
+        fs::write(d.join(format!("f{i:05}")), "x").unwrap();
+    }
+    for i in 0..50 {
+        fs::create_dir(d.join(format!("d{i:02}"))).unwrap();
+    }
+    let mut whole = load(&d);
+    let mut merged = Listing::default();
+    let (mut sizes, mut first_ms) = (vec![], None);
+    let t = Instant::now();
+    let done = listing::read_streaming(&d, &AtomicBool::new(false), |b| {
+        first_ms.get_or_insert(t.elapsed());
+        sizes.push(b.len());
+        merged.merge(b);
+        true
+    })
+    .unwrap();
+    assert!(done);
+    assert_eq!(sizes[0], 512);
+    assert_eq!(sizes, [512, 6050 - 512]);
+    assert_eq!(sizes.iter().sum::<usize>(), 6050);
+    whole.set_view(true, "");
+    merged.set_view(true, "");
+    assert_eq!(names(&merged), names(&whole));
+    assert_eq!(merged.position_of(b"f00007"), whole.position_of(b"f00007"));
+    assert_eq!(merged.position_of(b"nope"), None);
+    // stopping early and cancelling both report "not complete"
+    let mut n = 0;
+    assert!(!listing::read_streaming(&d, &AtomicBool::new(false), |_| {
+        n += 1;
+        false
+    })
+    .unwrap());
+    assert_eq!(n, 1);
+    assert!(!listing::read_streaming(&d, &AtomicBool::new(true), |_| true).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn merge_dedupes_keeps_view_and_empty_folder_still_emits_once() {
+    let d = tmp("merge");
+    let mut l = Listing::default();
+    let mk = |n: &[&str]| {
+        let dd = tmp("mk");
+        for x in n {
+            fs::write(dd.join(x), "").unwrap();
+        }
+        let mut b = load(&dd);
+        fs::remove_dir_all(dd).unwrap();
+        b.set_view(true, "");
+        b
+    };
+    l.set_view(false, "");
+    l.merge(mk(&["b", ".h", "d"]));
+    l.merge(mk(&["a", "b", "c"])); // "b" again
+    assert_eq!(
+        names(&l),
+        ["a", "b", "c", "d"],
+        "dotfile hidden, no duplicate"
+    );
+    let mut calls = 0;
+    listing::read_streaming(&d, &AtomicBool::new(false), |b| {
+        calls += 1;
+        assert!(b.is_empty());
+        true
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    fs::remove_dir_all(d).unwrap();
+}

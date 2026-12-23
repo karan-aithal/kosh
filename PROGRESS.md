@@ -38,7 +38,6 @@ Done and tested:
 
 Not done yet (Phase 1 gate cannot pass without these):
 - inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
-- First screen within 50 ms and merging later batches (listing still publishes once, after sorting).
 - Dual panes (F3), grid view, columns view, Ctrl+K frequent-folder jump, per-folder remembered view/sort, sort by column.
 - Durable queue: pause/resume/retry and queue surviving restart (journal recovers interrupted ops but pending items are lost). One conflict choice applies to the whole batch, not per kind.
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
@@ -54,3 +53,13 @@ Not done yet (Phase 1 gate cannot pass without these):
 - Tested: `apply_keeps_order_view_and_positions` passes (order, hidden files, filter, file<->folder flip).
 - NOT run: the 3 watcher tests in `crates/listing/tests/live.rs` (create/rename/delete, no self-trigger on listing, burst batching, flood -> reload, drop stops updates). `inotify_init` fails here with EMFILE: this user already holds ~180 inotify instances against a limit of 128 (CsharpDevTools alone has 48). The app handles it: it shows "Live updates unavailable ... press F5 to refresh" and keeps working (verified under Xvfb).
 - To verify: `sudo sysctl fs.inotify.max_user_instances=512` (persist in /etc/sysctl.d), then `cargo test -p listing` and the 500,000-file one-file-added check.
+
+## First screen in 50 ms (done)
+- `listing::read_streaming`: first batch of 512 entries (statted, sorted) is emitted right away, the rest follows as one sorted batch; `Listing::merge` does a linear merge, dedupes by name, and rebuilds the view. `position_of` finds a row by name.
+- Pane: first batch switches the view (history, address, title); later batches keep selection by file name and the top visible row stays put (scroll anchor by name). A newer navigation cancels the reader.
+- Live-update deltas are applied only after the whole folder has been merged (a delta for a name not yet merged would be duplicated or resurrected).
+- Measured, 500,000 files, 5 runs: first rows installed 22.9-25.9 ms, first rows painted 42.5-45.3 ms (budget 50 ms, little headroom); all sorted and shown 428-443 ms (budget 1000; was ~285 ms before streaming, the 3 merges and GTK notifications cost the difference); jump p95 10.3-10.4 ms (one run 60.8 ms, one earlier too: a rare stall, not yet explained); RSS empty 139-140 MB, loaded 176-177 MB.
+- 1,000 files: first rows 20.8-23.4 ms, all on screen 66-70 ms (budget 100 ms).
+- Verified by script under Xvfb (test hook `FM_TEST_BATCH_DELAY_MS` widens the gap between batches): scrolled down, selected a row, waited for the merge: top row unchanged and the selection stayed on the same file.
+- Tests: streaming batches equal a single read, early stop and cancel report incomplete, empty folder still emits once, merge dedupes and respects hidden files.
+- Not tuned: batch schedule is fixed (512, rest). A 500,000-file folder shows only 512 sorted-within-batch rows for ~400 ms and then reorders to full sorted order; per-batch merges cost a full GTK `items_changed` each.
