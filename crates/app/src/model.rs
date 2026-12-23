@@ -66,6 +66,21 @@ impl FileModel {
         *self.imp().list.borrow_mut() = l;
         self.items_changed(0, old, self.n_items());
     }
+    /// Applies one live change and tells GTK exactly which row appeared,
+    /// vanished or changed, so selection and scroll position stay put.
+    pub fn apply(&self, d: &listing::Delta) {
+        use listing::Change::{Changed, Inserted, Removed};
+        let old = self.n_items();
+        let changes = self.imp().list.borrow_mut().apply(d);
+        match changes.as_slice() {
+            [] => {}
+            [Inserted(p)] => self.items_changed(*p as u32, 0, 1),
+            [Removed(p)] => self.items_changed(*p as u32, 1, 0),
+            [Changed(p)] => self.items_changed(*p as u32, 1, 1),
+            // A name that switched between file and folder: GTK must not see a half state.
+            _ => self.items_changed(0, old, self.n_items()),
+        }
+    }
     pub fn set_view(&self, show_hidden: bool, query: &str) {
         let old = self.n_items();
         self.imp().list.borrow_mut().set_view(show_hidden, query);

@@ -37,7 +37,7 @@ Done and tested:
 - Smoke test under Xvfb+xdotool: select all, Delete trashes 3 items, Ctrl+Z restores all 3.
 
 Not done yet (Phase 1 gate cannot pass without these):
-- Live updates from inotify as small deltas; "create one file in a 500,000-file folder updates without full reload" is untested. Folder changes by other programs (or our own ops in another tab) only show after F5 / auto reload after our own ops.
+- inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
 - First screen within 50 ms and merging later batches (listing still publishes once, after sorting).
 - Dual panes (F3), grid view, columns view, Ctrl+K frequent-folder jump, per-folder remembered view/sort, sort by column.
 - Durable queue: pause/resume/retry and queue surviving restart (journal recovers interrupted ops but pending items are lost). One conflict choice applies to the whole batch, not per kind.
@@ -46,3 +46,11 @@ Not done yet (Phase 1 gate cannot pass without these):
 - Clipboard is internal to the app (no copy/paste with other programs).
 - Ops use paths, not `openat2`/folder fds, so a folder swapped for a symlink mid-operation can redirect it (security.md target not met yet). Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
 - No tests for the GTK layer beyond the one manual smoke run.
+
+## inotify live updates (written, kernel part unverified)
+- `listing::watch`: ONE inotify instance and thread for the whole app (the default per-user limit is 128 instances and this machine's IDE tools already use them all, so one per tab would fail). Events debounced (40 ms quiet, 250 ms cap), names re-statted, sent as `Delta`s; more than 2000 names or an overflow becomes `Reload`. No access/open events watched. Our `.fm-tmp-*` staging folders are ignored. Idle thread sleeps in poll().
+- `Listing::apply`: inserts/removes/updates in sorted order and keeps the hidden/filter view, returning exact display positions; the model tells GTK per row, so selection and scroll stay.
+- Watch starts before the folder read, so nothing is missed; consumer holds only a weak pane reference.
+- Tested: `apply_keeps_order_view_and_positions` passes (order, hidden files, filter, file<->folder flip).
+- NOT run: the 3 watcher tests in `crates/listing/tests/live.rs` (create/rename/delete, no self-trigger on listing, burst batching, flood -> reload, drop stops updates). `inotify_init` fails here with EMFILE: this user already holds ~180 inotify instances against a limit of 128 (CsharpDevTools alone has 48). The app handles it: it shows "Live updates unavailable ... press F5 to refresh" and keeps working (verified under Xvfb).
+- To verify: `sudo sysctl fs.inotify.max_user_instances=512` (persist in /etc/sysctl.d), then `cargo test -p listing` and the 500,000-file one-file-added check.

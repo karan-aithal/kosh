@@ -11,7 +11,7 @@ license = "GPL-3.0-or-later"
 unsafe_code = "deny"
 
 [workspace.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "event"] }
 
 [profile.release]
 lto = "thin"

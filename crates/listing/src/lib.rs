@@ -18,6 +18,31 @@ pub struct Row {
     pub mtime: i64,
 }
 
+/// One folder entry that changed on disk, already looked up on the watcher thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delta {
+    Upsert {
+        name: Vec<u8>,
+        is_dir: bool,
+        size: u64,
+        mtime: i64,
+    },
+    Remove(Vec<u8>),
+    /// Too much changed at once (or events were lost): read the folder again.
+    Reload,
+}
+
+/// What the display has to be told after `Listing::apply`; positions are display rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Inserted(usize),
+    Removed(usize),
+    Changed(usize),
+}
+
+mod watch;
+pub use watch::{watch, Watch};
+
 #[derive(Default, Debug)]
 pub struct Listing {
     names: Vec<u8>,
@@ -25,6 +50,8 @@ pub struct Listing {
     /// Indexes into `rows` that pass the hidden/filter view. `None` means all.
     /// The base listing is never touched, so clearing a filter is free.
     visible: Option<Vec<u32>>,
+    show_hidden: bool,
+    words: Vec<String>,
 }
 
 /// Lowercase and drop accents, so "Café" matches "cafe".
@@ -55,40 +82,134 @@ impl Listing {
         name_of(&self.names, &self.rows[self.at(i)])
     }
 
+    fn passes(&self, name: &[u8]) -> bool {
+        if !self.show_hidden && name.first() == Some(&b'.') {
+            return false;
+        }
+        if self.words.is_empty() {
+            return true;
+        }
+        let f = if name.is_ascii() {
+            String::from_utf8_lossy(name).to_ascii_lowercase()
+        } else {
+            fold(name)
+        };
+        self.words.iter().all(|w| f.contains(w.as_str()))
+    }
+
     /// Chooses which rows show: hidden files (leading dot) and a typed filter.
     /// Every word must appear in the name, in any order, ignoring case and accents.
     pub fn set_view(&mut self, show_hidden: bool, query: &str) {
-        let words: Vec<String> = fold(query.as_bytes())
+        self.show_hidden = show_hidden;
+        self.words = fold(query.as_bytes())
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        if show_hidden && words.is_empty() {
+        if show_hidden && self.words.is_empty() {
             self.visible = None;
             return;
         }
-        let names = &self.names;
-        let v = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                let n = name_of(names, r);
-                if !show_hidden && n.first() == Some(&b'.') {
-                    return false;
-                }
-                if words.is_empty() {
-                    return true;
-                }
-                let f = if n.is_ascii() {
-                    String::from_utf8_lossy(n).to_ascii_lowercase()
-                } else {
-                    fold(n)
-                };
-                words.iter().all(|w| f.contains(w.as_str()))
-            })
-            .map(|(i, _)| i as u32)
+        let v = (0..self.rows.len())
+            .filter(|&i| self.passes(name_of(&self.names, &self.rows[i])))
+            .map(|i| i as u32)
             .collect();
         self.visible = Some(v);
+    }
+
+    /// Position of a name among the sorted rows (folders first, then by bytes).
+    fn find(&self, is_dir: bool, name: &[u8]) -> Result<usize, usize> {
+        self.rows.binary_search_by(|r| {
+            is_dir
+                .cmp(&r.is_dir)
+                .then_with(|| name_of(&self.names, r).cmp(name))
+        })
+    }
+
+    /// Applies one live change, keeping the order and the view. Returns what
+    /// the display must be told, in order. Cost is one memmove, not a re-read.
+    pub fn apply(&mut self, d: &Delta) -> Vec<Change> {
+        let mut out = Vec::new();
+        match d {
+            Delta::Reload => {}
+            Delta::Remove(name) => {
+                for dir in [true, false] {
+                    if let Ok(i) = self.find(dir, name) {
+                        out.extend(self.remove_at(i));
+                    }
+                }
+            }
+            Delta::Upsert {
+                name,
+                is_dir,
+                size,
+                mtime,
+            } => {
+                // A name that changed between file and folder is a remove plus an insert.
+                if let Ok(i) = self.find(!is_dir, name) {
+                    out.extend(self.remove_at(i));
+                }
+                match self.find(*is_dir, name) {
+                    Ok(i) => {
+                        self.rows[i].size = *size;
+                        self.rows[i].mtime = *mtime;
+                        out.extend(self.vis_pos(i).map(Change::Changed));
+                    }
+                    Err(i) => {
+                        let Ok(at) = u32::try_from(self.names.len()) else {
+                            return out;
+                        };
+                        self.names.extend_from_slice(name);
+                        self.names.push(0);
+                        self.rows.insert(
+                            i,
+                            Row {
+                                name_at: at,
+                                name_len: name.len() as u16,
+                                is_dir: *is_dir,
+                                size: *size,
+                                mtime: *mtime,
+                            },
+                        );
+                        let shown = self.passes(name);
+                        if let Some(v) = &mut self.visible {
+                            for x in v.iter_mut().filter(|x| **x as usize >= i) {
+                                *x += 1;
+                            }
+                            if shown {
+                                let p = v.partition_point(|&x| (x as usize) < i);
+                                v.insert(p, i as u32);
+                                out.push(Change::Inserted(p));
+                            }
+                        } else {
+                            out.push(Change::Inserted(i));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Display position of base row `i`, if it is shown.
+    fn vis_pos(&self, i: usize) -> Option<usize> {
+        match &self.visible {
+            None => Some(i),
+            Some(v) => v.binary_search(&(i as u32)).ok(),
+        }
+    }
+
+    fn remove_at(&mut self, i: usize) -> Option<Change> {
+        let pos = self.vis_pos(i);
+        self.rows.remove(i);
+        if let Some(v) = &mut self.visible {
+            if let Some(p) = pos {
+                v.remove(p);
+            }
+            for x in v.iter_mut().filter(|x| **x as usize > i) {
+                *x -= 1;
+            }
+        }
+        pos.map(Change::Removed)
     }
 
     /// Folders first, then by name bytes. Swap in precomputed locale keys later.

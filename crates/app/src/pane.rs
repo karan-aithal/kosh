@@ -1,5 +1,6 @@
 //! One folder view: toolbar, address bar, type-to-filter, history and the file list.
 use crate::model::{FileModel, RowObject};
+use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -107,6 +108,8 @@ pub struct Inner {
     pub on_change: OnChange,
     pub on_message: OnMessage,
     busy: Cell<bool>,
+    watch: RefCell<Option<listing::Watch>>,
+    live: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -137,7 +140,6 @@ impl Pane {
                 .map(Into::into)
                 .unwrap_or_default()
         }));
-        label(&view, "Files");
         let scroll = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
@@ -205,6 +207,8 @@ impl Pane {
             on_change: RefCell::new(None),
             on_message: RefCell::new(None),
             busy: Cell::new(false),
+            watch: RefCell::new(None),
+            live: Cell::new(false),
         }));
 
         let p = pane.clone();
@@ -289,6 +293,7 @@ impl Pane {
     }
 
     pub fn navigate(&self, to: PathBuf) {
+        self.message("");
         let p = self.clone();
         glib::spawn_future_local(async move { p.load(to, true).await });
     }
@@ -337,6 +342,39 @@ impl Pane {
         self.0.model.set_view(hidden, q);
     }
 
+    /// Applies live changes until this folder is left or the pane is closed.
+    /// Holds only a weak reference, or a closed tab could never free its watch.
+    fn follow(
+        &self,
+        mut rx: futures_channel::mpsc::UnboundedReceiver<Vec<listing::Delta>>,
+        generation: u64,
+    ) {
+        let weak = Rc::downgrade(&self.0);
+        glib::spawn_future_local(async move {
+            while let Some(batch) = rx.next().await {
+                let Some(inner) = weak.upgrade() else { return };
+                let pane = Pane(inner);
+                if pane.0.state.borrow().generation != generation {
+                    return;
+                }
+                if batch.contains(&listing::Delta::Reload) {
+                    pane.reload();
+                    return;
+                }
+                for d in &batch {
+                    pane.0.model.apply(d);
+                }
+            }
+        });
+    }
+
+    /// Re-reads only when live updates are not running.
+    pub fn refresh(&self) {
+        if !self.0.live.get() {
+            self.reload();
+        }
+    }
+
     /// Reads a folder off the UI thread. A newer navigation cancels this one.
     pub async fn load(&self, to: PathBuf, record: bool) {
         let (cancel, generation) = {
@@ -347,6 +385,18 @@ impl Pane {
             (st.cancel.clone(), st.generation)
         };
         self.0.busy.set(true);
+        // Watch before reading, so a change during the read is not missed.
+        // Applying a change twice is harmless: each one is looked up afresh.
+        let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<listing::Delta>>();
+        let watch = match listing::watch(&to, move |b| tx.unbounded_send(b).is_ok()) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                self.message(&format!(
+                    "Live updates unavailable ({e}); press F5 to refresh"
+                ));
+                None
+            }
+        };
         let p = to.clone();
         let r = gio::spawn_blocking(move || {
             listing::read(&p, &cancel).map(|l| {
@@ -378,6 +428,12 @@ impl Pane {
                 };
                 self.0.addr.set_text(&shown);
                 self.0.model.replace(l);
+                self.0.live.set(watch.is_some());
+                let live = watch.is_some();
+                *self.0.watch.borrow_mut() = watch;
+                if live {
+                    self.follow(rx, generation);
+                }
                 self.update_buttons();
                 if let Some(f) = &*self.0.on_change.borrow() {
                     f(self);

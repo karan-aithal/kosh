@@ -85,7 +85,7 @@ impl App {
 
     fn reload_all(&self) {
         for p in self.panes.borrow().iter() {
-            p.reload();
+            p.refresh();
         }
     }
 
@@ -107,7 +107,6 @@ impl App {
                     let path = p.path();
                     let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy());
                     a.tabs.set_tab_label_text(&p.0.root, &name);
-                    a.say("");
                 }
             }
         }));

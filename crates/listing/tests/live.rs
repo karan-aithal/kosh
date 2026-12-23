@@ -1,0 +1,163 @@
+use listing::{read, watch, Change, Delta, Listing};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{atomic::AtomicBool, mpsc, Mutex},
+    time::{Duration, Instant},
+};
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("live-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+fn load(d: &std::path::Path) -> Listing {
+    let mut l = read(d, &AtomicBool::new(false)).unwrap().unwrap();
+    l.sort_by_name();
+    l
+}
+fn names(l: &Listing) -> Vec<String> {
+    (0..l.len())
+        .map(|i| String::from_utf8_lossy(l.name(i)).into_owned())
+        .collect()
+}
+fn up(name: &str, is_dir: bool) -> Delta {
+    Delta::Upsert {
+        name: name.as_bytes().to_vec(),
+        is_dir,
+        size: 1,
+        mtime: 1,
+    }
+}
+
+#[test]
+fn apply_keeps_order_view_and_positions() {
+    let d = tmp("apply");
+    for n in ["b", "d", ".hid"] {
+        fs::write(d.join(n), "").unwrap();
+    }
+    fs::create_dir(d.join("zdir")).unwrap();
+    let mut l = load(&d);
+    l.set_view(false, "");
+    assert_eq!(names(&l), ["zdir", "b", "d"]);
+    assert_eq!(l.apply(&up("c", false)), [Change::Inserted(2)]);
+    assert_eq!(l.apply(&up("adir", true)), [Change::Inserted(0)]);
+    assert_eq!(l.apply(&up(".new", false)), [], "hidden stays hidden");
+    assert_eq!(names(&l), ["adir", "zdir", "b", "c", "d"]);
+    assert_eq!(l.apply(&up("c", false)), [Change::Changed(3)]);
+    assert_eq!(l.apply(&Delta::Remove(b"b".to_vec())), [Change::Removed(2)]);
+    assert_eq!(l.apply(&Delta::Remove(b"nope".to_vec())), []);
+    // file turns into a folder: old row out, new row in
+    let ch = l.apply(&up("c", true));
+    assert_eq!(ch, [Change::Removed(2), Change::Inserted(1)]);
+    assert_eq!(names(&l), ["adir", "c", "zdir", "d"]);
+    // with a filter, only matching rows are announced
+    l.set_view(true, "d");
+    assert_eq!(names(&l), ["adir", "zdir", ".hid", "d"]);
+    assert_eq!(l.apply(&up("zzz", false)), []);
+    assert_eq!(l.apply(&up("dd", false)), [Change::Inserted(4)]);
+    fs::remove_dir_all(d).unwrap();
+}
+
+fn collect(rx: &mpsc::Receiver<Vec<Delta>>, wait: Duration) -> Vec<Delta> {
+    let end = Instant::now() + wait;
+    let mut all = vec![];
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(b) => all.extend(b),
+            Err(_) => break,
+        }
+    }
+    all
+}
+
+fn start(d: &std::path::Path) -> (listing::Watch, mpsc::Receiver<Vec<Delta>>) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let w = watch(d, move |b| tx.lock().unwrap().send(b).is_ok()).unwrap();
+    (w, rx)
+}
+
+#[test]
+fn watcher_reports_create_modify_rename_delete_and_nothing_else() {
+    let d = tmp("watch");
+    let (_w, rx) = start(&d);
+    fs::write(d.join("a"), "123").unwrap();
+    let got = collect(&rx, Duration::from_millis(500));
+    assert_eq!(
+        got,
+        [Delta::Upsert {
+            name: b"a".to_vec(),
+            is_dir: false,
+            size: 3,
+            mtime: got_mtime(&got)
+        }]
+    );
+
+    fs::rename(d.join("a"), d.join("b")).unwrap();
+    let mut got = collect(&rx, Duration::from_millis(500));
+    got.sort_by_key(|x| format!("{x:?}"));
+    assert_eq!(got.len(), 2);
+    assert!(got.contains(&Delta::Remove(b"a".to_vec())));
+    assert!(
+        matches!(&got[..], [_, _])
+            && got
+                .iter()
+                .any(|x| matches!(x, Delta::Upsert { name, .. } if name == b"b"))
+    );
+
+    fs::remove_file(d.join("b")).unwrap();
+    assert_eq!(
+        collect(&rx, Duration::from_millis(500)),
+        [Delta::Remove(b"b".to_vec())]
+    );
+
+    // reading the folder is not a change (no self-triggered refresh)
+    let _ = load(&d);
+    let _ = fs::read_dir(&d).unwrap().count();
+    assert!(collect(&rx, Duration::from_millis(300)).is_empty());
+    // staging folders of the operations crate stay invisible
+    fs::create_dir(d.join(".fm-tmp-7")).unwrap();
+    fs::remove_dir(d.join(".fm-tmp-7")).unwrap();
+    assert!(collect(&rx, Duration::from_millis(300)).is_empty());
+    fs::remove_dir_all(d).unwrap();
+}
+
+fn got_mtime(g: &[Delta]) -> i64 {
+    match &g[0] {
+        Delta::Upsert { mtime, .. } => *mtime,
+        _ => 0,
+    }
+}
+
+#[test]
+fn a_burst_is_batched_and_a_flood_becomes_a_reload() {
+    let d = tmp("burst");
+    let (_w, rx) = start(&d);
+    for i in 0..50 {
+        fs::write(d.join(format!("f{i}")), "").unwrap();
+    }
+    let got = collect(&rx, Duration::from_millis(600));
+    assert_eq!(got.len(), 50);
+    for i in 0..2500 {
+        fs::write(d.join(format!("g{i}")), "").unwrap();
+    }
+    let got = collect(&rx, Duration::from_millis(1500));
+    assert!(got.contains(&Delta::Reload), "{} deltas", got.len());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn dropping_the_watch_ends_the_thread_and_folder_removal_asks_for_reload() {
+    let d = tmp("drop");
+    let (w, rx) = start(&d);
+    drop(w);
+    fs::write(d.join("x"), "").unwrap();
+    assert!(collect(&rx, Duration::from_millis(300)).is_empty());
+    let d2 = tmp("gone");
+    let (_w2, rx2) = start(&d2);
+    fs::remove_dir_all(&d2).unwrap();
+    assert!(collect(&rx2, Duration::from_millis(500)).contains(&Delta::Reload));
+    fs::remove_dir_all(d).unwrap();
+}
