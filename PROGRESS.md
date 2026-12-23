@@ -344,12 +344,14 @@ New window:
 
 | Check | State |
 |---|---|
-| Budgets with the full window | **to repeat on the real screen.** Passed there with the version before (3083323: painted 34-37 ms, jump p95 18-19 ms, 149-150 MB empty, limit 150). The screen was locked for this one, and then nothing is drawn. On a virtual screen, 3 runs each in turn, both versions are equal |
+| Budgets with the full window | **not passed: row jumps stall in some runs.** Real screen, 500,000 files, 11 runs: painted 34.0-40.5 ms (limit 50), empty window 149-150 MB (limit 150, no headroom). Jump p95 (limit 25 ms) was 16.9-19.8 ms in 6 runs and 31.6-65.0 ms in 5. Six runs of the version before (3083323), taken in turn, stall as well (3 of 6, 60.0-64.4 ms), so the gate changes did not cause it. Cause unknown; the desktop was in use |
 | Crash test 100 times | passed: `CRASH_ROUNDS=100`, 87 kills in the middle of an action, nothing lost |
 | Full, read-only, forbidden, pulled drives | passed after fixes: `scripts/check-faults.sh`. The pulled drive is an NTFS image whose driver is killed, not a real stick |
 | New file in 500,000 within 200 ms | **not run**: no inotify instance free on this computer (limit 128) |
 | Idle 60 s | 0 ticks of CPU, 4 wake-ups, 500 files, hidden window; without live updates (same limit), so to repeat with them |
 | Owner uses it for two days | **open** |
+
+Owner's decision, 2026-12-23: the speed and memory benchmark is run once, after all phases, not per task or phase. The row-jump stalls are looked into then.
 
 Found and fixed by these checks:
 - Deleting a folder for good where its own folder may not be changed emptied it and then said "Permission denied". Now it is refused first.
