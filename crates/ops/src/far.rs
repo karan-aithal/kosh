@@ -6,11 +6,19 @@
 //! through, and here everything local goes through folder descriptors, never through a link.
 use crate::*;
 use remote::{Attrs, Kind as Sort, Sftp};
-use std::os::unix::fs::FileExt;
+use std::{
+    collections::{HashMap, HashSet},
+    os::unix::fs::FileExt,
+    time::{Duration, Instant},
+};
 
 /// Starts the name of our folder on a server. The rest is random: ids of the journal could be
 /// the same on two computers.
 const STAGE: &str = ".fm-tmp-";
+/// How much is read again and compared before going on with a file.
+const AGAIN: u64 = 1 << 20;
+/// How long a file goes on until what has come is saved for good and written down.
+const SAVE_AFTER: Duration = Duration::from_secs(3);
 
 pub(crate) fn is_far(p: &Path) -> bool {
     remote::split(p).is_some()
@@ -70,7 +78,7 @@ fn same(
         (FileType::RegularFile, Sort::File) if st.st_size as u64 == a.size => {
             let f = open_same(near.dir, near.name, &st, shown)?.0;
             let (mut equal, mut buf) = (true, vec![]);
-            let r = files.fetch(far, a, ctx.cancel, |at, data| {
+            let r = files.fetch(far, a, 0, ctx.cancel, |at, data| {
                 ctx.check()?;
                 buf.resize(data.len(), 0);
                 give(&f, at, &mut buf, shown)?;
@@ -178,15 +186,27 @@ fn down_one(
         }
     }
     if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
-        ctx.skipped += 1;
+        ctx.skip(shown);
         return Ok(None);
     }
-    let (stage, entry) = ctx.stage_file()?;
+    let stage = ctx.stage_file()?.0;
+    let entry = part::entry(shown);
+    let there = ctx.resumed.then(|| lstat(&stage, &entry).ok()).flatten();
+    let go_on = there.as_ref().is_some_and(|s| match a.kind() {
+        Sort::Folder => kind_is_dir(s),
+        Sort::File => ctx.is_part(shown) && kind(s) == FileType::RegularFile,
+        _ => false,
+    });
+    if there.is_some() && !go_on {
+        remove_at(&stage, &entry)?;
+    }
     let made = match a.kind() {
         Sort::Folder => {
             // The rights of others are limited by the system, as for every new folder.
             let mode = a.mode.unwrap_or(0o755) & 0o777 | 0o700;
-            rfs::mkdirat(&stage, &entry, Mode::from_raw_mode(mode))?;
+            if !go_on {
+                rfs::mkdirat(&stage, &entry, Mode::from_raw_mode(mode))?;
+            }
             let into = open_dir_at(&stage, &entry)?;
             let outer = std::mem::replace(&mut ctx.staged, true);
             let filled = down_children(ctx, files, from, &into, shown, depth);
@@ -197,12 +217,14 @@ fn down_one(
             rfs::symlinkat(&*to, &stage, &entry)?;
             stage.try_clone()
         }),
-        _ => down_file(ctx, files, from, a, &stage, &entry).map(OwnedFd::from),
+        _ => down_file(ctx, files, from, a, &stage, &entry, shown).map(OwnedFd::from),
     };
     let made = match made {
         Ok(m) => m,
         Err(e) => {
-            let _ = remove_at(&stage, &entry);
+            if !ctx.keeps(&e) {
+                let _ = remove_at(&stage, &entry);
+            }
             return Err(e);
         }
     };
@@ -259,23 +281,111 @@ fn mtime(a: &Attrs) -> Timestamps {
 }
 
 fn down_file(
-    ctx: &Ctx,
+    ctx: &mut Ctx,
     files: &Sftp,
     from: &Path,
     a: &Attrs,
     stage: &OwnedFd,
     entry: &OsStr,
+    shown: &Path,
 ) -> io::Result<File> {
-    let how = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mode = Mode::from_raw_mode(a.mode.unwrap_or(0o644) & 0o777);
-    let to = File::from(rfs::openat(stage, entry, how, mode)?);
+    let how = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = a.mode.unwrap_or(0o644) & 0o777;
+    let was_part = ctx.is_part(shown);
+    let sig = format!("{}:{}", a.size, a.mtime);
+    if let Some(safe) = ctx.go_on(shown, &sig) {
+        if let Some(to) = reopen(stage, entry, safe)? {
+            if down_from(ctx, files, from, a, &to, safe, shown, &sig)? {
+                // It had to be writable to go on.
+                let now = rfs::fstat(&to)?.st_mode;
+                rfs::fchmod(&to, Mode::from_raw_mode(now & mode))?;
+                return finish(to, a);
+            }
+        }
+        ctx.start_over(shown, "could not go on where it stopped");
+    }
+    if was_part && present(stage, entry) {
+        remove_at(stage, entry)?;
+    }
+    let new = how | OFlags::CREATE | OFlags::EXCL;
+    let to = File::from(rfs::openat(stage, entry, new, Mode::from_raw_mode(mode))?);
+    down_from(ctx, files, from, a, &to, 0, shown, &sig)?;
+    finish(to, a)
+}
+
+/// The half file of the last try, cut to what is known to be good. `None` if it is not that.
+fn reopen(stage: &OwnedFd, entry: &OsStr, safe: u64) -> io::Result<Option<File>> {
+    let Ok(st) = lstat(stage, entry) else {
+        return Ok(None);
+    };
+    let good = kind(&st) == FileType::RegularFile && st.st_uid == ctx_uid();
+    if !good || (st.st_size as u64) < safe {
+        return Ok(None);
+    }
+    // In our own folder, which nobody else can enter.
+    let mode = Mode::from_raw_mode(st.st_mode & 0o777 | 0o600);
+    rfs::chmodat(stage, entry, mode, AtFlags::empty())?;
+    let how = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let to = File::from(rfs::openat(stage, entry, how, Mode::empty())?);
+    to.set_len(safe)?;
+    Ok(Some(to))
+}
+
+/// Fills a file from `safe` on. False if what is before does not match.
+#[allow(clippy::too_many_arguments)]
+fn down_from(
+    ctx: &Ctx,
+    files: &Sftp,
+    from: &Path,
+    a: &Attrs,
+    to: &File,
+    safe: u64,
+    shown: &Path,
+    sig: &str,
+) -> io::Result<bool> {
+    let start = safe.saturating_sub(AGAIN);
     ctx.starts(a.size);
-    files.fetch(from, a, ctx.cancel, |at, data| {
+    ctx.moved(start as usize);
+    let (mut upto, mut saved, mut when) = (start, safe, Instant::now());
+    let (mut equal, mut buf) = (true, vec![]);
+    let r = files.fetch(from, a, start, ctx.cancel, |at, data| {
         ctx.check()?;
-        to.write_all_at(data, at)?;
+        let known = safe.saturating_sub(at).min(data.len() as u64) as usize;
+        if known > 0 {
+            buf.resize(known, 0);
+            to.read_exact_at(&mut buf, at)?;
+            if buf != data[..known] {
+                equal = false;
+                return Err(msg("")); // enough seen
+            }
+        }
+        to.write_all_at(&data[known..], at + known as u64)?;
         ctx.moved(data.len());
+        if at == upto {
+            upto += data.len() as u64;
+        }
+        if upto >= saved + remote::SAVE_EVERY.load(Ordering::Relaxed)
+            || (upto > saved && when.elapsed() > SAVE_AFTER)
+        {
+            to.sync_data()?;
+            ctx.save(shown, sig, upto);
+            (saved, when) = (upto, Instant::now());
+        }
         Ok(())
-    })?;
+    });
+    match r {
+        _ if !equal => Ok(false),
+        Err(e) => {
+            if ctx.keeps(&e) && upto > saved && to.sync_data().is_ok() {
+                ctx.save(shown, sig, upto);
+            }
+            Err(e)
+        }
+        Ok(()) => Ok(true),
+    }
+}
+
+fn finish(to: File, a: &Attrs) -> io::Result<File> {
     if to.metadata()?.len() != a.size {
         return Err(msg("not all of it arrived"));
     }
@@ -292,8 +402,27 @@ fn down_children(
     shown: &Path,
     depth: u32,
 ) -> io::Result<()> {
-    for (n, a) in files.list(from, ctx.cancel)? {
+    let all = files.list(from, ctx.cancel)?;
+    let have = match ctx.resumed && ctx.staged {
+        true => tidy_near(into, &all)?,
+        false => HashSet::new(),
+    };
+    for (n, a) in all {
         not_ours(&n, ctx.stage.as_ref().map(|s| &*s.1))?;
+        if have.contains(&n) {
+            ctx.check()?;
+            let from = from.join(&n);
+            if a.kind() == Sort::Folder {
+                let into = open_dir_at(into, &n)?;
+                down_children(ctx, files, &from, &into, &shown.join(&n), depth + 1)?;
+                rfs::futimens(&into, &mtime(&a))?;
+                sync(&into);
+            }
+            if ctx.moving {
+                ctx.brought.push((from, a));
+            }
+            continue;
+        }
         let to = At {
             dir: into,
             name: &n,
@@ -309,6 +438,29 @@ fn down_children(
         )?;
     }
     Ok(())
+}
+
+/// What an earlier try has already put into a folder of ours. It gets there only when it is
+/// complete. Whatever does not look like the original any more is removed from our folder.
+fn tidy_near(into: &OwnedFd, all: &[(OsString, Attrs)]) -> io::Result<HashSet<OsString>> {
+    let want: HashMap<_, _> = all.iter().map(|(n, a)| (n, a)).collect();
+    let mut have = HashSet::new();
+    for (n, _) in names_in(into)? {
+        let st = lstat(into, &n)?;
+        let good = want.get(&n).is_some_and(|a| match a.kind() {
+            Sort::Folder => kind_is_dir(&st),
+            Sort::File => {
+                kind(&st) == FileType::RegularFile
+                    && (st.st_size as u64, st.st_mtime as i64) == (a.size, a.mtime)
+            }
+            _ => false,
+        });
+        match good {
+            true => drop(have.insert(n)),
+            false => remove_at(into, &n)?,
+        }
+    }
+    Ok(have)
 }
 
 // ---- to a server -----------------------------------------------------------
@@ -356,7 +508,7 @@ fn up(
         };
         match old {
             Some(_) if ctx.policy == Policy::Skip => {
-                ctx.skipped += 1;
+                ctx.skip(shown);
                 return Ok(None);
             }
             Some(a) if folder && a.kind() == Sort::Folder => {
@@ -364,7 +516,7 @@ fn up(
                 if ctx.moving {
                     apart(ctx, &from, files, &to, true)?;
                 }
-                up_children(ctx, yard, &from, &to, shown)?;
+                up_children(ctx, yard, &from, &to, shown, &HashSet::new())?;
                 return Ok(Some(src.name.to_owned()));
             }
             Some(a) if !folder && same(ctx, src, files, &to, &a, shown)? => {
@@ -382,9 +534,25 @@ fn up(
     let entry = if staged {
         to
     } else {
-        ctx.n += 1;
-        yard.stage.join(ctx.n.to_string())
+        yard.stage.join(part::entry(shown))
     };
+    // Something an earlier try left. In a folder being filled only the half file can be there.
+    let half = ctx.is_part(shown);
+    let mut there = None;
+    if ctx.resumed && (!staged || folder || half) {
+        there = match files.stat(&entry, ctx.cancel) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            r => Some(r?.kind()),
+        };
+        let good = match sort {
+            FileType::Directory => there == Some(Sort::Folder),
+            _ => half && sort == FileType::RegularFile && there == Some(Sort::File),
+        };
+        if there.is_some() && !good {
+            files.remove(&entry, ctx.cancel)?;
+            there = None;
+        }
+    }
     let like = Attrs {
         size: st.st_size as u64,
         mode: Some(st.st_mode),
@@ -398,9 +566,15 @@ fn up(
         }
         FileType::Directory => {
             let from = open_checked(src, &st, shown)?;
-            files.make_dir(&entry, st.st_mode | 0o700, ctx.cancel)?;
+            let have = match there {
+                Some(_) => tidy_far(ctx, files, &from, &entry, shown)?,
+                None => {
+                    files.make_dir(&entry, st.st_mode | 0o700, ctx.cancel)?;
+                    HashSet::new()
+                }
+            };
             let outer = std::mem::replace(&mut ctx.staged, true);
-            let filled = up_children(ctx, yard, &from, &entry, shown);
+            let filled = up_children(ctx, yard, &from, &entry, shown, &have);
             ctx.staged = outer;
             filled?;
             // Not worth failing for. Some servers do not let it be set.
@@ -408,13 +582,16 @@ fn up(
         }
         _ => {
             let (from, now) = open_same(src.dir, src.name, &st, shown)?;
-            ctx.starts(like.size);
-            let timed = files.send(&entry, &like, ctx.cancel, |at, buf| {
-                ctx.check()?;
-                give(&from, at, buf, shown)?;
-                ctx.moved(buf.len());
-                Ok(())
-            })?;
+            let timed = up_file(
+                ctx,
+                files,
+                &from,
+                &now,
+                &like,
+                &entry,
+                there.is_some(),
+                shown,
+            )?;
             let after = rfs::fstat(&from)?;
             let looks = |s: &Stat| (s.st_size, s.st_mtime, s.st_mtime_nsec);
             if looks(&after) != looks(&now) || looks(&now) != looks(&st) {
@@ -439,7 +616,7 @@ fn up(
         }
         match ctx.policy {
             Policy::Skip => {
-                ctx.skipped += 1;
+                ctx.skip(shown);
                 return Ok(None);
             }
             Policy::KeepBoth | Policy::Merge => {
@@ -457,6 +634,119 @@ fn up(
             }
         }
     }
+}
+
+/// The contents of one file. `there`: the half of it from the last try is.
+#[allow(clippy::too_many_arguments)]
+fn up_file(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &File,
+    now: &Stat,
+    like: &Attrs,
+    entry: &Path,
+    there: bool,
+    shown: &Path,
+) -> io::Result<bool> {
+    let sig = format!("{}:{}:{}", now.st_size, now.st_mtime, now.st_mtime_nsec);
+    let mut start = 0;
+    if let Some(safe) = ctx.go_on(shown, &sig) {
+        match there && matches(ctx, files, from, like, entry, safe, shown)? {
+            true => start = safe,
+            false => ctx.start_over(shown, "could not go on where it stopped"),
+        }
+    }
+    if there && start == 0 {
+        files.remove(entry, ctx.cancel)?;
+    }
+    ctx.starts(like.size);
+    ctx.moved(start as usize);
+    let saved = std::cell::Cell::new(start);
+    let r = files.send(
+        entry,
+        like,
+        start,
+        ctx.cancel,
+        |at, buf| {
+            ctx.check()?;
+            give(from, at, buf, shown)?;
+            ctx.moved(buf.len());
+            Ok(())
+        },
+        |upto| {
+            ctx.save(shown, &sig, upto);
+            saved.set(upto);
+        },
+    );
+    if r.as_ref().is_err_and(|e| ctx.keeps(e)) {
+        // Also if it is nothing: then this one is not taken for complete the next time.
+        ctx.save(shown, &sig, saved.get());
+    }
+    let timed = r?;
+    if start > 0 {
+        // It had to be writable to go on.
+        let is = files.stat(entry, ctx.cancel)?.mode.unwrap_or(0) & 0o777;
+        let want = is & like.mode.unwrap_or(0o777);
+        if is != want {
+            let r = files.set_modes(&[(entry.to_owned(), want)], ctx.cancel);
+            r.into_iter().try_for_each(|r| r.map(drop))?;
+        }
+    }
+    Ok(timed)
+}
+
+/// Can the half file on the server go on from `safe`? The end of it is compared.
+fn matches(
+    ctx: &Ctx,
+    files: &Sftp,
+    from: &File,
+    like: &Attrs,
+    entry: &Path,
+    safe: u64,
+    shown: &Path,
+) -> io::Result<bool> {
+    let a = files.stat(entry, ctx.cancel)?;
+    if a.size < safe || a.size > like.size {
+        return Ok(false);
+    }
+    let mode = a.mode.unwrap_or(0o600) & 0o777;
+    if mode & 0o600 != 0o600 {
+        let r = files.set_modes(&[(entry.to_owned(), mode | 0o600)], ctx.cancel);
+        r.into_iter().try_for_each(|r| r.map(drop))?;
+    }
+    let start = safe.saturating_sub(AGAIN);
+    let mut here = vec![0; (safe - start) as usize];
+    give(from, start, &mut here, shown)?;
+    Ok(files.part(entry, start, here.len(), ctx.cancel)? == here)
+}
+
+/// As `tidy_near`, in our folder on a server. The half file stays too, but is not in the answer.
+fn tidy_far(
+    ctx: &Ctx,
+    files: &Sftp,
+    from: &OwnedFd,
+    into: &Path,
+    shown: &Path,
+) -> io::Result<HashSet<OsString>> {
+    let mut have = HashSet::new();
+    for (n, a) in files.list(into, ctx.cancel)? {
+        let st = lstat(from, &n).ok();
+        let half = ctx.is_part(&shown.join(&n));
+        let good = st.is_some_and(|st| match kind(&st) {
+            FileType::Directory => a.kind() == Sort::Folder,
+            FileType::RegularFile => {
+                let same = (a.size, a.mtime) == (st.st_size as u64, st.st_mtime);
+                a.kind() == Sort::File && (half || same)
+            }
+            _ => false,
+        });
+        if !good {
+            files.remove(&into.join(&n), ctx.cancel)?;
+        } else if a.kind() == Sort::File && !half {
+            have.insert(n);
+        }
+    }
+    Ok(have)
 }
 
 /// `up` for the item itself. A move then removes the original by the rules for local files.
@@ -498,9 +788,13 @@ fn up_children(
     from: &OwnedFd,
     into: &Path,
     shown: &Path,
+    have: &HashSet<OsString>,
 ) -> io::Result<()> {
     for (n, _) in names_in(from)? {
         not_ours(&n, yard.stage.file_name())?;
+        if have.contains(&n) {
+            continue;
+        }
         let src = At {
             dir: from,
             name: &n,
@@ -714,7 +1008,9 @@ impl Ops {
             };
             let made = match kind {
                 "mkdir" => files.make_dir(p, 0o777, &never),
-                _ => files.send(p, &empty, &never, |_, _| Ok(())).map(drop),
+                _ => files
+                    .send(p, &empty, 0, &never, |_, _| Ok(()), |_| ())
+                    .map(drop),
             };
             // The server only says that it did not work.
             made.map_err(|e| match files.exists(p, &never) {
@@ -760,8 +1056,32 @@ impl Ops {
         let dst_fd = open_dir_path(dst_dir)?;
         let a = files.stat(&from, cancel)?;
         let target = dst_dir.join(name);
+        let mut found = None;
+        while let Some(left) = self.left(kind, src)? {
+            let prefix = format!("{STAGE}{}-", left.id);
+            let names = names_in(&dst_fd)?.into_iter().map(|n| n.0);
+            let mut ours = names.filter(|n| {
+                n.as_bytes().starts_with(prefix.as_bytes())
+                    && lstat(&dst_fd, n).is_ok_and(|s| kind_is_dir(&s) && s.st_uid == ctx_uid())
+            });
+            if let Some(old) = ours.next() {
+                found = Some((left, old));
+                break;
+            }
+            self.give_up(&left);
+        }
         let id = self.begin(kind, src, &target, dst_dir)?;
         let mut ctx = self.ctx(id, &dst_fd, policy, cancel)?;
+        if let Some((left, old)) = found {
+            // Its name says to which action it belongs.
+            let name = OsString::from(format!("{STAGE}{id}-{}", random_hex()?));
+            rename_noreplace(&dst_fd, &old, &dst_fd, &name)?;
+            ctx.stage = Some((open_dir_at(&dst_fd, &name)?, name));
+            (ctx.part, ctx.resumed) = (left.part, true);
+            self.state(left.id, "aborted");
+        } else {
+            ctx.forget();
+        }
         let dst = At { dir: &dst_fd, name };
         ctx.moving = kind == "move";
         let r = bring(&mut ctx, &files, &from, &a, dst, &target);
@@ -781,6 +1101,22 @@ impl Ops {
         lstat(&src_dir, &name)?;
         let target = dst_dir.join(&name);
         let stage = format!("{STAGE}{}", random_hex()?);
+        let mut found = None;
+        while let Some(left) = self.left(kind, src)? {
+            let old = left.stage.file_name().and_then(OsStr::to_str);
+            let old = old.filter(|o| o.starts_with(STAGE) && left.stage.parent() == Some(dst_dir));
+            let there = match old.map(|o| files.stat(&into.join(o), cancel)) {
+                Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                Some(Ok(a)) => a.kind() == Sort::Folder && files.saves(),
+                _ => false,
+            };
+            if let Some(old) = old.filter(|_| there) {
+                let old = into.join(old);
+                found = Some((left, old));
+                break;
+            }
+            self.give_up(&left);
+        }
         let id = self.begin(kind, src, &target, &dst_dir.join(&stage))?;
         // Its folder is never used: nothing is staged on this side.
         let mut ctx = self.ctx(id, &src_dir, policy, cancel)?;
@@ -789,19 +1125,35 @@ impl Ops {
             stage: into.join(&stage),
             made: false,
         };
+        if let Some((left, old)) = found {
+            // A new name, because the server may still be busy with the last requests of the lost
+            // connection. They would remove or rename something in the folder of the old name.
+            let moved = files.rename(&old, &yard.stage, cancel);
+            if let Err(e) = moved.and_then(|m| if m { Ok(()) } else { Err(taken()) }) {
+                let kept = ctx.keeps(&e);
+                return Err(self.failed(id, kept, true, e));
+            }
+            yard.made = true;
+            (ctx.part, ctx.resumed) = (left.part, true);
+            self.state(left.id, "aborted");
+        } else {
+            ctx.forget();
+        }
         let from = At {
             dir: &src_dir,
             name: &name,
         };
         ctx.moving = kind == "move";
         let r = send(&mut ctx, &mut yard, from, &into, &target);
-        let clean = !yard.made || remove_stage(&dst_dir.join(&stage));
+        let kept = yard.made && files.saves() && r.as_ref().is_err_and(|e| ctx.keeps(e));
+        let clean = !kept && (!yard.made || remove_stage(&dst_dir.join(&stage)));
         let mut warnings = ctx.warnings;
         match r {
             Ok(placed) => {
                 if !clean {
+                    self.sweep_later(id);
                     warnings.push(format!(
-                        "The folder {stage} could not be removed from the server"
+                        "The empty folder {stage} is still on the server. It goes away when you connect"
                     ));
                 }
                 let dest = placed.map(|n| dst_dir.join(n));
@@ -811,10 +1163,7 @@ impl Ops {
                 }
                 Ok(Report { dest, warnings })
             }
-            Err(e) => {
-                self.state(id, if clean { "failed" } else { "litter" });
-                Err(e)
-            }
+            Err(e) => Err(self.failed(id, kept, clean, e)),
         }
     }
 }

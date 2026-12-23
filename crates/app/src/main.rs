@@ -1491,6 +1491,7 @@ impl App {
             }
             app.pause.store(false, Ordering::Relaxed);
             app.running.set(false);
+            app.sweep(); // what was cancelled or dismissed cannot go on any more
             if app.again.take() {
                 app.start_worker();
             } else {

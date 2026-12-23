@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-09 (going on with a file after an interruption). P3-10 is done. Also still open: P3-05 (saved answers), P3-13 (connecting again by itself).
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-13 (connecting again by itself). P3-09 and P3-10 are done. Also still open: P3-05 (saved answers), then P3-11, P3-12, P3-14.
 
 | Task | State |
 |---|---|
@@ -508,13 +508,13 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 ## Copying to and from a server (P3-08)
 - `crates/ops/src/far.rs` has the rules, `crates/remote/src/sftp/transfer.rs` the requests. Same queue, journal and card as for local files. `ops` now depends on `remote`.
 - From a server: into our hidden folder beside the destination, size and time compared before and after, synced, renamed without replacing. Undo puts the copy into the trash.
-- To a server: the same, in a new folder `.fm-tmp-<random>` there. If the connection is lost the folder stays, the journal knows its exact name, and it is removed at the next connection. A folder with a similar name is never touched, it could be from another computer. An upload cannot be undone; undo says so.
+- To a server: the same, in a new folder `.fm-tmp-<random>` there. If the connection is lost the folder stays and the journal knows its exact name: trying again goes on with it (P3-09), giving up removes it at the next connection. A folder with a similar name is never touched, it could be from another computer. An upload cannot be undone; undo says so.
 - A server has no trash. "Replace" says that the old file is gone for good, and does it in one step (`posix-rename@openssh.com`); without that addition it is refused. A folder on a server is never replaced, only merged or kept beside.
 - Copying has an SFTP session of its own on the same connection, so browsing does not wait for it. If the server allows only one, they share it. Up to 4 MB are under way at once, in parts as large as the server says it takes.
 - Rights: those of the original, limited as for any new file; never the bits that let a program run as another user. Time: whole seconds.
 - Files of a server are offered to other programs as `sftp://` addresses, and such addresses can be pasted here if that server is connected.
 - The transfer card shows the bytes of the current file for servers.
-- Not built, and said so: from server to server (P3-14), going on in the middle of a file (P3-09: now it starts over).
+- Not built, and said so: from server to server (P3-14).
 - Known limits: small files go one after the other, two waits each; links are copied as links; attributes and access lists are not copied; a server that breaks the standard and lets a rename replace a file is only guarded by a look just before.
 - Tests: `crates/ops/tests/far.rs`, against the real `sftp-server` without a network: a tree there and back, taken names both ways, refusals, a full server, a server that dies in the middle. In the window, against a real `sshd`: F7, copy and paste, dragging both ways, "Keep both", cancel, lost connection, connecting again, retry.
 - Not tested: speed against `scp`, a slow or bad line, a server other than OpenSSH, pause for longer than the server waits, dragging to and from GNOME Files, closing the window during a copy.
@@ -548,3 +548,16 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tests: `permissions` in `crates/ops/tests/far.rs`, with and without the addition, in the sandbox. Three guards were switched off once to see it fail. In the window: a folder, a file and a link; one change; everything inside, with Enter (nothing happens) and "Change".
 - To run `crates/remote/tests/connect.rs` in the sandbox, also give it `--perms 0700 --tmpfs $XDG_RUNTIME_DIR`.
 - Not tested: a file of someone else, a server that does not say permissions or does not keep them, losing the connection during a change, many thousands of files, several items at once in the window.
+
+## Going on after an interruption (P3-09)
+- After a lost connection or a crash, "Retry" or "Resume" on the card goes on in the middle of the file. Files of a folder that were already complete are not sent again. Rules in `crates/ops/src/part.rs`, requests in `transfer.rs`.
+- **What is trusted:** only what is known to be on the drive. Every 64 MB or 3 seconds the file is synced and the point is saved in the database (table `parts`). Whatever came after that point is written again, and the last 1 MB before it is compared with the original first.
+- If the original has another size or time, or the compared part differs, the file starts over and a message says so.
+- Sending needs `fsync@openssh.com` on the server. Without it the file starts over.
+- When going on, the hidden folder on the server gets a new random name first, so that late requests of the old connection cannot write into it.
+- Cancel, or dismissing the card, removes the half file; on a server at the next connection. A full drive still removes it at once.
+- The database goes from version 1 to 2, once, with a copy of the old one kept beside it.
+- Known limits: the finished file is not compared as a whole (no checksum), only its size, the saved points and the last part before going on. Connecting again and pressing the button is up to the user until P3-13.
+- Tests, in the sandbox: a move cut off again and again in both directions, the original or the half file changed meanwhile, a crash, giving up. Three guards were switched off once to see the tests fail. In the window, against a real `sshd`: a file of 1.5 GB, cut off once and then the app killed, went on both times in the same half file and was identical at the end.
+- To run `memory` and `documents` of `crates/worker` in the sandbox, also give it `--bind` for `target/release`: they put a link to the worker there.
+- Not tested: a slow or bad line, the server losing power, sleep and waking up, a server other than OpenSSH, giving up in the window.

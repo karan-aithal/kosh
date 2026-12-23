@@ -3,7 +3,10 @@
 //! Nothing here replaces a file, except `replace`. Setting `stop` ends each call with an error
 //! of the kind `Interrupted`.
 use super::*;
-use std::{collections::VecDeque, ffi::OsString, os::unix::ffi::OsStringExt};
+use std::{
+    collections::VecDeque, ffi::OsString, os::unix::ffi::OsStringExt, sync::atomic::AtomicU64,
+    time::Instant,
+};
 
 /// What every server takes in one request.
 pub(super) const CHUNK: usize = 32 << 10;
@@ -13,6 +16,11 @@ const MOST_CHUNK: u64 = 255 << 10;
 const UNDER_WAY: usize = 4 << 20;
 /// Folders in folders. A made-up tree could go on for ever.
 const DEEPEST: usize = 1000;
+
+/// After so many bytes of a file it is saved for good, so that it could go on from there. A
+/// variable only for the tests.
+pub static SAVE_EVERY: AtomicU64 = AtomicU64::new(64 << 20);
+const SAVE_AFTER: Duration = Duration::from_secs(3);
 
 const FSYNC: &[u8] = b"fsync@openssh.com";
 const REPLACE: &[u8] = b"posix-rename@openssh.com";
@@ -145,12 +153,48 @@ impl Sftp {
         }
     }
 
-    /// Reads a whole file that looked like `was`. The parts go to `take` with their places, not
-    /// always in order. An error unless exactly that file arrived.
+    /// Can the server be told to save a file for good?
+    pub fn saves(&self) -> bool {
+        self.has(FSYNC)
+    }
+
+    /// `n` bytes from the middle of a file. An error if there are fewer.
+    pub fn part(&self, path: &Path, at: u64, n: usize, stop: &AtomicBool) -> io::Result<Vec<u8>> {
+        let how = Body::default().text(bytes(path)).u32(1).u32(0);
+        let opened = answer(&self.ask_with(kind::OPEN, how)?, stop)?.expect(kind::HANDLE)?;
+        let handle = Parts(&opened).text()?;
+        let r = (|| {
+            let size = |done: usize| (n - done).min(self.chunk.0);
+            let asked: Vec<_> = (0..n)
+                .step_by(self.chunk.0)
+                .map(|done| {
+                    let what = Body::default().text(handle).u64(at + done as u64);
+                    self.ask_with(kind::READ, what.u32(size(done) as u32))
+                })
+                .collect::<io::Result<_>>()?;
+            let mut all = Vec::with_capacity(n);
+            for a in asked {
+                let want = size(all.len());
+                let a = answer(&a, stop)?.expect(kind::DATA)?;
+                let data = Parts(&a).text()?;
+                if data.len() != want {
+                    return Err(changed());
+                }
+                all.extend_from_slice(data);
+            }
+            Ok(all)
+        })();
+        let _ = self.ask(kind::CLOSE, &[handle]);
+        r
+    }
+
+    /// Reads a file that looked like `was`, from `start` to its end. The parts go to `take` with
+    /// their places, not always in order. An error unless exactly that file arrived.
     pub fn fetch(
         &self,
         path: &Path,
         was: &Attrs,
+        start: u64,
         stop: &AtomicBool,
         mut take: impl FnMut(u64, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -164,7 +208,7 @@ impl Sftp {
         };
         let r = (|| {
             let before = self.ask(kind::FSTAT, &[handle])?;
-            let (mut asked, mut next, mut after) = (VecDeque::new(), 0, None);
+            let (mut asked, mut next, mut after) = (VecDeque::new(), start, None);
             let most = UNDER_WAY / self.chunk.0;
             loop {
                 while after.is_none() && asked.len() < most {
@@ -215,17 +259,24 @@ impl Sftp {
     }
 
     /// Writes a new file of `size` bytes, which `give` fills in, and has the server save it for
-    /// good if it can. False if the server did not take the time of the file.
+    /// good if it can. False if the server did not take the time of the file. With a `start` it
+    /// goes on with a file that is there. `saved` hears up to where it is saved already.
     pub fn send(
         &self,
         path: &Path,
         like: &Attrs,
+        start: u64,
         stop: &AtomicBool,
         mut give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+        mut tell: impl FnMut(u64),
     ) -> io::Result<bool> {
         const NEW: u32 = 0x02 | 0x08 | 0x20; // write, create, and only if there is none
         let mode = like.mode.unwrap_or(0o644) & 0o777;
-        let how = Body::default().text(bytes(path)).u32(NEW).u32(4).u32(mode);
+        let how = Body::default().text(bytes(path));
+        let how = match start {
+            0 => how.u32(NEW).u32(4).u32(mode),
+            _ => how.u32(0x02).u32(0),
+        };
         let opened = answer(&self.ask_with(kind::OPEN, how)?, stop)?.expect(kind::HANDLE)?;
         let handle = Parts(&opened).text()?;
         let saved = |a: &Receiver<Answer>| {
@@ -237,22 +288,38 @@ impl Sftp {
             })
         };
         let mut open = true;
+        // The answers to come, and for a request to save, up to where that was.
+        let mut asked = VecDeque::<(Receiver<Answer>, Option<u64>)>::new();
         let r = (|| {
-            let (mut asked, mut at) = (VecDeque::new(), 0);
+            let mut at = start;
+            let (mut last, mut when) = (start, Instant::now());
+            // They come in the order of the requests, so all before it was written too.
+            let mut check = |(a, upto): &(Receiver<Answer>, Option<u64>)| {
+                saved(a)?;
+                upto.iter().for_each(|u| tell(*u));
+                Ok::<_, io::Error>(())
+            };
             let most = UNDER_WAY / self.chunk.1;
             let mut buf = vec![0; self.chunk.1];
             while at < like.size {
                 let n = (like.size - at).min(buf.len() as u64) as usize;
                 give(at, &mut buf[..n])?;
                 let what = Body::default().text(handle).u64(at).text(&buf[..n]);
-                asked.push_back(self.ask_with(kind::WRITE, what)?);
+                asked.push_back((self.ask_with(kind::WRITE, what)?, None));
                 at += n as u64;
-                if asked.len() >= most {
-                    asked.pop_front().map_or(Ok(()), |a| saved(&a))?;
+                let due =
+                    at - last >= SAVE_EVERY.load(Ordering::Relaxed) || when.elapsed() > SAVE_AFTER;
+                if due && self.has(FSYNC) {
+                    let a = self.ask(kind::EXTENDED, &[FSYNC, handle])?;
+                    asked.push_back((a, Some(at)));
+                    (last, when) = (at, Instant::now());
+                }
+                while asked.len() >= most {
+                    asked.pop_front().map_or(Ok(()), |a| check(&a))?;
                 }
             }
             if self.has(FSYNC) {
-                asked.push_back(self.ask(kind::EXTENDED, &[FSYNC, handle])?);
+                asked.push_back((self.ask(kind::EXTENDED, &[FSYNC, handle])?, None));
             }
             let t = seconds(like.mtime);
             let what = Body::default().text(handle).u32(8).u32(t).u32(t);
@@ -260,7 +327,7 @@ impl Sftp {
             let now = self.ask(kind::FSTAT, &[handle])?;
             open = false;
             let closed = self.ask(kind::CLOSE, &[handle])?;
-            asked.iter().try_for_each(saved)?;
+            asked.drain(..).try_for_each(|a| check(&a))?;
             let timed = match done(&timed, stop) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
                 r => r.is_ok(),
@@ -274,6 +341,20 @@ impl Sftp {
         })();
         if open {
             let _ = self.ask(kind::CLOSE, &[handle]);
+        }
+        if r.as_ref()
+            .is_err_and(|e: &io::Error| e.kind() == io::ErrorKind::NotConnected)
+        {
+            // What the server had still answered counts.
+            for (a, upto) in asked {
+                let Ok(a) = a.recv_timeout(Duration::from_secs(1)) else {
+                    break;
+                };
+                if a.kind != kind::STATUS || !status(&a.body).unwrap_or(false) {
+                    break;
+                }
+                upto.iter().for_each(|u| tell(*u));
+            }
         }
         r
     }

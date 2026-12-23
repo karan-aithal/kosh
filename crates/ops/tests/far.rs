@@ -330,16 +330,17 @@ fn lose_it(name: &str, kind: Kind) {
     remote::set_open(&p.name, None);
     o.sweep().unwrap();
     assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 1);
-    // Something else that looks like ours, from another computer.
+    // Something else that looks like ours, from another computer. Ours waits for the next try.
     fs::create_dir(p.far(".fm-tmp-0123456789abcdef")).unwrap();
     p.connect("");
     o.sweep().unwrap();
     assert!(p.far(".fm-tmp-0123456789abcdef").exists());
-    assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 2);
     // And trying again finishes the job.
     q.lock().unwrap().retry().unwrap();
     run(&q, &mut o, &GO, |_| {}).unwrap();
     assert_eq!(tree(&p.far("d")).len(), 41);
+    assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 2);
     assert_eq!(o.bytes().moved.load(Ordering::Relaxed), 3 << 20);
     assert_eq!(p.near("d").exists(), kind == Kind::Copy);
 }
@@ -731,5 +732,226 @@ fn permissions() {
         let stop = AtomicBool::new(true);
         let r = change(&[p.there("t")], how(0o077, 0), true, &stop);
         assert!(r.stopped && r.done == 0 && mode("t") == 0o700);
+    }
+}
+
+/// The connection ends after so many bytes, each time.
+fn cut(p: &Place, up: bool, after: usize) {
+    let server = "/usr/lib/openssh/sftp-server";
+    let dd = format!("dd bs=64K iflag=count_bytes status=none count={after}");
+    p.connect(&match up {
+        true => format!("{dd} | {server}; exit;"),
+        false => format!("{server} | ({dd}; kill -9 $$); exit;"),
+    });
+}
+struct Going<'a> {
+    p: &'a Place,
+    up: bool,
+    ops: Ops,
+    q: Mutex<Queue>,
+}
+impl Going<'_> {
+    /// Begins a job that is cut off, with `d` from one side to the other.
+    fn new(p: &Place, up: bool, kind: Kind, after: usize) -> Going<'_> {
+        remote::SAVE_EVERY.store(1 << 20, Ordering::Relaxed);
+        let (ops, _) = p.ops();
+        let q = Mutex::new(Queue::open(&ops).unwrap());
+        let (from, to) = match up {
+            true => (p.near("d"), p.there("")),
+            false => (p.there("d"), p.near("")),
+        };
+        q.lock()
+            .unwrap()
+            .add(kind, &to, &[(from, Policy::Skip)])
+            .unwrap();
+        let mut g = Going { p, up, ops, q };
+        cut(p, up, after);
+        let (failed, notes) = g.run();
+        assert_eq!(failed, 1);
+        assert!(notes[0].contains("goes on where it stopped"), "{notes:?}");
+        g
+    }
+    fn run(&mut self) -> (i64, Vec<String>) {
+        let mut end = None;
+        run(&self.q, &mut self.ops, &GO, |e| end = Some(e)).unwrap();
+        match end {
+            Some(Event::JobEnd { failed, notes, .. }) => (failed, notes),
+            e => panic!("{e:?}"),
+        }
+    }
+    fn again(&mut self) -> (i64, Vec<String>) {
+        self.q.lock().unwrap().retry().unwrap();
+        self.run()
+    }
+    fn dest(&self, f: &str) -> PathBuf {
+        [self.p.near(f), self.p.far(f)][usize::from(self.up)].clone()
+    }
+    /// The only file of our hidden folder that is not complete.
+    fn half(&self) -> PathBuf {
+        let all = look(&self.dest(""));
+        let mut all = all.into_iter().filter(|e| e.1.len() > 1 << 20);
+        let half = all.next().unwrap().0;
+        assert!(half.to_string_lossy().contains(".fm-tmp"));
+        half
+    }
+}
+/// Bytes that are nowhere the same.
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 88_172_645_463_325_252u64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()
+    };
+    (0..n.div_ceil(8)).flat_map(|_| next()).take(n).collect()
+}
+
+#[test]
+fn cut_off_many_times() {
+    for (up, name) in [(true, "cuts-up"), (false, "cuts-down")] {
+        let p = Place::new(name);
+        let src = if up { p.near("d") } else { p.far("d") };
+        some_tree(&src);
+        // Read only, which must not be in the way, and stay so.
+        // This server throws away its last answers when it is cut off, so sending gets on less.
+        let size = if up { 60 << 20 } else { 130 << 20 };
+        fs::write(src.join("deep/m-long"), noise(size)).unwrap();
+        let read_only = fs::Permissions::from_mode(0o440);
+        fs::set_permissions(src.join("deep/m-long"), read_only).unwrap();
+        long_ago(&src.join("deep/m-long"));
+        long_ago(&src.join("deep"));
+        let want = tree(&src);
+        let mut g = Going::new(&p, up, Kind::Move, 7 << 20);
+        let mut cuts = 1;
+        let notes = loop {
+            // Never enough for all of it, so without going on this would never end.
+            cut(&p, up, (6 << 20) + cuts * 7_919_317 % (3 << 20));
+            let (failed, notes) = g.again();
+            if failed == 0 {
+                break notes;
+            }
+            assert_eq!(tree(&src), want);
+            cuts += 1;
+            assert!(cuts < 200, "no way forward");
+        };
+        eprintln!("{name}: cut off {cuts} times {notes:?}");
+        assert!(cuts >= 10, "only {cuts}");
+        assert_eq!(tree(&g.dest("d")), want);
+        // It can also be cut off in the very last steps. That is said, and nothing is lost.
+        let last = [
+            "still on the server",
+            "already there",
+            "could not be removed",
+        ];
+        let said = |l: &str| notes.iter().any(|n| n.contains(l));
+        assert!(
+            notes.is_empty() || last.iter().any(|l| said(l)),
+            "{notes:?}"
+        );
+        // If the answer to the very last removal got lost, it is gone although that is said.
+        assert!(!src.exists() || said(last[1]) || said(last[2]), "{notes:?}");
+        p.connect("");
+        g.ops.sweep().unwrap();
+        nothing_hidden(&p.root);
+    }
+}
+
+#[test]
+fn what_changed_while_it_was_cut_off() {
+    for (up, name) in [(true, "chg-up"), (false, "chg-down")] {
+        let p = Place::new(name);
+        let src = if up { p.near("d") } else { p.far("d") };
+        fs::create_dir_all(src.join("a")).unwrap();
+        // First, because some drives list the newest first: the others should come before it.
+        let long = noise(20 << 20);
+        fs::write(src.join("a/long"), &long).unwrap();
+        for f in ["a/1", "a/2", "a/3"] {
+            fs::write(src.join(f), f).unwrap();
+        }
+        let mut g = Going::new(&p, up, Kind::Copy, 12 << 20);
+        // Another file in its place, and others changed, gone and new.
+        let mut other = long.clone();
+        other[5] ^= 1;
+        other.push(0);
+        fs::write(src.join("a/long"), &other).unwrap();
+        fs::write(src.join("a/1"), "changed").unwrap();
+        fs::remove_file(src.join("a/2")).unwrap();
+        fs::write(src.join("a/4"), "4").unwrap();
+        cut(&p, up, 18 << 20);
+        let (failed, _) = g.again();
+        assert_eq!(failed, 1);
+        // The old server may still be busy.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // What is there does not fit, though the size and all we know does.
+        let half = fs::File::options().write(true).open(g.half()).unwrap();
+        use std::os::unix::fs::FileExt;
+        let n = half.metadata().unwrap().len();
+        half.write_all_at(&vec![7; 7 << 20], n - (7 << 20)).unwrap();
+        drop(half);
+        p.connect("");
+        let (failed, notes) = g.again();
+        assert_eq!(failed, 0, "{notes:?}");
+        assert!(notes[0].contains("from the beginning"), "{notes:?}");
+        assert_eq!(tree(&g.dest("d")), tree(&src));
+        nothing_hidden(&p.root);
+    }
+}
+
+#[test]
+fn a_change_is_said() {
+    let p = Place::new("said");
+    fs::create_dir(p.near("d")).unwrap();
+    fs::write(p.near("d/long"), noise(20 << 20)).unwrap();
+    let mut g = Going::new(&p, true, Kind::Copy, 12 << 20);
+    fs::write(p.near("d/long"), "short now").unwrap();
+    p.connect("");
+    let (failed, notes) = g.again();
+    assert!(failed == 0 && notes[0].contains("changed in the meantime"));
+    assert_eq!(tree(&p.far("d")), tree(&p.near("d")));
+    nothing_hidden(&p.root);
+}
+
+#[test]
+fn goes_on_after_a_crash_or_is_thrown_away() {
+    for (up, name) in [(true, "crash-up"), (false, "crash-down")] {
+        let p = Place::new(name);
+        let src = if up { p.near("d") } else { p.far("d") };
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("long"), noise(20 << 20)).unwrap();
+        let g = Going::new(&p, up, Kind::Copy, 15 << 20);
+        let half = g.half();
+        drop(g);
+        // As if the program had been killed instead.
+        let c = rusqlite::Connection::open(p.root.join("home/journal.db")).unwrap();
+        c.execute_batch(
+            "UPDATE journal SET state='intent' WHERE state='part';
+             UPDATE items SET state='running'; UPDATE jobs SET state='queued';",
+        )
+        .unwrap();
+        drop(c);
+        let (ops, notes) = p.ops();
+        assert!(notes[0].contains("can go on where it stopped"), "{notes:?}");
+        assert!(half.exists());
+        let q = Mutex::new(Queue::open(&ops).unwrap());
+        assert_eq!(q.lock().unwrap().status().unwrap().unfinished, 1);
+        let mut g = Going { p: &p, up, ops, q };
+        g.q.lock().unwrap().resume().unwrap();
+        cut(&p, up, 15 << 20); // not enough for all of it
+        assert_eq!(g.run(), (0, vec![]));
+        assert_eq!(tree(&g.dest("d")), tree(&src));
+        nothing_hidden(&p.root);
+        drop(g);
+
+        // Thrown away by the user: nothing stays.
+        fs::remove_dir_all([p.near("d"), p.far("d")][usize::from(up)].clone()).unwrap();
+        let g = Going::new(&p, up, Kind::Copy, 12 << 20);
+        g.ops.sweep().unwrap();
+        assert!(g.half().exists());
+        g.q.lock().unwrap().discard().unwrap();
+        p.connect("");
+        g.ops.sweep().unwrap();
+        nothing_hidden(&p.root);
+        assert!(src.join("long").exists() && !g.dest("d").exists());
     }
 }

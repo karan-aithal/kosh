@@ -37,6 +37,7 @@ use std::{
 
 mod far;
 mod folders;
+mod part;
 mod perms;
 mod queue;
 mod store;
@@ -332,6 +333,12 @@ struct Ctx<'a> {
     moving: bool,
     /// What a move has brought from a server so far, the inside of a folder before the folder.
     brought: Vec<(PathBuf, remote::Attrs)>,
+    /// For going on after an interruption, see `part.rs`. The item of the queue, if it is one.
+    item: Option<i64>,
+    db: &'a Connection,
+    /// Our folder is one that an earlier try left.
+    resumed: bool,
+    part: Option<part::Part>,
 }
 
 pub(crate) fn wait_while_paused(pause: &AtomicBool, cancel: &AtomicBool) {
@@ -981,6 +988,18 @@ impl Ops {
         let mut notes = Vec::new();
         for (id, kind, a, b, stage, state) in rows {
             let (a, b) = (path(a), path(b));
+            if state == "intent"
+                && matches!(kind.as_str(), "copy" | "move")
+                && far::is_far(&a) != far::is_far(&b)
+                && self.may_go_on(id)?
+            {
+                self.state(id, "part");
+                notes.push(format!(
+                    "The {kind} of {} was interrupted. It can go on where it stopped.",
+                    remote::shown(&a)
+                ));
+                continue;
+            }
             // An undone move is copied back next to where it came from.
             let back = a
                 .parent()
@@ -1032,6 +1051,9 @@ impl Ops {
 
     /// Removes half copies from drives that were unplugged during a copy and are back now.
     pub fn sweep(&self) -> io::Result<()> {
+        if self.problem.is_none() {
+            self.drop_parts()?;
+        }
         let rows: Vec<(i64, Vec<u8>)> = {
             let mut q = db(self
                 .db
@@ -1122,6 +1144,10 @@ impl Ops {
             skipped: 0,
             moving: false,
             brought: Vec::new(),
+            item: self.job.map(|j| j.1),
+            db: &self.db,
+            resumed: false,
+            part: None,
         })
     }
 
@@ -1200,6 +1226,10 @@ impl Ops {
         dst_dir: &Path,
         target: &Path,
     ) -> io::Result<Report> {
+        let kept = r.as_ref().is_err_and(|e| ctx.keeps(e));
+        if kept {
+            ctx.stage = None; // the folder itself stays
+        }
         let (id, clean) = (ctx.id, ctx.cleanup());
         let (undoable, replaced, warnings) = (ctx.undoable, ctx.replaced.take(), ctx.warnings);
         match r {
@@ -1224,10 +1254,7 @@ impl Ops {
                     warnings,
                 })
             }
-            Err(e) => {
-                self.state(id, if clean { "failed" } else { "litter" });
-                Err(e)
-            }
+            Err(e) => Err(self.failed(id, kept, clean, e)),
         }
     }
 

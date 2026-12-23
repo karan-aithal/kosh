@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Step n brings version n to n + 1. Never change a step that was published: add one.
-const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 1] = [first];
+const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 2] = [first, second];
 
 /// How each part of the program gets its own handle.
 #[derive(Clone)]
@@ -77,6 +77,15 @@ fn first(c: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS journal_turn ON journal(turn) WHERE turn IS NOT NULL;
          CREATE INDEX IF NOT EXISTS journal_item ON journal(item);
          CREATE INDEX IF NOT EXISTS items_job ON items(job, state);",
+    )
+}
+
+/// How far the file is that an item of the queue was copying, see `part.rs`.
+fn second(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE parts(
+           item INTEGER PRIMARY KEY, key BLOB NOT NULL, sig TEXT NOT NULL,
+           safe INTEGER NOT NULL);",
     )
 }
 

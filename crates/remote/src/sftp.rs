@@ -19,7 +19,7 @@ use std::{
     },
     time::Duration,
 };
-pub use transfer::{count, Inside, Kind};
+pub use transfer::{count, Inside, Kind, SAVE_EVERY};
 
 mod transfer;
 
