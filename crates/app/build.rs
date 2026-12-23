@@ -9,11 +9,14 @@ fn main() {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     names.sort();
-    let app_icon = [32, 48, 128, 256].map(|s| format!("{s}x{s}/apps/filemanager-dev.png"));
+    // The program's own icon: the usual one and those that can be chosen in the settings.
+    let app_icons = [32, 48, 128, 256].into_iter().flat_map(|s| {
+        ["", "-folder", "-cube", "-maze"].map(|n| format!("{s}x{s}/apps/filemanager-dev{n}.png"))
+    });
     let files: String = names
         .iter()
         .map(|n| format!("scalable/actions/{n}"))
-        .chain(app_icon)
+        .chain(app_icons)
         .map(|f| format!("<file>{f}</file>"))
         .collect();
     let out = env::var("OUT_DIR").expect("OUT_DIR");

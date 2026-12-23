@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 entry=$data/applications/filemanager-dev.desktop
 if [ "${1:-}" = remove ]; then
-    rm -f "$entry" "$data"/icons/hicolor/*/apps/filemanager-dev.png
+    rm -f "$entry" "$data"/icons/hicolor/*/apps/filemanager-dev*.png
     echo "Removed."
     exit
 fi
@@ -28,3 +28,4 @@ Categories=System;FileManager;
 StartupWMClass=filemanager-dev
 END
 echo "Installed: $entry"
+echo "An icon chosen in the settings is used here from the next start of the program on."
