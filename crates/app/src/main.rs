@@ -989,6 +989,9 @@ impl App {
             if items.is_empty() {
                 return;
             }
+            if p.is_remote() {
+                return self.ask_delete_far(items); // there is no trash
+            }
             if !self.prefs.borrow().confirm_trash() {
                 return self.enqueue(Kind::Trash, plain(items), p.path());
             }
@@ -1014,7 +1017,9 @@ impl App {
 
     fn delete_sel(self: &Rc<Self>) {
         let items = self.current().map_or(vec![], |p| p.selected());
-        if !items.is_empty() {
+        if self.current().is_some_and(|p| p.is_remote()) && !items.is_empty() {
+            self.ask_delete_far(items);
+        } else if !items.is_empty() {
             self.ask_delete(
                 &self.win,
                 &format!("Permanently delete {} item(s)?", items.len()),
@@ -1050,6 +1055,84 @@ impl App {
             d.close();
             if r == gtk::ResponseType::Accept {
                 app.enqueue(kind, plain(items.take()), PathBuf::new());
+            }
+        });
+        d.present();
+    }
+
+    /// Counts what would go, and asks before it is deleted from a server for good.
+    fn ask_delete_far(self: &Rc<Self>, items: Vec<PathBuf>) {
+        let Some((server, _)) = items.first().and_then(|p| remote::split(p)) else {
+            return;
+        };
+        let d = gtk::MessageDialog::builder()
+            .transient_for(&self.win)
+            .modal(true)
+            .message_type(gtk::MessageType::Warning)
+            .text(match items.as_slice() {
+                [one] => {
+                    let name = one.file_name().unwrap_or_default().to_string_lossy();
+                    format!("Delete “{name}” from {server}?")
+                }
+                all => format!("Delete {} items from {server}?", all.len()),
+            })
+            .build();
+        d.add_button("Cancel", gtk::ResponseType::Cancel);
+        d.add_button("Delete permanently", gtk::ResponseType::Accept);
+        d.set_default_response(gtk::ResponseType::Cancel);
+        d.set_response_sensitive(gtk::ResponseType::Accept, false);
+        let show = {
+            let d = d.downgrade();
+            move |n: &remote::Inside, counting: bool, ready: bool| {
+                let Some(d) = d.upgrade() else { return };
+                let mut text = format!(
+                    "{}{} file(s) and {} folder(s), {}.",
+                    if counting { "Counting: " } else { "" },
+                    n.files,
+                    n.folders,
+                    glib::format_size(n.bytes)
+                );
+                if n.unread > 0 {
+                    text += &format!(" {} folder(s) can't be read.", n.unread);
+                }
+                text += "\n\nThis server has no trash. They can't be brought back.";
+                d.set_secondary_text(Some(&text));
+                d.set_response_sensitive(gtk::ResponseType::Accept, ready);
+            }
+        };
+        show(&remote::Inside::default(), true, false);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = futures_channel::mpsc::unbounded();
+        let (all, s) = (items.clone(), stop.clone());
+        let counted =
+            gio::spawn_blocking(move || remote::count(&all, &s, |n| drop(tx.unbounded_send(n))));
+        let (app, weak, s) = (self.clone(), d.downgrade(), stop.clone());
+        glib::spawn_future_local(async move {
+            let began = std::time::Instant::now();
+            let mut shown = began;
+            while let Some(n) = rx.next().await {
+                if shown.elapsed().as_millis() > 100 {
+                    // A huge folder far away: after a while the user knows enough.
+                    show(&n, true, began.elapsed().as_secs() >= 10);
+                    shown = std::time::Instant::now();
+                }
+            }
+            let failed = match counted.await {
+                Ok(Ok(n)) => return show(&n, false, true),
+                _ if s.load(Ordering::Relaxed) => return, // answered meanwhile
+                Ok(Err(e)) => ops::why(&e),
+                Err(_) => "the counting crashed".into(),
+            };
+            app.say(&format!("Nothing was deleted: {failed}"));
+            weak.upgrade().iter().for_each(|d| d.close());
+        });
+        let app = self.clone();
+        let items = Cell::new(items);
+        d.connect_response(move |d, r| {
+            stop.store(true, Ordering::Relaxed);
+            d.close();
+            if r == gtk::ResponseType::Accept {
+                app.enqueue(Kind::Delete, plain(items.take()), PathBuf::new());
             }
         });
         d.present();
@@ -1276,7 +1359,9 @@ impl App {
 
     fn enqueue(self: &Rc<Self>, kind: Kind, items: Vec<(PathBuf, ops::Policy)>, dst: PathBuf) {
         let far = |p: &PathBuf| remote::split(p).is_some();
-        if kind != Kind::Copy && items.iter().map(|i| &i.0).chain([&dst]).any(far) {
+        if !matches!(kind, Kind::Copy | Kind::Delete)
+            && items.iter().map(|i| &i.0).chain([&dst]).any(far)
+        {
             return self.say("Changing files of a server isn't built yet");
         }
         if self.running.get() {

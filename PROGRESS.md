@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-10, rename, new folder, delete and permissions on a server. Still open before it: P3-05 (saved answers), P3-09 (going on after an interruption), P3-13 (connecting again by itself).
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the rest of P3-10: moving files to and from a server, and permissions there. Still open before it: P3-05 (saved answers), P3-09 (going on after an interruption), P3-13 (connecting again by itself).
 
 | Task | State |
 |---|---|
@@ -46,6 +46,7 @@
 | P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05 |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
 | P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
+| P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; permissions and moving are not |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -499,7 +500,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - A folder of a server is named `/dev/null/<server>/<path>` inside the app (`place.rs`). `/dev/null` is not a folder, so a local file call that gets such a name by mistake always fails and can never touch a local file. People see and type `ssh://server/path`.
 - Links are listed as links and followed only when opened, as with local folders.
 - The last 16 folders stay in memory and are shown at once while they are read again. If the connection is lost, the rows stay and a message says so.
-- Everything that is not built for servers says so and does nothing: opening files, move, rename, new, trash, search.
+- Everything that is not built for servers says so and does nothing: opening files, move, links, duplicates, properties, search.
 - Known limits: no live updates (F5), no free space shown, dates and sizes as the server gives them.
 - Tests against real servers on 127.0.0.1: folders, odd names, links, no permission, a server without SFTP, 10,000 files with 150 ms each way (first rows after two round trips), and a made-up hostile server. Looked at in the window: list and columns, two panes, typed address, lost connection, restart with a server tab open.
 - Not tested: a server other than OpenSSH, a real distant server, a folder with hundreds of thousands of files on a server, a screen reader.
@@ -517,3 +518,13 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Known limits: small files go one after the other, two waits each; links are copied as links; attributes and access lists are not copied; a server that breaks the standard and lets a rename replace a file is only guarded by a look just before.
 - Tests: `crates/ops/tests/far.rs`, against the real `sftp-server` without a network: a tree there and back, taken names both ways, refusals, a full server, a server that dies in the middle. In the window, against a real `sshd`: F7, copy and paste, dragging both ways, "Keep both", cancel, lost connection, connecting again, retry.
 - Not tested: speed against `scp`, a slow or bad line, a server other than OpenSSH, pause for longer than the server waits, dragging to and from GNOME Files, closing the window during a copy.
+
+## Changing files on a server (P3-10)
+- Rename, new folder, new file: `Ops::rename`, `mkdir` and `mkfile` go to `far.rs` for a path on a server. They never replace anything. Written to the journal, but not undoable; undo says so.
+- Delete and Shift+Delete do the same on a server, which has no trash. The question counts files, folders and bytes first, says that it is permanent, and "Cancel" is the default. "Delete permanently" can be pressed when the counting is over, or after 10 seconds of it.
+- Links are deleted, never followed. The top of a server is refused.
+- Known limit: SFTP works with paths. Someone who may write to the same folder on the server could swap a folder for a link during a delete. Locally that is prevented, here it cannot be.
+- Known limit: rename and new wait for the server without a way to cancel, up to 45 seconds if the line is dead. The window goes on, other renames wait.
+- **Tests that delete:** the test server is this computer with the rights of the user. Only ever delete inside the test's own folder, never test the refusal of `/` against a server, and run such tests with everything else read-only: `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp <test program>`.
+- Tests: `new_renamed_and_deleted` in `crates/ops/tests/far.rs`. In the window: rename, a taken name, new folder, delete with Enter (nothing happens) and with the button, undo.
+- Not tested: a folder that takes long to count, losing the connection during a delete, a server that ignores case.

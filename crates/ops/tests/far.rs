@@ -337,3 +337,78 @@ fn a_lost_connection_leaves_nothing_for_good() {
     assert_eq!(tree(&p.far("d")).len(), 41);
     assert_eq!(o.bytes().moved.load(Ordering::Relaxed), 3 << 20);
 }
+
+/// Everything deleted here lies in the test's own folder. Never ask this "server" to delete
+/// anything else: it is this computer.
+#[test]
+fn new_renamed_and_deleted() {
+    let p = Place::new("change");
+    let (mut o, _) = p.ops();
+    let at = |n: &[u8]| OsStr::from_bytes(n).to_owned();
+    for n in [&b"$(touch x)"[..], b"-rf", b"a\nb", b"\xff"] {
+        assert_eq!(
+            o.mkdir(&p.there(""), &at(n)).unwrap(),
+            p.there("").join(at(n))
+        );
+        assert!(p.far("").join(at(n)).is_dir());
+        let e = o.mkdir(&p.there(""), &at(n)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        let to = o
+            .rename(&p.there("").join(at(n)), OsStr::new("new"))
+            .unwrap();
+        assert_eq!(to, p.there("new"));
+        o.rename(&to, &at(n)).unwrap();
+    }
+    assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 4);
+    o.mkfile(&p.there(""), OsStr::new("f")).unwrap();
+    assert!(p.far("f").metadata().unwrap().mtime() > 1_700_000_000);
+    // Nothing that is there is replaced, not even an empty folder.
+    fs::write(p.far("full"), "full").unwrap();
+    let taken = std::io::ErrorKind::AlreadyExists;
+    let e = [
+        o.mkfile(&p.there(""), OsStr::new("full")).unwrap_err(),
+        o.rename(&p.there("f"), OsStr::new("full")).unwrap_err(),
+        o.rename(&p.there("f"), OsStr::new("-rf")).unwrap_err(),
+        o.rename(&p.there("-rf"), OsStr::new("a\nb")).unwrap_err(),
+    ];
+    assert!(e.iter().all(|e| e.kind() == taken), "{e:?}");
+    assert_eq!(fs::read(p.far("full")).unwrap(), b"full");
+    for bad in ["", ".", "..", "a/b", "../x", "a\0b"] {
+        o.rename(&p.there("f"), OsStr::new(bad)).unwrap_err();
+        o.mkdir(&p.there(""), OsStr::new(bad)).unwrap_err();
+    }
+    o.rename(&p.there("gone"), OsStr::new("x")).unwrap_err();
+    assert!(o
+        .undo()
+        .unwrap_err()
+        .to_string()
+        .contains("cannot be undone"));
+
+    // Deleting goes into folders, never through links.
+    some_tree(&p.far("tree"));
+    some_tree(&p.near("safe"));
+    symlink(p.near("safe"), p.far("tree/deep/out")).unwrap();
+    symlink(p.near("safe"), p.far("link")).unwrap();
+    let before = tree(&p.near("safe"));
+    let all = [p.there("tree"), p.there("link"), p.there("full")];
+    let n = remote::count(&all, &GO, |_| {}).unwrap();
+    // The big file, 7 sizes, 5 names and 2 links in the tree; then the link and the file.
+    assert_eq!((n.files, n.folders, n.unread), (1 + 7 + 5 + 2 + 2, 4, 0));
+    let q = Mutex::new(Queue::open(&o).unwrap());
+    let items = ["tree", "link", "gone", "full"].map(|i| (p.there(i), Policy::Skip));
+    q.lock()
+        .unwrap()
+        .add(Kind::Delete, Path::new(""), &items)
+        .unwrap();
+    let mut end = None;
+    run(&q, &mut o, &GO, |e| end = Some(e)).unwrap();
+    let Some(Event::JobEnd {
+        done: 3, failed: 1, ..
+    }) = end
+    else {
+        panic!("{end:?}");
+    };
+    assert_eq!(tree(&p.near("safe")), before);
+    assert!(!p.far("tree").exists() && p.far("link").symlink_metadata().is_err());
+    assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 5);
+}

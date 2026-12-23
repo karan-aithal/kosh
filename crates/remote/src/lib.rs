@@ -8,7 +8,9 @@ pub use connect::{connect, Connection, End, Event, Failure, Reply};
 pub use hosts::{from_config, settings, user_config, Address, Settings};
 pub use place::{above, at, on, shown, split, typed};
 pub use question::Question;
-pub use sftp::{for_copying, is_dir, is_open, read, set_open, there, Attrs, Kind, Sftp};
+pub use sftp::{
+    count, find, for_copying, is_dir, is_open, read, set_open, there, Attrs, Inside, Kind, Sftp,
+};
 
 /// Tells the helper where to bring a question.
 pub const ASK: &str = "FILEMANAGER_ASK";

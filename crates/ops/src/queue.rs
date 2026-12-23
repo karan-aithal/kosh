@@ -354,6 +354,9 @@ pub fn run(
                 Kind::Copy => ops.copy(&it.src, &job.dst, it.policy, stop).map(moved),
                 Kind::Move => ops.mv(&it.src, &job.dst, it.policy, stop).map(moved),
                 Kind::Trash => ops.trash(&it.src).map(|_| (true, vec![])),
+                Kind::Delete if crate::far::is_far(&it.src) => {
+                    ops.delete_far(&it.src, stop).map(|()| (true, vec![]))
+                }
                 Kind::Delete => ops.delete_permanently(&it.src).map(|()| (true, vec![])),
                 Kind::Link => ops.link(&it.src, &job.dst).map(|_| (true, vec![])),
                 Kind::Restore => ops.restore(&it.src, stop).map(moved),

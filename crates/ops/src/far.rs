@@ -16,15 +16,19 @@ pub(crate) fn is_far(p: &Path) -> bool {
     remote::split(p).is_some()
 }
 
-/// Removes our folder from a server. False if that has to wait.
+/// Removes our folder from a server. False if that has to wait. Nothing else is ever removed.
 pub(crate) fn remove_stage(stage: &Path) -> bool {
     let ours = |n: &OsStr| n.as_bytes().starts_with(STAGE.as_bytes());
     if !stage.file_name().is_some_and(ours) {
-        return false;
+        return true; // the action had none
     }
     let never = AtomicBool::new(false);
     let removed = remote::for_copying(stage).and_then(|(files, p)| files.remove(&p, &never));
     removed.map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true)
+}
+
+fn taken() -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, "that name is already taken")
 }
 
 fn not_regular(ctx: &mut Ctx, shown: &Path) {
@@ -382,7 +386,88 @@ fn up_children(
     Ok(())
 }
 
+/// Refuses the top of a server, which no action here may touch.
+fn not_the_top(there: &Path) -> io::Result<()> {
+    match there.file_name() {
+        Some(_) => Ok(()),
+        None => Err(msg("that is the whole server")),
+    }
+}
+
+/// Without any server on purpose: a mistake here must not be able to delete something.
+#[test]
+fn the_top_is_refused() {
+    let web = remote::Address::parse("web").unwrap();
+    for p in ["/", "", "/..", "/a/..", "/a/../.."] {
+        let (_, there) = remote::split(&remote::at(&web, Path::new(p))).unwrap();
+        assert!(not_the_top(&there).is_err(), "{p:?}");
+    }
+    assert!(not_the_top(Path::new("/a")).is_ok());
+}
+
 impl Ops {
+    /// One short change on a server. `to` is the item it makes or removes.
+    fn change_far(
+        &mut self,
+        kind: &str,
+        from: &Path,
+        to: &Path,
+        f: impl FnOnce(&Sftp, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let (files, there) = remote::find(to)?;
+        not_the_top(&there)?;
+        let id = self.begin(kind, from, to, to.parent().unwrap_or(to))?;
+        let r = f(&files, &there);
+        match r {
+            Ok(()) => self.finish(id, to, None, None),
+            Err(_) => {
+                self.state(id, "failed");
+                r
+            }
+        }
+    }
+
+    pub(crate) fn rename_far(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let never = AtomicBool::new(false);
+        let old = remote::find(from)?.1;
+        not_the_top(&old)?;
+        self.change_far("move", from, to, |files, to| {
+            match files.rename(&old, to, &never)? {
+                true => Ok(()),
+                false => Err(taken()),
+            }
+        })
+    }
+
+    /// A new folder, or a new, empty file. The server limits the rights as it always does.
+    pub(crate) fn make_far(&mut self, kind: &str, p: &Path) -> io::Result<()> {
+        let never = AtomicBool::new(false);
+        self.change_far(kind, p, p, |files, p| {
+            let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+            let empty = Attrs {
+                size: 0,
+                mode: Some(0o666),
+                mtime: now as i64,
+            };
+            let made = match kind {
+                "mkdir" => files.make_dir(p, 0o777, &never),
+                _ => files.send(p, &empty, &never, |_, _| Ok(())).map(drop),
+            };
+            // The server only says that it did not work.
+            made.map_err(|e| match files.exists(p, &never) {
+                Ok(true) => taken(),
+                _ => e,
+            })
+        })
+    }
+
+    /// Permanent, with everything inside. Cancelling leaves what was not deleted yet.
+    pub(crate) fn delete_far(&mut self, p: &Path, cancel: &AtomicBool) -> io::Result<()> {
+        // It can take long, so not in the way of browsing.
+        let files = remote::for_copying(p)?.0;
+        self.change_far("delete", p, p, |_, p| files.remove(p, cancel))
+    }
+
     /// As `transfer`, when one side is on a server.
     pub(crate) fn transfer_far(
         &mut self,

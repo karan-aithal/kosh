@@ -19,7 +19,7 @@ use std::{
     },
     time::Duration,
 };
-pub use transfer::Kind;
+pub use transfer::{count, Inside, Kind};
 
 mod transfer;
 
@@ -510,7 +510,7 @@ pub fn is_open(server: &Address) -> bool {
 }
 
 /// The server of a path as [`place::at`] makes it, and the path there.
-fn find(path: &Path) -> io::Result<(Arc<Sftp>, PathBuf)> {
+pub fn find(path: &Path) -> io::Result<(Arc<Sftp>, PathBuf)> {
     let (server, path) = place::split(path).ok_or(io::ErrorKind::InvalidInput)?;
     let all = lock(&OPEN);
     let files = all.iter().find(|o| o.0 == server).ok_or_else(|| {

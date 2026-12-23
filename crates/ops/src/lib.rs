@@ -1203,8 +1203,11 @@ impl Ops {
 
     pub fn rename(&mut self, from: &Path, new_name: &OsStr) -> io::Result<PathBuf> {
         valid_name(new_name)?;
-        let (dir, old) = open_parent(from)?;
         let to = from.with_file_name(new_name);
+        if far::is_far(from) {
+            return self.rename_far(from, &to).map(|()| to);
+        }
+        let (dir, old) = open_parent(from)?;
         let id = self.begin("move", from, &to, from.parent().unwrap_or(Path::new(".")))?;
         match rename_noreplace(&dir, &old, &dir, new_name) {
             Ok(()) => {
@@ -1228,8 +1231,11 @@ impl Ops {
         f: impl FnOnce(&OwnedFd) -> rustix::io::Result<()>,
     ) -> io::Result<PathBuf> {
         valid_name(name)?;
-        let dir = open_dir_path(parent)?;
         let p = parent.join(name);
+        if far::is_far(parent) {
+            return self.make_far(kind, &p).map(|()| p);
+        }
+        let dir = open_dir_path(parent)?;
         let id = self.begin(kind, &p, &p, parent)?;
         match f(&dir) {
             Ok(()) => {

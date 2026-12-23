@@ -343,3 +343,40 @@ impl Sftp {
         self.act(kind::RMDIR, Body::default().text(bytes(path)), stop)
     }
 }
+
+/// What some items are and contain.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inside {
+    /// Everything that is no folder. Links are counted, not followed.
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    /// Folders that could not be read.
+    pub unread: u64,
+}
+
+/// Counts items of a server and all they contain. `tell` hears about it after each folder.
+pub fn count(paths: &[PathBuf], stop: &AtomicBool, tell: impl Fn(Inside)) -> io::Result<Inside> {
+    // ponytail: folder after folder, each waits twice; several at once if that is too slow.
+    let mut n = Inside::default();
+    for p in paths {
+        let (files, path) = super::for_copying(p)?;
+        let mut todo = vec![(path.clone(), files.stat(&path, stop)?)];
+        while let Some((path, a)) = todo.pop() {
+            if a.kind() != Kind::Folder {
+                n.files += 1;
+                n.bytes += a.size;
+                continue;
+            }
+            n.folders += 1;
+            match files.list(&path, stop) {
+                Ok(all) => todo.extend(all.into_iter().map(|(name, a)| (path.join(name), a))),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => n.unread += 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {} // gone meanwhile
+                Err(e) => return Err(e),
+            }
+            tell(n);
+        }
+    }
+    Ok(n)
+}
