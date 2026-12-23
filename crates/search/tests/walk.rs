@@ -1,11 +1,11 @@
 //! The walk against real folders, with GNU find as the judge.
-use search::{find, lines, up_to, End, Query, Report};
+use search::{find, lines, up_to, End, Progress, Query, Report};
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, AtomicU64},
+    sync::atomic::AtomicBool,
 };
 
 struct Tree(PathBuf);
@@ -35,7 +35,7 @@ fn run(root: &Path, q: &Query) -> (BTreeSet<Vec<u8>>, Report) {
         root,
         q,
         &AtomicBool::new(false),
-        &AtomicU64::new(0),
+        &Progress::default(),
         |mut l| {
             l.set_view(true, "");
             last = (0..l.len()).map(|i| l.name(i).to_vec()).collect();
@@ -85,7 +85,7 @@ fn leaves_out_what_it_should_and_says_so() {
 #[test]
 fn stops_when_full_cancelled_or_not_allowed() {
     let t = Tree::new("stop");
-    let (go, n) = (AtomicBool::new(false), AtomicU64::new(0));
+    let (go, n) = (AtomicBool::new(false), Progress::default());
     let q = note(true, &[]);
     let all = run(&t.0, &q).1.hits;
     let r = up_to(all, &t.0, &q, &go, &n, |_| true).unwrap();
@@ -162,7 +162,7 @@ fn looks_inside_files() {
         regex: true,
         ..q("(")
     };
-    let e = find(&t.0, &bad, &go, &AtomicU64::new(0), |_| true).unwrap_err();
+    let e = find(&t.0, &bad, &go, &Progress::default(), |_| true).unwrap_err();
     assert!(e.starts_with("This regular expression is not valid"), "{e}");
 }
 
@@ -225,5 +225,5 @@ fn kind_ending_size_and_date_limit_the_hits() {
     assert_eq!((found.len(), r.looked, r.not_text), (2, 2, 0));
     x.since = "soon".into();
     let go = AtomicBool::new(false);
-    assert!(find(&t.0, &x, &go, &AtomicU64::new(0), |_| true).is_err());
+    assert!(find(&t.0, &x, &go, &Progress::default(), |_| true).is_err());
 }

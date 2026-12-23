@@ -4,7 +4,7 @@ use std::{
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64},
+    sync::atomic::AtomicBool,
     thread::sleep,
     time::Duration,
 };
@@ -32,7 +32,7 @@ fn find(dir: &Path, text: &str) -> (u64, u64) {
         inside: true,
         ..Default::default()
     };
-    let (go, seen) = (AtomicBool::new(false), AtomicU64::new(0));
+    let (go, seen) = (AtomicBool::new(false), search::Progress::default());
     let r = search::find(dir, &q, &go, &seen, |_| true).unwrap();
     (r.hits as u64, r.skipped as u64)
 }

@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64},
+    sync::atomic::AtomicBool,
 };
 use worker::Trouble;
 
@@ -258,7 +258,7 @@ fn found_by_a_search() {
         ..Default::default()
     };
     let go = AtomicBool::new(false);
-    let r = search::find(&t.0, &q, &go, &AtomicU64::new(0), |_| true).unwrap();
+    let r = search::find(&t.0, &q, &go, &search::Progress::default(), |_| true).unwrap();
     assert_eq!(
         (r.hits, r.looked, r.not_text, r.skipped),
         (2, 3, 1, 1),

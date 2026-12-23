@@ -8,6 +8,7 @@ mod keys;
 mod lines;
 mod look;
 mod model;
+mod names;
 mod open;
 mod pane;
 mod picker;
@@ -1562,6 +1563,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         history: Default::default(),
         file_keys: RefCell::default(),
     });
+    search::keep_lists(glib::user_cache_dir().join("filemanager-dev/names"));
     let (p, note) = prefs::load(&prefs::file()).unwrap_or_else(|e| (Default::default(), e));
     state.use_prefs(p);
     let a = Rc::downgrade(&state);

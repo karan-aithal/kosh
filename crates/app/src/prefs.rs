@@ -569,6 +569,13 @@ pub fn open(app: &Rc<App>) {
             crate::keys::open(&a);
         }
     });
+    let lists = gtk::Label::builder()
+        .label("Keep a list of all names on")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    page.append(&lists);
+    page.append(&crate::names::switches(app));
     page.append(&keys);
     page.append(&clear);
     let foot = |text: &str| {
@@ -584,6 +591,10 @@ pub fn open(app: &Rc<App>) {
         page.append(&l);
     };
     foot(
+        "With a list of names, a search by name shows what is in the list at once, while it still \
+         looks through the drive. Lists stay in your cache folder when a drive is unplugged.",
+    );
+    foot(
         "Kept text makes the next search inside the same files faster. It stays in your cache \
          folder, even when a file is deleted or its drive is unplugged, until it is cleared or \
          the space is needed.",
@@ -593,7 +604,14 @@ pub fn open(app: &Rc<App>) {
     if !note.is_empty() {
         foot(&note);
     }
-    win.set_child(Some(&page));
+    // For small screens.
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&page)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(640)
+        .build();
+    win.set_child(Some(&scroll));
     look::escape_closes(&win);
     win.present();
 }

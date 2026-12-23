@@ -2,11 +2,15 @@
 //! The hits are handed over as a `Listing` whose names are paths below that folder.
 mod inside;
 mod limits;
+mod list;
 mod memory;
 mod name;
 mod pick;
 pub use inside::{lines, Line};
 use inside::{Inside, Look};
+#[doc(hidden)]
+pub use list::TEST_DRIVE;
+pub use list::{keep_lists, Drive, State};
 pub use memory::{clear_texts, keep_texts, kept_texts, tidy_texts};
 pub use name::Matcher;
 pub use pick::{best, Pick};
@@ -15,11 +19,12 @@ use ignore::WalkState;
 use listing::Listing;
 use rustix::fs::{statx, AtFlags, StatxFlags, CWD};
 use std::{
+    ffi::OsStr,
     io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed},
         mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant},
@@ -29,6 +34,8 @@ use std::{
 pub const MOST_HITS: usize = 100_000;
 /// Places that could not be searched are all counted, but only so many are listed.
 const MOST_LISTED: usize = 1000;
+/// From the list of names on a drive. Each is looked at, which a slow drive takes time for.
+const MOST_AT_ONCE: usize = 10_000;
 /// Not files on a drive, and endless in part.
 const SYSTEM: [&str; 3] = ["/proc", "/sys", "/dev"];
 
@@ -126,6 +133,19 @@ pub struct Report {
     pub skipped: usize,
     /// The first of the skipped places, and why.
     pub list: Vec<(PathBuf, String)>,
+    /// When the list of names on this drive was made, if there is one.
+    pub made: Option<i64>,
+    /// It was stopped so early that what was shown last still comes from that list.
+    pub from_list: bool,
+}
+
+/// To be read while a search runs.
+#[derive(Debug, Default)]
+pub struct Progress {
+    pub looked: AtomicU64,
+    /// When the list was made that the hits come from which were shown last. 0 if they were
+    /// found on the drive just now.
+    pub list_made: AtomicI64,
 }
 
 enum Found {
@@ -147,23 +167,26 @@ fn is_system(p: &Path) -> bool {
 
 /// Searches until done, cancelled or full. Blocks; all its threads have ended when it returns.
 /// `emit` gets everything found so far, sorted, again and again; false stops the search.
-/// `looked` can be read meanwhile to show that it is alive.
+/// With a list of the names on this drive its hits come first, and those found on the drive take
+/// their place.
 pub fn find(
     root: &Path,
     q: &Query,
     cancel: &AtomicBool,
-    looked: &AtomicU64,
+    progress: &Progress,
     emit: impl FnMut(Listing) -> bool,
 ) -> Result<Report, String> {
-    up_to(MOST_HITS, root, q, cancel, looked, emit)
+    up_to(MOST_HITS, root, q, cancel, progress, emit)
 }
 
 /// Everything below a folder, for `best`: what `find` would go through, up to `most` names.
+/// Those from a list may be gone and have no size and time.
 pub fn everything(
     most: usize,
     root: &Path,
     hidden: bool,
     cancel: &AtomicBool,
+    progress: &Progress,
     emit: impl FnMut(Listing) -> bool,
 ) -> Result<Report, String> {
     // An empty regular expression fits every name.
@@ -172,7 +195,7 @@ pub fn everything(
         hidden,
         ..Query::default()
     };
-    up_to(most, root, &q, cancel, &AtomicU64::new(0), emit)
+    run(most, false, root, &q, cancel, progress, emit)
 }
 
 #[doc(hidden)]
@@ -181,9 +204,85 @@ pub fn up_to(
     root: &Path,
     q: &Query,
     cancel: &AtomicBool,
-    looked: &AtomicU64,
+    progress: &Progress,
+    emit: impl FnMut(Listing) -> bool,
+) -> Result<Report, String> {
+    run(most, true, root, q, cancel, progress, emit)
+}
+
+/// What `gather` has collected.
+#[derive(Default)]
+struct Got {
+    all: Listing,
+    skipped: usize,
+    list: Vec<(PathBuf, String)>,
+    limited: bool,
+    /// Nobody wants more.
+    unwanted: bool,
+}
+
+/// Collects until `rx` ends or there are `most`, and shows it now and then. Fewer than `least`
+/// are not shown, except at the end if `whole` says that it is one.
+fn gather(
+    most: usize,
+    least: usize,
+    rx: mpsc::Receiver<Found>,
+    whole: impl Fn() -> bool,
+    emit: &mut impl FnMut(Listing) -> bool,
+) -> Got {
+    let mut got = Got::default();
+    let mut shown = None;
+    // The first hits at once, then more and more seldom: each time all are sorted.
+    let mut gap = Duration::from_millis(100);
+    let mut due = Instant::now() + gap;
+    let mut done = false;
+    while !done {
+        let all = &mut got.all;
+        match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            Ok(Found::Hit(name, is_dir, size, mtime)) => {
+                // Checked before adding, so a search with exactly this many is complete.
+                if all.total() == most || !all.push(&name, is_dir, size, mtime) {
+                    (got.limited, done) = (true, true);
+                } else if all.total() == 1 {
+                    due = due.min(Instant::now() + Duration::from_millis(16));
+                }
+            }
+            Ok(Found::Skipped(path, why)) => {
+                got.skipped += 1;
+                if got.list.len() < MOST_LISTED {
+                    got.list.push((path, why));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => done = true,
+        }
+        if done || Instant::now() >= due {
+            let n = got.all.total();
+            if shown != Some(n) && (n >= least || done && whole()) {
+                shown = Some(n);
+                let mut now = got.all.clone();
+                now.sort_by_name();
+                got.unwanted = !emit(now);
+                done |= got.unwanted;
+            }
+            due = Instant::now() + gap;
+            gap = (gap * 2).min(Duration::from_secs(2));
+        }
+    }
+    got
+}
+
+/// `check`: hits from a list are looked up on the drive.
+fn run(
+    most: usize,
+    check: bool,
+    root: &Path,
+    q: &Query,
+    cancel: &AtomicBool,
+    progress: &Progress,
     mut emit: impl FnMut(Listing) -> bool,
 ) -> Result<Report, String> {
+    let looked = &progress.looked;
     // Exactly one of the two.
     let wanted = (!q.inside).then(|| Matcher::new(q)).transpose()?;
     let inside = q.inside.then(|| Inside::new(q, false)).transpose()?;
@@ -232,13 +331,14 @@ pub fn up_to(
             return WalkState::Skip;
         }
         let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-        let fits = limits.name(name, e.file_type());
+        let is_file = e.file_type().is_some_and(|t| t.is_file());
+        let fits = limits.name(name, is_dir, is_file);
         let hit = match inside {
             None => {
                 looked.fetch_add(1, Relaxed);
                 fits && (any_name || wanted.as_ref().is_some_and(|w| w.matches(name)))
             }
-            Some(inside) if fits && e.file_type().is_some_and(|t| t.is_file()) => {
+            Some(inside) if fits && is_file => {
                 // Before reading: this is what makes a search with limits quick.
                 if limits.needs_file() && !path.symlink_metadata().is_ok_and(|m| limits.file(&m)) {
                     return WalkState::Continue;
@@ -290,69 +390,90 @@ pub fn up_to(
         tell(Found::Skipped(path.to_owned(), why.into()), WalkState::Skip)
     };
 
-    let mut all = Listing::default();
-    let (mut skipped, mut list, mut limited) = (0, vec![], false);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            let (tx, inside) = (tx, inside);
+    // Reading text takes far longer than finding the files, and a list knows only one drive.
+    let list = (!q.inside && !q.other_drives && q.subfolders).then(|| list::Below::new(root));
+    let list = list.flatten();
+    let made = list.as_ref().map(|l| l.made);
+    let from_list = |list: list::Below, walked: &AtomicBool, tx: mpsc::SyncSender<Found>| {
+        let seen = |name: &[u8]| q.hidden || name.first() != Some(&b'.');
+        let enter = |name: &[u8]| seen(name) && !q.excluded.iter().any(|x| x.as_bytes() == name);
+        let each = |path: &[u8], at: usize, is_dir, is_file| {
+            if [cancel, &stop, walked].iter().any(|s| s.load(Relaxed)) {
+                return false;
+            }
+            let name = &path[at..];
+            let wanted = any_name || wanted.as_ref().is_some_and(|w| w.matches(name));
+            if !seen(name) || !limits.name(name, is_dir, is_file) || !wanted {
+                return true;
+            }
+            let hit = match check {
+                false => Some((is_dir, 0, 0)),
+                true => {
+                    let m = root.join(OsStr::from_bytes(path)).symlink_metadata().ok();
+                    let m = m.filter(|m| limits.file(m) && m.is_dir() == is_dir);
+                    m.map(|m| (is_dir, m.size(), m.mtime()))
+                }
+            };
+            let send = |(d, s, t)| tx.send(Found::Hit(path.to_vec(), d, s, t)).is_ok();
+            hit.is_none_or(send)
+        };
+        // Damaged or not: the drive itself has the last word.
+        let _ = list.read(enter, each);
+    };
+
+    let walked = AtomicBool::new(false);
+    let mut early = Got::default();
+    let got = std::thread::scope(|s| {
+        let look = &look;
+        let walked = &walked;
+        s.spawn(move || {
             walk.run(|| {
-                let (tx, look, mut inside) = (tx.clone(), &look, inside.clone());
+                let (tx, mut inside) = (tx.clone(), inside.clone());
                 Box::new(move |e| look(e, inside.as_mut(), &tx))
             });
+            walked.store(true, Relaxed);
         });
-        let mut shown = None;
-        // The first hits at once, then more and more seldom: each time all are sorted.
-        let mut gap = Duration::from_millis(100);
-        let mut due = Instant::now() + gap;
-        let mut done = false;
-        while !done {
-            match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                Ok(Found::Hit(name, is_dir, size, mtime)) => {
-                    // Checked before adding, so a search with exactly this many is complete.
-                    if all.total() == most || !all.push(&name, is_dir, size, mtime) {
-                        (limited, done) = (true, true);
-                    } else if all.total() == 1 {
-                        due = due.min(Instant::now() + Duration::from_millis(16));
-                    }
-                }
-                Ok(Found::Skipped(path, why)) => {
-                    skipped += 1;
-                    if list.len() < MOST_LISTED {
-                        list.push((path, why));
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => done = true,
-            }
-            if done || Instant::now() >= due {
-                if shown != Some(all.total()) {
-                    shown = Some(all.total());
-                    let mut now = all.clone();
-                    now.sort_by_name();
-                    done |= !emit(now);
-                }
-                due = Instant::now() + gap;
-                gap = (gap * 2).min(Duration::from_secs(2));
-            }
+        if let Some(list) = list {
+            let (tx, rx) = mpsc::sync_channel::<Found>(4096);
+            s.spawn(move || from_list(list, walked, tx));
+            let most = if check { most.min(MOST_AT_ONCE) } else { most };
+            let mut show = |l: Listing| {
+                progress.list_made.store(made.unwrap_or(0), Relaxed);
+                emit(l)
+            };
+            early = gather(most, 1, rx, || false, &mut show);
         }
+        let mut show = |l: Listing| {
+            progress.list_made.store(0, Relaxed);
+            emit(l)
+        };
+        let whole = || !cancel.load(Relaxed);
+        let got = match early.unwanted {
+            true => Got::default(),
+            false => gather(most, early.all.total(), rx, whole, &mut show),
+        };
         // Also when a thread waits for room in the channel: without a receiver it gives up.
         stop.store(true, Relaxed);
-        drop(rx);
+        got
     });
+    let from_list = progress.list_made.load(Relaxed) != 0;
+    let shown = if from_list { &early.all } else { &got.all };
     let end = match () {
-        () if limited => End::Limited,
+        () if got.limited => End::Limited,
         () if cancel.load(Relaxed) => End::Stopped,
-        () if skipped > 0 => End::Partial,
+        () if got.skipped > 0 => End::Partial,
         () => End::Complete,
     };
     Ok(Report {
         end,
-        hits: all.total(),
+        hits: shown.total(),
         looked: looked.load(Relaxed),
         not_text: not_text.load(Relaxed),
         hidden: hidden.load(Relaxed),
-        skipped,
-        list,
+        skipped: got.skipped,
+        list: got.list,
+        made,
+        from_list,
     })
 }
 

@@ -1,14 +1,14 @@
 //! Ctrl+P: type a few letters of a file below this folder, Enter goes to it.
 use crate::{
     find::number,
-    look,
+    look, names,
     picker::{self, Row, Show},
     App,
 };
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 use listing::Listing;
-use search::{End, Report};
+use search::{End, Progress, Report};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -27,6 +27,7 @@ struct Goto {
     root: PathBuf,
     hidden: bool,
     all: RefCell<Arc<Listing>>,
+    progress: Arc<Progress>,
     /// How reading the folders ended, once it has.
     ended: RefCell<Option<Result<Report, String>>>,
     typed: RefCell<String>,
@@ -45,6 +46,7 @@ pub fn open(app: &Rc<App>) {
         root: pane.path(),
         hidden: pane.shows_hidden(),
         all: RefCell::default(),
+        progress: Arc::default(),
         ended: RefCell::default(),
         typed: RefCell::default(),
         show: RefCell::default(),
@@ -94,8 +96,9 @@ impl Goto {
         let hidden = self.hidden;
         let (tx, mut rx) = futures_channel::mpsc::unbounded::<Listing>();
         let (root, stop) = (self.root.clone(), self.closed.clone());
+        let progress = self.progress.clone();
         let work = gio::spawn_blocking(move || {
-            search::everything(MOST_NAMES, &root, hidden, &stop, |mut l| {
+            search::everything(MOST_NAMES, &root, hidden, &stop, &progress, |mut l| {
                 l.set_view(true, "");
                 tx.unbounded_send(l).is_ok()
             })
@@ -111,6 +114,9 @@ impl Goto {
             }
             let end = work.await;
             let end = end.unwrap_or_else(|_| Err("Reading the folders failed".into()));
+            if let Ok(r) = &end {
+                names::renew(me.root.clone(), r);
+            }
             if !me.closed.load(Relaxed) {
                 *me.ended.borrow_mut() = Some(end);
                 me.rank();
@@ -126,7 +132,17 @@ impl Goto {
         let me = self.clone();
         glib::spawn_future_local(async move {
             let s = stop.clone();
-            let work = gio::spawn_blocking(move || search::best(&all, &typed, MOST_ROWS, &s));
+            let (root, listed) = (me.root.clone(), me.list_made() != 0);
+            let work = gio::spawn_blocking(move || {
+                let (mut found, mut fits) = search::best(&all, &typed, MOST_ROWS, &s)?;
+                if listed {
+                    // Some may be gone since the list was made.
+                    let before = found.len();
+                    found.retain(|p| root.join(as_path(&p.path)).symlink_metadata().is_ok());
+                    fits -= before - found.len();
+                }
+                Some((found, fits))
+            });
             let Ok(Some((found, fits))) = work.await else {
                 return;
             };
@@ -151,10 +167,14 @@ impl Goto {
         });
     }
 
+    fn list_made(&self) -> i64 {
+        self.progress.list_made.load(Relaxed)
+    }
+
     /// The line above the rows.
     fn note(&self, shown: usize, fits: usize) -> String {
         let ended = self.ended.borrow();
-        let names = number(self.all.borrow().total() as u64);
+        let total = number(self.all.borrow().total() as u64);
         let limited = matches!(&*ended, Some(Ok(r)) if r.end == End::Limited);
         let blank = self.typed.borrow().trim().is_empty();
         let mut note = if !blank {
@@ -170,18 +190,26 @@ impl Goto {
                     false => "Hidden files, .git and node_modules",
                 };
                 let first = if limited { "The first " } else { "" };
-                format!("{first}{names} names here and below. {out} are left out")
+                format!("{first}{total} names here and below. {out} are left out")
             }
         } else {
             String::new()
         };
         let more = match &*ended {
-            None => format!("still reading names, {names} so far"),
+            None if self.list_made() != 0 => {
+                let (n, made) = (self.progress.looked.load(Relaxed), self.list_made());
+                format!(
+                    "from a list made {}, still reading names, {} so far",
+                    names::ago(made),
+                    number(n)
+                )
+            }
+            None => format!("still reading names, {total} so far"),
             Some(Err(why)) => why.clone(),
             Some(Ok(r)) => {
                 let mut parts = vec![];
                 if limited && !blank {
-                    parts.push(format!("only the first {names} names were read"));
+                    parts.push(format!("only the first {total} names were read"));
                 }
                 match r.skipped {
                     0 => {}

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-12, optional name index per drive.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** the gate of phase 2; all its tasks are done.
 
 | Task | State |
 |---|---|
@@ -40,6 +40,7 @@
 | P2-09 | done, see "PDF and Office files (P2-09)" at the end |
 | P2-10 | done, see "Kept text of documents (P2-10)" at the end |
 | P2-11 | done, see "Saved searches (P2-11)" at the end |
+| P2-12 | done, see "Lists of names (P2-12)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -455,3 +456,14 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Dates such as "7 days" are kept as typed and count from the day it is opened. Hidden files are shown in the tab if the search was saved with them. Renaming is: open, save under the new name, remove the old one.
 - The dialog that asks for a name (`App::ask`) is now shared with rename, new folder and new file.
 - Tested by the test in `saved.rs`, and by hand in a hidden window: save, a name used twice, open, back, a folder that is gone, remove, a damaged file. Not tested: a folder on an unplugged drive, screen reader, two panes.
+
+## Lists of names (P2-12)
+- Settings, "Keep a list of all names on": a switch for each mounted drive, off by default, with the age and size of its list. `crates/search/src/list.rs`, `crates/app/src/names.rs`.
+- The list only gives a search by name, and "Go to file", something to show at once. The search still goes through the drive, and what it finds there takes the place of the hits from the list. So a list can never be the last word. While its hits are shown the line says "from a list made 3 hours ago. Still searching"; if stopped then, it says that newer files may be missing. Hits from a list are looked up on the drive before they are shown, at most 10,000; in "Go to file" only the rows on the screen.
+- Not used: inside files, "This folder", with other drives included.
+- One file per drive in `~/.cache/filemanager-dev/names/` (0700, 0600), named after the drive's UUID, or the file system's own number for btrfs and others without a device. Drives with neither get no switch. Having the file is what "on" means: clearing the cache folder switches it off.
+- Kept current in part: after a search a list older than an hour is made again in the background. The skill asks for more ("kept current while the app runs"), but that needs either root (fanotify) or a watch on every folder.
+- On this computer: 1.56 million names, 37.6 MB, made in about 10 s (tried once). With the names in memory a whole search takes about a second with or without a list, so here it helps little; it is meant for large and slow drives, which was not measured.
+- The settings window scrolls now: it had become too tall for small screens.
+- The hidden test window has no accessibility service, and GTK 4.6 asks for it at every new row. `GTK_A11Y=none` gives truer timing there.
+- Tested by `crates/search/tests/list.rs` (hits from the list and then from the drive after files changed, stopped early, one folder, hidden, damaged list, removed) and by hand in a hidden window. Not tested: USB and network drives, btrfs, a drive unplugged while its list is made, a hard disk.

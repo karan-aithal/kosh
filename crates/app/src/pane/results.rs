@@ -272,21 +272,24 @@ impl Pane {
         }
     }
 
-    /// Says five times a second how far the search is, until it ends.
-    pub(super) fn show_progress(&self, generation: u64, looked: Arc<AtomicU64>) {
+    /// Says how far the search is, and whether its hits are from a list. `None` once it is over.
+    pub(super) fn tell_progress(&self, generation: u64, progress: &search::Progress) -> Option<()> {
+        let find = self.0.find.get()?;
+        let st = self.0.state.borrow();
+        if !self.0.busy.get() || st.generation != generation {
+            return None;
+        }
+        // Rows of an earlier search do not count.
+        let mine = st.results.is_some() && st.results == st.search;
+        let found = if mine { self.0.model.list().total() } else { 0 };
+        find.searching(found, progress);
+        Some(())
+    }
+
+    /// Does so five times a second until the search ends.
+    pub(super) fn show_progress(&self, generation: u64, progress: Arc<search::Progress>) {
         let weak = Rc::downgrade(&self.0);
-        let tell = move || {
-            let p = weak.upgrade().map(Pane)?;
-            let find = p.0.find.get()?;
-            let on = p.0.busy.get() && p.0.state.borrow().generation == generation;
-            on.then(|| {
-                // Rows of an earlier search do not count.
-                let mine =
-                    p.has_results() && p.0.state.borrow().results == p.0.state.borrow().search;
-                let found = if mine { p.0.model.list().total() } else { 0 };
-                find.searching(found, looked.load(Ordering::Relaxed));
-            })
-        };
+        let tell = move || Pane(weak.upgrade()?).tell_progress(generation, &progress);
         glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
             match tell() {
                 Some(()) => glib::ControlFlow::Continue,

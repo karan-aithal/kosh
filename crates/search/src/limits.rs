@@ -2,10 +2,7 @@
 //! The user's words are kept in the query and understood here.
 use crate::Query;
 use jiff::{civil::Date, tz::TimeZone, Span, ZonedDateTime};
-use std::{
-    fs::{FileType, Metadata},
-    os::unix::fs::MetadataExt,
-};
+use std::{fs::Metadata, os::unix::fs::MetadataExt};
 
 #[derive(Default)]
 pub(crate) struct Limits {
@@ -38,10 +35,9 @@ impl Limits {
     }
 
     /// As far as can be told without asking the drive.
-    pub fn name(&self, name: &[u8], t: Option<FileType>) -> bool {
-        let is_dir = t.is_some_and(|t| t.is_dir());
+    pub fn name(&self, name: &[u8], is_dir: bool, is_file: bool) -> bool {
         // Only files have a size and an ending: "photos.jpg" may be a folder.
-        if (self.least.is_some() || self.most.is_some()) && !t.is_some_and(|t| t.is_file()) {
+        if (self.least.is_some() || self.most.is_some()) && !is_file {
             return false;
         }
         let ends = |e: &Vec<u8>| {

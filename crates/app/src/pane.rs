@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     },
     time::Instant,
@@ -1428,7 +1428,7 @@ impl Pane {
             };
             q.filter(search::Query::asks)
         };
-        let looked = Arc::new(AtomicU64::new(0));
+        let progress = Arc::new(search::Progress::default());
         if let Some(l) = self.0.lines.get() {
             l.forget();
         }
@@ -1447,13 +1447,13 @@ impl Pane {
         let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<listing::Delta>>();
         let (btx, mut brx) = futures_channel::mpsc::unbounded::<listing::Listing>();
         if wanted.is_some() {
-            self.show_progress(generation, looked.clone());
+            self.show_progress(generation, progress.clone());
         }
-        let (p, q) = (to.clone(), wanted.clone());
+        let (p, q, seen) = (to.clone(), wanted.clone(), progress.clone());
         let as_tree = self.0.as_tree.clone();
         let worker = gio::spawn_blocking(move || {
             if let Some(q) = q {
-                let r = search::find(&p, &q, &cancel, &looked, |mut l| {
+                let r = search::find(&p, &q, &cancel, &seen, |mut l| {
                     if mixed {
                         l.mix_folders();
                     }
@@ -1508,6 +1508,10 @@ impl Pane {
                     pane.0.first_painted.set(Some(t0.elapsed()));
                 });
             }
+            if wanted.is_some() {
+                // Together with the rows: they may be from a list that is out of date.
+                self.tell_progress(generation, &progress);
+            }
         }
         let r = worker.await;
         let (r, watch, report) = match r {
@@ -1523,6 +1527,9 @@ impl Pane {
         if let Some(all) = fresh.filter(|_| matches!(r, Ok(Ok(true)))) {
             installed = true;
             self.install(all, &to, go, &wanted);
+        }
+        if let Some(Ok(r)) = &report {
+            crate::names::renew(to.clone(), r);
         }
         if let Some(f) = self.0.find.get() {
             f.ended(report);

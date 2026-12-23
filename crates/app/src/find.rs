@@ -1,9 +1,9 @@
 //! The parts of a pane for searching by name or inside files: the box in the header, the line with what limits
 //! the search, and the line that says how it ended. The hits are shown by the pane's own list.
-use crate::look;
+use crate::{look, names};
 use gtk::prelude::*;
 use search::{End, Query, Report};
-use std::{cell::Cell, cell::RefCell, rc::Rc};
+use std::{cell::Cell, cell::RefCell, rc::Rc, sync::atomic::Ordering::Relaxed};
 
 pub struct Find {
     pub entry: gtk::SearchEntry,
@@ -388,15 +388,21 @@ impl Find {
     }
 
     /// While it runs.
-    pub fn searching(&self, found: usize, looked: u64) {
+    pub fn searching(&self, found: usize, p: &search::Progress) {
         self.report.take();
         self.stop.set_visible(true);
         self.save.set_visible(false);
         self.skipped.set_visible(false);
         self.entry.remove_css_class("error");
-        let looked = number(looked);
+        let looked = number(p.looked.load(Relaxed));
+        let made = p.list_made.load(Relaxed);
         self.line.set_text(&match self.inside.is_active() {
             true => format!("Searching… found in {}, {looked} read", files(found as u64)),
+            false if made != 0 => format!(
+                "{} from a list made {}. Still searching, {looked} names looked at",
+                number(found as u64),
+                names::ago(made)
+            ),
             false => format!(
                 "Searching… {} found, {looked} names looked at",
                 number(found as u64)
@@ -509,6 +515,10 @@ fn words(r: &Report, inside: bool) -> String {
             0 => text,
             n => format!("{text}, {} without text left out", number(n)),
         };
+    }
+    if let (true, Some(made)) = (r.from_list, r.made) {
+        let made = names::ago(made);
+        return format!("Stopped: {hits} from a list made {made}. Newer files may be missing");
     }
     match r.end {
         End::Complete => format!("{hits} found, all {looked} names looked at"),
