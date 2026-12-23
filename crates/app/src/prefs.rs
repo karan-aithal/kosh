@@ -20,7 +20,7 @@ type Pick = (
 );
 /// Position in `PICKS`. Shown as pictures.
 const ICON: usize = 3;
-const PICKS: [Pick; 4] = [
+const PICKS: [Pick; 5] = [
     (
         "theme",
         "Colours",
@@ -52,6 +52,15 @@ const PICKS: [Pick; 4] = [
             ("folder", "Folder"),
             ("cube", "Cube"),
             ("maze", "Maze"),
+        ],
+    ),
+    (
+        "keep_document_text",
+        "Keep text of PDF and Office files",
+        &[
+            ("200 MB", "Up to 200 MB"),
+            ("1 GB", "Up to 1 GB"),
+            ("no", "No"),
         ],
     ),
 ];
@@ -110,6 +119,10 @@ impl Prefs {
         } else {
             "system-file-manager"
         }
+    }
+    /// In bytes. 0 is nothing.
+    fn kept_text(&self) -> u64 {
+        [200 << 20, 1 << 30, 0][self.picks[4]]
     }
     pub fn folders_first(&self) -> bool {
         self.flags[0]
@@ -330,6 +343,17 @@ impl App {
                 }
             });
         }
+        search::keep_texts(
+            glib::user_cache_dir().join("filemanager-dev/text"),
+            new.kept_text(),
+        );
+        if old.kept_text() > new.kept_text() {
+            gio::spawn_blocking(|| {
+                if let Err(e) = search::tidy_texts() {
+                    eprintln!("kept text of documents was not removed: {e}");
+                }
+            });
+        }
         for p in self.all_panes() {
             if old.show_hidden() != new.show_hidden() {
                 p.show_hidden(new.show_hidden());
@@ -431,6 +455,41 @@ fn icon_row(app: &Rc<App>) -> gtk::Box {
     row
 }
 
+/// Removes the kept text of documents, and says how much there is.
+fn clear_button() -> gtk::Button {
+    let b = gtk::Button::with_label("Clear kept text");
+    b.set_halign(gtk::Align::Start);
+    b.set_sensitive(false);
+    let show = |b: &gtk::Button, clear: bool| {
+        let b = b.clone();
+        b.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let work = gio::spawn_blocking(move || {
+                if clear {
+                    search::clear_texts()?;
+                }
+                search::kept_texts()
+            });
+            let text = match work.await {
+                Ok(Ok(0)) => "No kept text".into(),
+                Ok(Ok(n)) => {
+                    b.set_sensitive(true);
+                    format!("Clear kept text ({})", glib::format_size(n))
+                }
+                Ok(Err(e)) => {
+                    b.set_sensitive(true);
+                    format!("Clear kept text (did not work: {e})")
+                }
+                Err(_) => "Clear kept text (did not work)".into(),
+            };
+            b.set_label(&text);
+        });
+    };
+    show(&b, false);
+    b.connect_clicked(move |b| show(b, true));
+    b
+}
+
 /// Ctrl+comma. Every change counts at once, so there is no Save button.
 pub fn open(app: &Rc<App>) {
     let win = gtk::Window::builder()
@@ -515,6 +574,7 @@ pub fn open(app: &Rc<App>) {
         }
     });
     page.append(&keys);
+    page.append(&clear_button());
     let foot = |text: &str| {
         let l = gtk::Label::builder()
             .xalign(0.0)
@@ -527,7 +587,12 @@ pub fn open(app: &Rc<App>) {
         l.add_css_class("dim-label");
         page.append(&l);
     };
-    foot(&format!("Kept in {}", file().display()));
+    foot(
+        "Kept text makes the next search inside the same files faster. It stays in your cache \
+         folder, even when a file is deleted or its drive is unplugged, until it is cleared or \
+         the space is needed.",
+    );
+    foot(&format!("Settings are kept in {}", file().display()));
     let note = app.prefs_note.borrow();
     if !note.is_empty() {
         foot(&note);

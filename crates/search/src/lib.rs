@@ -2,10 +2,12 @@
 //! The hits are handed over as a `Listing` whose names are paths below that folder.
 mod inside;
 mod limits;
+mod memory;
 mod name;
 mod pick;
 pub use inside::{lines, Line};
 use inside::{Inside, Look};
+pub use memory::{clear_texts, keep_texts, kept_texts, tidy_texts};
 pub use name::Matcher;
 pub use pick::{best, Pick};
 

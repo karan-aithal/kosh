@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-10, a cache for the text of documents.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-11, saved searches.
 
 | Task | State |
 |---|---|
@@ -38,6 +38,7 @@
 | P2-07 | done for names and contents |
 | P2-08 | done, see "The worker (P2-08)" at the end |
 | P2-09 | done, see "PDF and Office files (P2-09)" at the end |
+| P2-10 | done, see "Kept text of documents (P2-10)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -437,3 +438,12 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - A panic in the worker used to be killed by its own lock, because the usual message asks for the number of the thread. There is no message now, so one broken page of a PDF costs only that page.
 - Tried: 213 documents that were on this computer (77 PDF, 75 OTT and others): no crash, the slowest 1.2 s. For 61 of the PDFs `pdftotext` gives words to compare. In 51 at least 95 % of them were found. Of the other 10, three are reported as read in part (such as Japanese without a letter table). In seven it goes unnoticed, so a word can be missed without a notice: accents stand beside their letter, words come apart ("h b _ f a c e"), and in two small samples of mathematical fonts most words are missing. 8,914 + 592 damaged copies of these files: no crash, no hang, at most 0.6 s. That was without bubblewrap, with the worker's own lock.
 - Tested by `crates/worker/tests/documents.rs` (each kind, damaged, password, entities, 40 MB in a small file, and a search), and by hand in a hidden window with files from LibreOffice; PDF passwords with files from Ghostscript. Not tested: files from Microsoft Office itself, real XLSX and PPTX in number, speed, the 24 hours of fuzzing of the gate.
+
+## Kept text of documents (P2-10)
+- What the worker read from a PDF or Office file is kept in `~/.cache/filemanager-dev/text/`, one file each (folder 0700, files 0600), and used by the next search and by the panel with the lines. `crates/search/src/memory.rs`; no new library, no database.
+- The name of a kept file is the drive (its file system's own number where it has one), the file's number, size, time of change and time of the last change of anything about it. So an old time put back after a change is noticed; a renamed file is read once more. A document changed in the last 3 seconds or while it was read is not kept. Refused ones are not kept either.
+- A sum over the text guards against half-written copies. `worker::TEXTS` has to be raised whenever `documents.rs` turns out text differently.
+- Settings: up to 200 MB (default), up to 1 GB, or no, which also removes what is there. "Clear kept text" shows the size and removes all of it. Counted as space on the drive, in steps of 4 kB; when full, the tenth not used for longest goes.
+- Known: the text is readable by the user's own programs, and stays after the document is deleted or its drive is unplugged, also for drives that are encrypted. The settings window says that it stays after deletion and unplugging, but not a word about encryption. On FAT, exFAT and some network drives numbers of files are handed out anew, which mostly costs a second reading.
+- Tried once: a search in 77 PDFs that were on this computer took 1.58 s the first time and 0.008 s the second, with the same counts (4.4 MB kept). The system had the files in memory both times.
+- Tested by `crates/worker/tests/memory.rs` (kept, changed with the old time, damaged copy, cleared, limit, off), and by hand in a hidden window. Not tested: a full drive, USB and network drives, two running copies of the program at the limit.

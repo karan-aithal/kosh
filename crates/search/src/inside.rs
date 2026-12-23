@@ -1,6 +1,6 @@
 //! Looks for text inside files, with the libraries of ripgrep. PDF and Office files are turned
 //! into text by the worker, never here.
-use crate::Query;
+use crate::{memory, Query};
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkFinish, SinkMatch};
@@ -206,19 +206,30 @@ impl Inside {
         mut take: Take<impl FnMut(&SinkMatch) -> bool>,
     ) -> Look {
         let stop = || stop.iter().any(|s| s.load(Relaxed));
-        let Some(worker) = &self.worker else {
-            return Look::Skipped(
-                "could not be read: this program does not know where it is".into(),
-            );
-        };
-        let Some(turn) = Turn::wait(&stop) else {
-            return Look::Nothing;
-        };
-        let read = worker::text(worker, file, MOST_TEXT, &stop);
-        drop(turn);
-        let (text, cut) = match read {
-            Ok(read) => read,
-            Err(e) => return Look::Skipped(e.to_string()),
+        let name = memory::name(&file);
+        let kept = name.as_ref().and_then(|n| memory::get(n, MOST_TEXT));
+        let (text, cut) = if let Some(kept) = kept {
+            kept
+        } else {
+            let Some(worker) = &self.worker else {
+                return Look::Skipped(
+                    "could not be read: this program does not know where it is".into(),
+                );
+            };
+            let Some(turn) = Turn::wait(&stop) else {
+                return Look::Nothing;
+            };
+            let same = file.try_clone();
+            let read = worker::text(worker, file, MOST_TEXT, &stop);
+            drop(turn);
+            let (text, cut) = match read {
+                Ok(read) => read,
+                Err(e) => return Look::Skipped(e.to_string()),
+            };
+            if let (Some(name), Ok(file)) = (name, same) {
+                memory::put(&file, &name, &text, cut);
+            }
+            (text, cut)
         };
         let done = self
             .searcher

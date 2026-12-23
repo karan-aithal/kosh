@@ -23,6 +23,8 @@ use std::{
 
 /// Longer files are not read.
 pub const MOST_INPUT: u64 = 50_000_000;
+/// To be raised whenever the text of a document comes out differently: texts are kept.
+pub const TEXTS: u32 = 1;
 /// The longest a file may take.
 pub const MOST_TIME: Duration = Duration::from_secs(20);
 
