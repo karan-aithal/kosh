@@ -106,11 +106,18 @@ fn killing_at_random_points_loses_nothing() {
         let hs: Vec<_> = (0..WORKERS).map(|w| s.spawn(move || rounds(w))).collect();
         hs.into_iter().map(|h| h.join().unwrap()).sum()
     });
-    eprintln!("{ROUNDS} kills, {caught} operations caught mid-flight; no file lost");
+    eprintln!(
+        "{} kills, {caught} operations caught mid-flight; no file lost",
+        all_rounds()
+    );
     assert!(caught >= 10, "kills rarely landed mid-operation: weak test");
 }
 
-const ROUNDS: u64 = 30;
+/// The gate wants 100: `CRASH_ROUNDS=100`.
+fn all_rounds() -> u64 {
+    let n = std::env::var("CRASH_ROUNDS").ok();
+    n.and_then(|n| n.parse().ok()).unwrap_or(30)
+}
 const WORKERS: u64 = 5;
 
 fn rounds(worker: u64) -> usize {
@@ -140,7 +147,7 @@ fn rounds(worker: u64) -> usize {
     check(&work, 0, true);
 
     let mut interrupted = 0;
-    for round in (1..=ROUNDS).filter(|r| r % WORKERS == worker) {
+    for round in (1..=all_rounds()).filter(|r| r % WORKERS == worker) {
         reset(&work);
         let frac = ((round * 2654435761) % 1000) as f64 / 1000.0;
         run(Some(full.mul_f64(0.05 + 0.9 * frac)));

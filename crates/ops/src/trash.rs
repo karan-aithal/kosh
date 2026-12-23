@@ -167,7 +167,10 @@ pub fn trash_at(cfg: &TrashCfg, dir: &impl AsFd, name: &OsStr, abs: &Path) -> io
     let st = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     // `Unsupported` tells the caller that only deleting for good is left.
     let none = |e: io::Error| {
-        let why = format!("there is no usable trash on this drive ({e})");
+        let why = format!(
+            "there is no usable trash on this drive ({})",
+            crate::why(&e)
+        );
         io::Error::new(io::ErrorKind::Unsupported, why)
     };
     let root = root_for(cfg, st.st_dev, abs).map_err(none)?;

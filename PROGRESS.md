@@ -19,7 +19,7 @@
 | P1-10 | done |
 | P1-11 | done, see "Grid, columns, pictures" below; pictures only from the desktop's own cache until the worker exists (phase 2) |
 | P1-12 | done with our own tables instead of `schema.sql`; see "Database (P1-12)" at the end |
-| P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
+| P1-13 to 15, 18, 20 | done; no byte progress; crash test of 100 kills passed 2026-12-23 |
 | P1-16 | done, see "New things and the trash" below |
 | P1-17 | done, see "New things and the trash" below |
 | P1-19 | done, see "Redo and history" below; no undo for merges and permission changes |
@@ -339,3 +339,22 @@ New window:
 - No upgrade while a window of an older version is open.
 - Tests in `crates/ops/tests/store.rs`. In a hidden window, 2026-12-23: a copy of the owner's database, a newer one and a damaged one.
 - Not covered: changing permissions in Properties does not use the database and still works then. Not tried: full or read-only disk, a home folder whose name is not valid text (no copy possible, so file actions would be off after an older version). Backups are never deleted. The screenshots of these cases were checked by text recognition only, not looked at.
+
+## Phase 1 gate, 2026-12-23: NOT passed yet
+
+| Check | State |
+|---|---|
+| Budgets with the full window | **to repeat on the real screen.** Passed there with the version before (3083323: painted 34-37 ms, jump p95 18-19 ms, 149-150 MB empty, limit 150). The screen was locked for this one, and then nothing is drawn. On a virtual screen, 3 runs each in turn, both versions are equal |
+| Crash test 100 times | passed: `CRASH_ROUNDS=100`, 87 kills in the middle of an action, nothing lost |
+| Full, read-only, forbidden, pulled drives | passed after fixes: `scripts/check-faults.sh`. The pulled drive is an NTFS image whose driver is killed, not a real stick |
+| New file in 500,000 within 200 ms | **not run**: no inotify instance free on this computer (limit 128) |
+| Idle 60 s | 0 ticks of CPU, 4 wake-ups, 500 files, hidden window; without live updates (same limit), so to repeat with them |
+| Owner uses it for two days | **open** |
+
+Found and fixed by these checks:
+- Deleting a folder for good where its own folder may not be changed emptied it and then said "Permission denied". Now it is refused first.
+- Moving to another drive from such a place copied everything and then failed. Now it is refused first. If the original cannot be removed after a complete copy, the message says exactly that.
+- A half copy stayed hidden on a drive pulled during a copy. The journal now remembers it (state `litter`) and removes it at the next start or when a drive is plugged in.
+- Errors are said in plain words (`ops::why`).
+
+Not covered: a folder deep inside that may not be changed (deleting stops there, as with `rm`), a half copy left by undoing a move across drives, plugging in again while the window is open (only the next start was tried), other file systems, a real stick, a network drive.

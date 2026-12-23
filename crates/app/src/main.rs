@@ -1011,7 +1011,7 @@ impl App {
                         io::ErrorKind::PermissionDenied => {
                             "You don't have permission to change this folder".into()
                         }
-                        _ => format!("That didn't work: {e}"),
+                        _ => format!("That didn't work: {}", ops::why(&e)),
                     }),
                     Err(_) => show("That didn't work"),
                 }
@@ -1095,7 +1095,7 @@ impl App {
                     .await;
             match r {
                 Ok(Ok(m)) => app.say(&m),
-                Ok(Err(e)) => app.say(&format!("{what} failed: {e}")),
+                Ok(Err(e)) => app.say(&format!("{what} failed: {}", ops::why(&e))),
                 Err(_) => app.say(&format!("{what} crashed")),
             }
             app.reload_all();
@@ -1115,7 +1115,7 @@ impl App {
             .await;
             match r {
                 Ok(Ok(())) => app.start_worker(),
-                Ok(Err(e)) => app.say(&format!("The queue could not be changed: {e}")),
+                Ok(Err(e)) => app.say(&format!("The queue could not be changed: {}", ops::why(&e))),
                 Err(_) => app.say("The queue could not be changed"),
             }
         });
@@ -1233,7 +1233,7 @@ impl App {
             }
             match job.await {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => app.say(&format!("The queue stopped: {e}")),
+                Ok(Err(e)) => app.say(&format!("The queue stopped: {}", ops::why(&e))),
                 Err(_) => {
                     app.say("The operation crashed; nothing was removed before a verified copy")
                 }
@@ -1653,7 +1653,18 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             }
         };
         let g = go.clone();
-        mon.connect_mount_added(move |_, _| g());
+        let quick = state.quick.clone();
+        mon.connect_mount_added(move |_, _| {
+            g();
+            let quick = quick.clone();
+            gio::spawn_blocking(move || {
+                // Half a copy may be on it from when it was unplugged.
+                let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = ops.sweep() {
+                    eprintln!("cannot look for half copies: {e}");
+                }
+            });
+        });
         let g = go.clone();
         mon.connect_mount_removed(move |_, _| g());
         let g = go.clone();

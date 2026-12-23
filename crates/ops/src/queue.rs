@@ -370,7 +370,7 @@ pub fn run(
                 }
                 Err(_) if stop.load(Ordering::Relaxed) => "todo",
                 Err(e) => {
-                    notes.push(format!("{}: {e}", it.src.display()));
+                    notes.push(format!("{}: {}", it.src.display(), crate::why(&e)));
                     // Trying again would not help: the user has to decide.
                     if job.kind == Kind::Trash && e.kind() == io::ErrorKind::Unsupported {
                         no_trash.push(it.src);

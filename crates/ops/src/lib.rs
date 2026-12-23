@@ -217,6 +217,45 @@ fn tree_sig(dir: &impl AsFd, name: &OsStr) -> io::Result<String> {
     }
 }
 
+/// May something be taken out of this folder? Asked first, because a folder is emptied, or copied
+/// to another drive, before the system says no to its removal.
+fn may_remove_from(dir: &impl AsFd) -> io::Result<()> {
+    let how = rfs::Access::WRITE_OK | rfs::Access::EXEC_OK;
+    Ok(rfs::accessat(dir, ".", how, AtFlags::EACCESS)?)
+}
+
+/// An error in plain words.
+pub fn why(e: &io::Error) -> String {
+    use io::ErrorKind as K;
+    let gone = [
+        Errno::IO,
+        Errno::NODEV,
+        Errno::NXIO,
+        Errno::STALE,
+        Errno::NOTCONN,
+    ];
+    let text = match e.kind() {
+        // One with a text of its own already says it.
+        _ if e.raw_os_error().is_none() => return e.to_string(),
+        K::StorageFull => "the drive is full",
+        K::QuotaExceeded => "your share of this drive is used up",
+        K::ReadOnlyFilesystem => "the drive is read-only",
+        K::PermissionDenied => "you don't have permission",
+        K::NotFound => "it is not there any more",
+        _ if gone
+            .iter()
+            .any(|g| e.raw_os_error() == Some(g.raw_os_error())) =>
+        {
+            "the drive was unplugged or has a fault"
+        }
+        _ => {
+            let all = e.to_string();
+            return all.split(" (os error").next().unwrap_or(&all).to_owned();
+        }
+    };
+    text.to_owned()
+}
+
 /// Deletes by file descriptor, so a folder swapped for a link is unlinked, not entered.
 pub(crate) fn remove_at(dir: &impl AsFd, name: &OsStr) -> io::Result<()> {
     if kind(&lstat(dir, name)?) == FileType::Directory {
@@ -345,11 +384,13 @@ impl Ctx<'_> {
         ))
     }
 
-    fn cleanup(&mut self) {
-        if let Some((fd, name)) = self.stage.take() {
-            drop(fd);
-            let _ = remove_at(&self.root, &name);
-        }
+    /// False if something of ours was left, because the drive is gone.
+    fn cleanup(&mut self) -> bool {
+        let Some((fd, name)) = self.stage.take() else {
+            return true;
+        };
+        drop(fd);
+        remove_at(&self.root, &name).is_ok()
     }
 
     /// Old item goes to the trash. Only a top-level replace can be undone.
@@ -690,6 +731,7 @@ fn place_children(
 
 /// Moves one item: a rename when possible, else copy, verify, then delete.
 fn move_item(ctx: &mut Ctx, src: At, dst: At, shown: &Path) -> io::Result<Option<OsString>> {
+    may_remove_from(src.dir)?;
     let before = tree_sig(src.dir, src.name)?;
     let src_is_dir = kind(&lstat(src.dir, src.name)?) == FileType::Directory;
     let mut target = dst.name.to_owned();
@@ -730,7 +772,14 @@ fn move_item(ctx: &mut Ctx, src: At, dst: At, shown: &Path) -> io::Result<Option
         return Ok(None);
     };
     if ctx.skipped == 0 && tree_sig(src.dir, src.name)? == before {
-        remove_at(src.dir, src.name)?;
+        if let Err(e) = remove_at(src.dir, src.name) {
+            ctx.undoable = false;
+            ctx.warnings.push(format!(
+                "{}: everything was copied, but the original could not be removed completely: {}",
+                shown.display(),
+                why(&e)
+            ));
+        }
         sync(src.dir);
     } else {
         ctx.undoable = false;
@@ -749,6 +798,9 @@ fn db<T>(r: rusqlite::Result<T>) -> io::Result<T> {
         Some(rusqlite::ErrorCode::ReadOnly) => {
             io_err("File actions are off, because the program can't use its own database. Nothing was changed.")
         }
+        Some(rusqlite::ErrorCode::DiskFull) => {
+            io_err("the drive that holds this program's own database is full")
+        }
         _ => other(e),
     })
 }
@@ -757,6 +809,27 @@ fn blob(p: &Path) -> &[u8] {
 }
 fn path(b: Vec<u8>) -> PathBuf {
     PathBuf::from(OsString::from_vec(b))
+}
+
+/// Removes what action `id` left half done in a folder: only entries with our prefix that are real
+/// folders of this user. False if the folder cannot be looked at, or something stayed.
+fn remove_staging(dir: &Path, id: i64) -> bool {
+    let prefix = format!(".fm-tmp-{id}-");
+    let Ok(dir) = open_dir_path(dir) else {
+        return false;
+    };
+    let Ok(names) = names_in(&dir) else {
+        return false;
+    };
+    let mut clean = true;
+    for (n, _) in names {
+        let ours = n.as_bytes().starts_with(prefix.as_bytes())
+            && lstat(&dir, &n).is_ok_and(|s| kind_is_dir(&s) && s.st_uid == ctx_uid());
+        if ours {
+            clean &= remove_at(&dir, &n).is_ok();
+        }
+    }
+    clean
 }
 
 impl Ops {
@@ -861,16 +934,9 @@ impl Ops {
                 .filter(|_| state == "undoing")
                 .map(Path::to_owned);
             let dirs = stage.map(path).into_iter().chain(back);
-            for dir in dirs.filter_map(|d| open_dir_path(&d).ok()) {
-                // Only our own staging folders: right prefix, a real folder, owned by us.
-                let prefix = format!(".fm-tmp-{id}-");
-                for (n, _) in names_in(&dir).unwrap_or_default() {
-                    let ours = n.as_bytes().starts_with(prefix.as_bytes())
-                        && lstat(&dir, &n).is_ok_and(|s| kind_is_dir(&s) && s.st_uid == ctx_uid());
-                    if ours {
-                        let _ = remove_at(&dir, &n);
-                    }
-                }
+            let mut clean = true;
+            for d in dirs {
+                clean &= remove_staging(&d, id);
             }
             let both = |p: &Path| split(p).and_then(|(d, n)| Ok((open_dir_path(&d)?, n)));
             let present_at = |p: &Path| both(p).is_ok_and(|(d, n)| present(&d, &n));
@@ -889,6 +955,7 @@ impl Ops {
             let next = match state.as_str() {
                 "undoing" => "done",
                 "redoing" => "undone",
+                _ if !clean && matches!(kind.as_str(), "copy" | "move") => "litter",
                 _ => "aborted",
             };
             db(self
@@ -896,7 +963,25 @@ impl Ops {
                 .execute("UPDATE journal SET state=?1 WHERE id=?2", params![next, id]))?;
         }
         trash::sweep_orphans(&self.cfg);
+        self.sweep()?;
         Ok(notes)
+    }
+
+    /// Removes half copies from drives that were unplugged during a copy and are back now.
+    pub fn sweep(&self) -> io::Result<()> {
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let mut q = db(self
+                .db
+                .prepare("SELECT id,stage FROM journal WHERE state='litter'"))?;
+            let it = db(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
+            it.filter_map(Result::ok).collect()
+        };
+        for (id, dir) in rows {
+            if remove_staging(&path(dir), id) {
+                self.state(id, "aborted");
+            }
+        }
+        Ok(())
     }
 
     fn begin(&self, kind: &str, a: &Path, b: &Path, stage_dir: &Path) -> io::Result<i64> {
@@ -1035,7 +1120,7 @@ impl Ops {
         } else {
             move_item(&mut ctx, s, d, &target)
         };
-        ctx.cleanup();
+        let clean = ctx.cleanup();
         let (undoable, replaced, warnings) = (ctx.undoable, ctx.replaced.take(), ctx.warnings);
         match r {
             Ok(Some(final_name)) => {
@@ -1060,7 +1145,7 @@ impl Ops {
                 })
             }
             Err(e) => {
-                self.state(id, "failed");
+                self.state(id, if clean { "failed" } else { "litter" });
                 Err(e)
             }
         }
@@ -1243,6 +1328,7 @@ impl Ops {
     /// Permanent. The caller must have asked for a specific confirmation.
     pub fn delete_permanently(&mut self, p: &Path) -> io::Result<()> {
         let (dir, name) = open_parent(p)?;
+        may_remove_from(&dir)?;
         let id = self.begin("delete", p, p, p.parent().unwrap_or(Path::new("/")))?;
         match remove_at(&dir, &name) {
             Ok(()) => self.finish(id, p, None, None),
