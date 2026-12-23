@@ -1,5 +1,6 @@
 //! GTK4 front end. All file logic lives in the `listing` and `ops` crates.
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
+mod keys;
 mod model;
 mod pane;
 
@@ -42,6 +43,9 @@ struct App {
     again: Cell<bool>,
     clip: RefCell<Option<(Vec<PathBuf>, bool)>>,
     cancel: Arc<AtomicBool>,
+    keys: RefCell<keys::Keys>,
+    /// The file keys attached to each open list, so a changed key reaches all of them.
+    file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
 
 fn unix_now() -> u64 {
@@ -321,31 +325,58 @@ impl App {
         }
     }
 
-    /// File shortcuts act only while the list has focus, so Delete and Ctrl+X
-    /// in the address or filter box edit text instead of touching files.
+    fn with_pane(&self, f: impl FnOnce(&Pane)) {
+        if let Some(p) = self.current() {
+            f(&p);
+        }
+    }
+
+    fn new_tab(self: &Rc<Self>) {
+        let p = self.current().map_or_else(glib::home_dir, |p| p.path());
+        self.add_tab(&p, true);
+    }
+
+    /// Puts the file keys on one list.
     fn attach_shortcuts(self: &Rc<Self>, pane: &Pane) {
         let sc = gtk::ShortcutController::new();
-        let add = |keys: &str, f: fn(&Rc<App>)| {
+        let mut attached = self.file_keys.borrow_mut();
+        attached.retain(|(_, s)| s.upgrade().is_some());
+        for (i, act) in keys::ACTIONS.iter().enumerate().filter(|(_, a)| a.on_files) {
             let app = Rc::downgrade(self);
-            sc.add_shortcut(gtk::Shortcut::new(
-                gtk::ShortcutTrigger::parse_string(keys),
+            let s = gtk::Shortcut::new(
+                Some(keys::trigger(self.keys.borrow().get(i))),
                 Some(gtk::CallbackAction::new(move |_, _| {
                     if let Some(a) = app.upgrade() {
-                        f(&a);
+                        (act.run)(&a);
                     }
                     glib::Propagation::Stop
                 })),
-            ));
-        };
-        add("<Control>c", |a| a.copy_sel(false));
-        add("<Control>x", |a| a.copy_sel(true));
-        add("<Control>v", App::paste);
-        add("Delete", |a| a.trash_sel());
-        add("<Shift>Delete", |a| a.delete_sel());
-        add("F2", App::rename_sel);
-        add("<Control><Shift>n", App::new_folder);
-        add("<Control>z", |a| a.with_ops("Undo", |o| o.undo()));
+            );
+            attached.push((i, s.downgrade()));
+            sc.add_shortcut(s);
+        }
         pane.0.scroll.add_controller(sc);
+    }
+
+    /// Makes the keys in `self.keys` the ones in force.
+    fn apply_keys(&self) {
+        let keys = self.keys.borrow();
+        for (i, s) in self.file_keys.borrow().iter() {
+            if let Some(s) = s.upgrade() {
+                s.set_trigger(Some(keys::trigger(keys.get(*i))));
+            }
+        }
+        let Some(app) = self.win.application() else {
+            return;
+        };
+        for (i, act) in keys::ACTIONS
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.on_files)
+        {
+            let key = Some(keys.get(i)).filter(|k| !k.is_empty());
+            app.set_accels_for_action(&format!("win.{}", act.id), key.as_slice());
+        }
     }
 
     fn copy_sel(&self, cut: bool) {
@@ -882,6 +913,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         again: Cell::new(false),
         clip: RefCell::new(None),
         cancel: Arc::default(),
+        keys: RefCell::new(keys::Keys::load()),
+        file_keys: RefCell::default(),
     });
     if !notes.is_empty() {
         eprintln!("{}", notes.join("\n"));
@@ -935,7 +968,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         .build();
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bottom.append(&status);
-    for b in [&retry, &hold, &stop] {
+    let help = gtk::Button::with_label("Shortcuts");
+    help.set_tooltip_text(Some("List and change the keyboard shortcuts"));
+    help.set_action_name(Some("win.keys"));
+    for b in [&retry, &hold, &stop, &help] {
         bottom.append(b);
     }
     let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -950,61 +986,17 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     win.set_child(Some(&split));
 
     // Window-wide keys. File keys live on each list (see attach_shortcuts).
-    for (name, keys, f) in [
-        (
-            "address",
-            "<Control>l",
-            (|a: &Rc<App>| {
-                if let Some(p) = a.current() {
-                    p.focus_address()
-                }
-            }) as fn(&Rc<App>),
-        ),
-        ("filter", "<Control>f", |a| {
-            if let Some(p) = a.current() {
-                p.focus_filter()
-            }
-        }),
-        ("new-tab", "<Control>t", |a| {
-            let p = a.current().map_or_else(glib::home_dir, |p| p.path());
-            a.add_tab(&p, true);
-        }),
-        ("jump", "<Control>k", |a| a.open_jump()),
-        ("dual", "F3", |a| a.toggle_dual()),
-        ("send-copy", "F6", |a| a.send_to_other(false)),
-        ("send-move", "<Shift>F6", |a| a.send_to_other(true)),
-        ("close-tab", "<Control>w", |a| a.close_tab()),
-        ("refresh", "F5", |a| {
-            if let Some(p) = a.current() {
-                p.reload()
-            }
-        }),
-        ("back", "<Alt>Left", |a| {
-            if let Some(p) = a.current() {
-                p.back()
-            }
-        }),
-        ("forward", "<Alt>Right", |a| {
-            if let Some(p) = a.current() {
-                p.forward()
-            }
-        }),
-        ("up", "<Alt>Up", |a| {
-            if let Some(p) = a.current() {
-                p.up()
-            }
-        }),
-    ] {
-        let act = gio::SimpleAction::new(name, None);
+    for act in keys::ACTIONS.iter().filter(|a| !a.on_files) {
+        let action = gio::SimpleAction::new(act.id, None);
         let s = Rc::downgrade(&state);
-        act.connect_activate(move |_, _| {
+        action.connect_activate(move |_, _| {
             if let Some(a) = s.upgrade() {
-                f(&a)
+                (act.run)(&a)
             }
         });
-        win.add_action(&act);
-        app.set_accels_for_action(&format!("win.{name}"), &[keys]);
+        win.add_action(&action);
     }
+    state.apply_keys();
 
     let paths = match (&arg, bench) {
         (Some(p), _) => vec![p.clone()],

@@ -38,7 +38,7 @@ Done and tested:
 
 Not done yet (Phase 1 gate cannot pass without these):
 - Grid view, columns view, per-folder remembered view (sort is remembered).
-- Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
+- Vim mode (optional).
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
 - Clipboard is internal to the app (no copy/paste with other programs).
 - Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
@@ -148,3 +148,13 @@ Checked: all listing tests pass, including the 3 kernel ones. A test changes fil
 500,000 files, 5 runs, X11, watch working: first painted 44.6-51.0 ms (budget 50: one run of five over), full load 628-650 ms (budget 1000), jump p95 10.3-20.2 ms (two runs near 20), RSS 139-140/176-177 MB.
 
 Limits: renaming or moving a folder loses its order; a second window learns a new order only after its own restart; view type and columns are not remembered. Inotify still ran out during one parallel test run here, so the system limit of 128 should be raised.
+
+## Shortcut list and remapping (Phase 1)
+
+Done: F1, or the Shortcuts button at the bottom right, lists every shortcut in force. Choosing a key and pressing another changes it at once in every open list; Backspace leaves an action without a key, Escape cancels, "Reset all" restores the defaults. If the new key belongs to another action, the window says which one and asks before taking it. Keys that would break typing, text editing or moving around are refused. All actions and default keys are now in one table (`crates/app/src/keys.rs`). Only changed keys are stored, in `keys` in the app's data folder, written to a new file and renamed; bad lines in it are ignored.
+
+Checked: unit tests (defaults never clash, swapped/removed/duplicate keys, nonsense lines, round trip, refused keys). Xvfb: refusal, conflict accepted and cancelled, Ctrl+W pressed as a new key did not close the tab, file key and window key changed in an open window with the old key dead, removed key dead, kept after `kill -9`, reset, hand-edited file with bad lines. All tests pass, clippy clean.
+
+500,000 files, X11, 15 runs: first painted 43.2-48.8 ms in 14 runs and 5.25 s in one; jump p95 10.3-10.5 ms in 10 runs and 40-61 ms in 5. The previous commit, run in turn with it, showed the same slow jumps (2 of 8 runs, against 2 of 8). In Xvfb, without a desktop compositor, 10 runs had no outlier (first painted 51.9-55.9 ms with software drawing, jump p95 17.8-18.4 ms). Likely the desktop holding frames back from a covered or busy window; not proven. The 5.25 s run was seen once and only in this version, so it stays open.
+
+Limits: a second open window learns new keys only after its own restart; dialogs' own keys, Enter, Ctrl+A and arrows are fixed; the key for a digit with Shift is shown as its symbol (Ctrl+Shift+1 as "Shift+Ctrl+!"); keys taken by the desktop itself never reach the app; no Vim mode.
