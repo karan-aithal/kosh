@@ -241,7 +241,7 @@ P1-22, properties. Seen working once: details, mixed boxes, recursive change of 
 - Unit tests for `ops::count` and `ops::change`: links to outside, items swapped while running, other owners, FAT, other drives inside, setuid kept, taking away one's own access, very deep folders.
 - Box to compare a checksum, big file, closing the window halfway, a file that changes meanwhile, a link, a pipe, `/`, 500,000 selected files.
 
-App icon: `folder.png` from the owner's `icons/` folder, made smaller. **Its author and licence are not known: settle this before anything is published.**
+App icon: `box.png` (owner asked for box or cube) from the owner's `icons/` folder, made smaller. **Its author and licence are not known: settle this before anything is published.**
 
 P1-26, opening files. Still open:
 - Real programs and the real terminal; several files of different types; more than 20; no program for a type; a program that fails to start; a file on a drive that is asleep or gone.
