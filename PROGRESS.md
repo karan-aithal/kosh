@@ -86,7 +86,7 @@ Checks: cargo fmt, clippy -D warnings, cargo test all pass.
 - First run rss_empty 168 MB > 150 MB budget (cold start); runs 2-5 pass.
 
 ## Decisions
-- Project at /home/xlr8/filemanager. Product name undecided.
+- Product name undecided.
 
 ## Phase 1 so far
 Done and tested:
