@@ -40,7 +40,9 @@ pub enum Change {
     Changed(usize),
 }
 
+mod jump;
 mod watch;
+pub use jump::Jump;
 pub use watch::{watch, Watch};
 
 #[derive(Default, Debug)]

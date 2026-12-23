@@ -31,12 +31,19 @@ struct App {
     panes: RefCell<Vec<Pane>>,
     work: gtk::Paned,
     second: RefCell<Option<Pane>>,
+    jump: RefCell<listing::Jump>,
     in_second: Cell<bool>,
     status: gtk::Label,
     stop: gtk::Button,
     ops: Arc<Mutex<ops::Ops>>,
     clip: RefCell<Option<(Vec<PathBuf>, bool)>>,
     cancel: RefCell<Arc<AtomicBool>>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn data_dir() -> PathBuf {
@@ -84,6 +91,104 @@ impl App {
         {
             p.refresh();
         }
+    }
+
+    /// Ctrl+K: type a few letters of a folder you use, Enter goes there.
+    fn open_jump(self: &Rc<Self>) {
+        let win = gtk::Window::builder()
+            .transient_for(&self.win)
+            .modal(true)
+            .title("Go to folder")
+            .default_width(560)
+            .default_height(340)
+            .build();
+        let entry = gtk::SearchEntry::new();
+        entry.set_tooltip_text(Some("Type part of a folder name"));
+        let list = gtk::ListBox::new();
+        let found: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+        let boxed = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        boxed.set_margin_top(8);
+        boxed.set_margin_bottom(8);
+        boxed.set_margin_start(8);
+        boxed.set_margin_end(8);
+        boxed.append(&entry);
+        boxed.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&list)
+                .vexpand(true)
+                .build(),
+        );
+        win.set_child(Some(&boxed));
+
+        let fill = {
+            let (app, list, found) = (Rc::downgrade(self), list.clone(), found.clone());
+            move |q: &str| {
+                let Some(app) = app.upgrade() else { return };
+                while let Some(c) = list.first_child() {
+                    list.remove(&c);
+                }
+                // Folders that no longer exist are dropped from the history as they show up.
+                let mut hits = Vec::new();
+                for p in app.jump.borrow().find(q, unix_now(), 40) {
+                    if p.is_dir() {
+                        hits.push(p);
+                    } else {
+                        app.jump.borrow_mut().forget(&p);
+                    }
+                }
+                hits.truncate(12);
+                for p in &hits {
+                    let l = gtk::Label::new(None);
+                    l.set_text(&p.to_string_lossy());
+                    l.set_xalign(0.0);
+                    l.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+                    list.append(&l);
+                }
+                list.select_row(list.row_at_index(0).as_ref());
+                *found.borrow_mut() = hits;
+            }
+        };
+        fill("");
+        entry.connect_search_changed(move |e| fill(&e.text()));
+
+        let go = {
+            let (app, win, found) = (Rc::downgrade(self), win.clone(), found.clone());
+            move |i: usize| {
+                let (Some(app), Some(p)) = (app.upgrade(), found.borrow().get(i).cloned()) else {
+                    return;
+                };
+                win.close();
+                if let Some(pane) = app.current() {
+                    pane.navigate(p);
+                }
+            }
+        };
+        let g = go.clone();
+        let l = list.clone();
+        entry.connect_activate(move |_| {
+            if let Some(r) = l.selected_row() {
+                g(r.index() as usize);
+            }
+        });
+        list.connect_row_activated(move |_, r| go(r.index() as usize));
+        let w = win.clone();
+        entry.connect_stop_search(move |_| w.close());
+        // Up and Down move through the results while the cursor stays in the entry.
+        let keys = gtk::EventControllerKey::new();
+        let l = list.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let step = match key {
+                gtk::gdk::Key::Down => 1,
+                gtk::gdk::Key::Up => -1,
+                _ => return glib::Propagation::Proceed,
+            };
+            let i = l.selected_row().map_or(0, |r| r.index());
+            l.select_row(l.row_at_index((i + step).max(0)).as_ref());
+            glib::Propagation::Stop
+        });
+        entry.add_controller(keys);
+        win.present();
+        entry.grab_focus();
     }
 
     /// F3: show or hide a second folder pane beside the tabs.
@@ -163,6 +268,9 @@ impl App {
             move |p| {
                 if let Some(a) = app.upgrade() {
                     let path = p.path();
+                    if a.jump.borrow_mut().visit(&path, unix_now()) {
+                        a.jump.borrow().save(&data_dir().join("jump"));
+                    }
                     let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy());
                     if a.tabs.page_num(&p.0.root).is_some() {
                         a.tabs.set_tab_label_text(&p.0.root, &name);
@@ -626,6 +734,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             .resize_end_child(true)
             .build(),
         second: RefCell::new(None),
+        jump: RefCell::new(listing::Jump::load(&data_dir().join("jump"))),
         in_second: Cell::new(false),
         status: status.clone(),
         stop: stop.clone(),
@@ -703,6 +812,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             let p = a.current().map_or_else(glib::home_dir, |p| p.path());
             a.add_tab(&p, true);
         }),
+        ("jump", "<Control>k", |a| a.open_jump()),
         ("dual", "F3", |a| a.toggle_dual()),
         ("send-copy", "F6", |a| a.send_to_other(false)),
         ("send-move", "<Shift>F6", |a| a.send_to_other(true)),

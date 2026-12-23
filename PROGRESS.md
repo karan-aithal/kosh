@@ -38,7 +38,7 @@ Done and tested:
 
 Not done yet (Phase 1 gate cannot pass without these):
 - inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
-- Grid view, columns view, Ctrl+K frequent-folder jump, per-folder remembered view/sort, sort by column.
+- Grid view, columns view, per-folder remembered view/sort, sort by column.
 - Durable queue: pause/resume/retry and queue surviving restart (journal recovers interrupted ops but pending items are lost). One conflict choice applies to the whole batch, not per kind.
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
@@ -81,3 +81,13 @@ Done: F3 shows or hides a second folder pane beside the tabs. The pane last clic
 Checked (Xvfb, scripted, release build): open pane, point it at another folder, select all on the left, F6 copies both files; select all on the right, Delete trashes them; Ctrl+Z restores them; F3 closes the pane. Clippy clean.
 
 Not done: second pane is not saved in the session file; no Tab key to switch panes (click only); no drag and drop between panes; not tried on a real Wayland or X11 desktop; Shift+F6 move and the conflict dialog from F6 not scripted.
+
+## Ctrl+K folder jump (Phase 1)
+
+Done: Ctrl+K opens a small window with a search box and up to 12 folders. Letters narrow the list, Up/Down move, Enter or a click goes there in the active pane, Esc closes. Empty box lists the most used folders. History is the file `jump` in the app data folder (NUL-separated: path, visit count, last visit in seconds; any file name is safe; written by write-then-rename). A folder opened again within 30 s (reload, refresh) does not count as a new visit. Folders that no longer exist are dropped when they would have been listed. At most 2000 folders kept (lowest score dropped).
+
+Ranking: visits times a recency weight (last hour x4, last day x2, last week x0.5, older x0.25), times match quality (name starts with the text, name contains it, path contains it, letters in order, then edit distance of 1 or more for text of 4+ letters, where swapped neighbours count as one edit).
+
+Checked: unit test `jump::tests` (ranking by use and age, swapped letters "docuemnts", missing letter "phtos", no match, save/load round trip with a newline in a name, forget). Xvfb run on the release build: visited three folders, Ctrl+K, typed "phtos", Enter opened Photos; history file had the three records. Clippy clean.
+
+Not done: no timing measured (the list is small; each key press scans all rows and folds each path, fine for 2000 rows, not measured); history only records folders opened in this app; typo matching looks at the folder name only (not "docs proj" style multi-word queries); no way to clear history from the UI; popup position not checked under a real window manager.
