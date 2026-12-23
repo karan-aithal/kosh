@@ -31,6 +31,9 @@ pub struct Address {
 
 /// The folder meant by a text. Relative ones start at the open folder.
 fn meant(text: &str, known: &[Known], here: &Path, home: &Path) -> PathBuf {
+    if let Some(p) = remote::typed(text) {
+        return p;
+    }
     let after = |start: &str| {
         let rest = text.strip_prefix(start)?;
         (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/'))
@@ -50,7 +53,11 @@ fn meant(text: &str, known: &[Known], here: &Path, home: &Path) -> PathBuf {
             clean.push(c);
         }
     }
-    clean
+    match remote::split(&p) {
+        // Not out of the server.
+        Some((server, path)) => remote::at(&server, &path),
+        None => clean,
+    }
 }
 
 /// Folders in `dir` whose names begin with `start`, in the order of the file list.
@@ -297,12 +304,34 @@ mod tests {
             ("../y", "/here/y"),
             ("/../..", "/"),
             ("/a/./b//c", "/a/b/c"),
+            ("ssh://me@web/var/../../etc", "/dev/null/me@web/etc"),
         ] {
             assert_eq!(m(text).as_os_str(), path, "{text}");
         }
         assert_eq!(m("/a/b\u{fffd}/").as_os_str(), odd.as_os_str());
         assert_eq!(m("/a/b\u{fffd}/c"), odd.join("c"));
         assert_eq!(m("/a/b\u{fffd}c"), Path::new("/a/b\u{fffd}c"));
+    }
+
+    #[test]
+    fn typed_text_does_not_leave_a_server() {
+        let here = Path::new("/dev/null/web/var");
+        let m = |t| {
+            meant(
+                t,
+                &[("ssh://web/var".into(), here.into())],
+                here,
+                Path::new("/home/me"),
+            )
+        };
+        for (text, path) in [
+            ("www", "/dev/null/web/var/www"),
+            ("../../../etc", "/dev/null/web/etc"),
+            ("ssh://web/var/../../../etc", "/dev/null/web/etc"),
+            ("/etc", "/etc"),
+        ] {
+            assert_eq!(m(text), Path::new(path), "{text}");
+        }
     }
 
     #[test]

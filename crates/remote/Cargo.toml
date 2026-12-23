@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 [dependencies]
+listing = { path = "../listing" }
 # For the wildcards of `Include` lines.
 globset = "0.4"
 rustix = { workspace = true, features = ["stdio"] }

@@ -133,14 +133,23 @@ impl Side {
         let (tx, mut rx) = futures_channel::mpsc::unbounded::<Vec<Delta>>();
         let work = gio::spawn_blocking(move || {
             // First the watch, so nothing is missed in between.
-            let watch = listing::watch(&dir, move |b| tx.unbounded_send(b).is_ok());
-            let mut l = listing::read(&dir, &cancel)?.unwrap_or_default();
+            let far = remote::split(&dir).is_some();
+            let watch = (!far).then(|| listing::watch(&dir, move |b| tx.unbounded_send(b).is_ok()));
+            let mut l = Listing::default();
+            if far {
+                remote::read(&dir, &cancel, |all| {
+                    l = all;
+                    true
+                })?;
+            } else {
+                l = listing::read(&dir, &cancel)?.unwrap_or_default();
+            }
             if shape.mixed {
                 l.mix_folders();
             }
             l.set_order(shape.order);
             l.set_view(shape.hidden, "");
-            std::io::Result::Ok((l, watch.ok()))
+            std::io::Result::Ok((l, watch.and_then(Result::ok)))
         });
         let weak: Weak<Side> = Rc::downgrade(self);
         glib::spawn_future_local(async move {

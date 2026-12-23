@@ -389,3 +389,219 @@ fn passwords() {
     }
     println!("passwords: tested");
 }
+
+/// Reads a folder and gives what came: how many rows each time, and all rows at the end.
+fn read(p: &Path) -> std::io::Result<(Vec<usize>, listing::Listing)> {
+    let (mut sizes, mut last) = (vec![], listing::Listing::default());
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let all = remote::read(p, &never, |l| {
+        sizes.push(l.total());
+        last = l;
+        true
+    })?;
+    assert!(all);
+    Ok((sizes, last))
+}
+
+#[test]
+fn folders_of_a_server() {
+    use std::{
+        ffi::OsStr,
+        io::ErrorKind,
+        os::unix::ffi::OsStrExt,
+        os::unix::fs::{symlink, PermissionsExt},
+    };
+    let d = Dir::new("sftp");
+    let s = Server::new(&d, "host", KEYS_ONLY);
+    let config = d.config(&format!("Host files\n Port {}", s.1));
+    let (_c, rx) = start("files", &config);
+    asked(&rx).1.answer("yes").unwrap();
+    asked(&rx).1.answer("test phrase").unwrap();
+    let files = remote::Sftp::open(&ready(&rx)).unwrap();
+    assert!(files.home.is_absolute());
+    let web = Address::parse("files").unwrap();
+    assert!(!remote::is_open(&web));
+
+    let names: [&[u8]; 6] = [
+        b"a\nb",
+        b"$(touch x)",
+        b"'; touch x; '",
+        b"-rf",
+        b"\xff\xfe",
+        b"\xc3\xa9",
+    ];
+    let odd = d.at("odd");
+    fs::create_dir_all(odd.join("folder")).unwrap();
+    for n in names {
+        fs::write(odd.join(OsStr::from_bytes(n)), n).unwrap();
+    }
+    symlink("folder", odd.join("to folder")).unwrap();
+    symlink("nowhere", odd.join("to nothing")).unwrap();
+    let there = remote::at(&web, &odd);
+    assert_eq!(read(&there).unwrap_err().kind(), ErrorKind::NotConnected);
+    remote::set_open(&web, Some(files.into()));
+    // The same rows as for a local folder.
+    let (_, far) = read(&there).unwrap();
+    let near = listing::read(&odd, &Default::default()).unwrap().unwrap();
+    let rows = |l: &listing::Listing| -> Vec<_> {
+        let row = |i| (l.name(i).to_vec(), l.row(i).is_dir, l.row(i).mtime);
+        (0..l.len()).map(row).collect()
+    };
+    assert_eq!(far.total(), 9);
+    assert_eq!(rows(&far), rows(&near));
+
+    for (name, dir) in [("folder", true), ("to folder", true), ("-rf", false)] {
+        assert_eq!(remote::is_dir(&there.join(name)).unwrap(), dir, "{name}");
+    }
+    assert!(remote::is_dir(&there.join("to nothing")).is_err());
+
+    let big = d.at("big");
+    fs::create_dir(&big).unwrap();
+    for i in 0..3000 {
+        fs::write(big.join(format!("f{i}")), "").unwrap();
+    }
+    let big = remote::at(&web, &big);
+    let (sizes, _) = read(&big).unwrap();
+    assert!(
+        sizes.len() == 2 && sizes[0] < 200 && sizes[1] == 3000,
+        "{sizes:?}"
+    );
+    // Kept from the last time, then read again.
+    fs::write(d.at("big/new"), "").unwrap();
+    assert_eq!(read(&big).unwrap().0, [3000, 3001]);
+
+    assert_eq!(
+        read(&there.join("none")).unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert!(read(&there.join("-rf")).is_err());
+    let shut = d.at("shut");
+    fs::create_dir(&shut).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = read(&remote::at(&web, &shut)).unwrap_err().kind();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused, ErrorKind::PermissionDenied);
+    fs::create_dir(d.at("empty")).unwrap();
+    assert_eq!(read(&remote::at(&web, &d.at("empty"))).unwrap().0, [0]);
+    let stopped = std::sync::atomic::AtomicBool::new(true);
+    assert!(!remote::read(&there.join("folder"), &stopped, |_| true).unwrap());
+
+    drop(s);
+    assert!(matches!(ended(&rx), End::Lost(_)));
+    let (sizes, e) = (std::cell::Cell::new(0), std::time::Instant::now());
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let r = remote::read(&big, &never, |l| {
+        sizes.set(l.total());
+        true
+    });
+    assert_eq!(
+        (r.unwrap_err().kind(), sizes.get()),
+        (ErrorKind::NotConnected, 3001)
+    );
+    assert!(e.elapsed() < Duration::from_secs(2));
+    remote::set_open(&web, None);
+}
+
+#[test]
+fn a_server_without_sftp() {
+    let d = Dir::new("nosftp");
+    let more = format!("{KEYS_ONLY}\nMatch all\nForceCommand /bin/false");
+    let s = Server::new(&d, "host", "");
+    let conf = fs::read_to_string(d.at("host.conf")).unwrap();
+    drop(s);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let conf: String = conf
+        .lines()
+        .filter(|l| !l.starts_with("Port") && !l.is_empty())
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(d.at("host.conf"), format!("Port {port}\n{conf}{more}\n")).unwrap();
+    let mut c = Command::new("/usr/sbin/sshd");
+    c.args(["-D", "-e", "-f"])
+        .arg(d.at("host.conf"))
+        .stderr(Stdio::null());
+    let _s = Server(c.spawn().unwrap(), port);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let config = d.config(&format!("Host web\n Port {port}"));
+    let (_c, rx) = start("web", &config);
+    asked(&rx).1.answer("yes").unwrap();
+    asked(&rx).1.answer("test phrase").unwrap();
+    let e = remote::Sftp::open(&ready(&rx)).err().unwrap();
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+    // Without the connection no new one is made.
+    let e = remote::Sftp::open(&d.at("no socket")).err().unwrap();
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+}
+
+/// Passes a connection on, each way 150 ms late.
+fn far_away(to: u16) -> u16 {
+    use std::io::{Read, Write};
+    fn late(mut from: TcpStream, mut to: TcpStream) {
+        let (tx, rx) = channel::<(Instant, Vec<u8>)>();
+        std::thread::spawn(move || {
+            for (at, data) in rx {
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                if to.write_all(&data).is_err() {
+                    return;
+                }
+            }
+            let _ = to.shutdown(std::net::Shutdown::Write);
+        });
+        std::thread::spawn(move || {
+            let mut buf = [0; 65536];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                let at = Instant::now() + Duration::from_millis(150);
+                if tx.send((at, buf[..n].to_vec())).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for a in l.incoming() {
+            let (a, b) = (a.unwrap(), TcpStream::connect(("127.0.0.1", to)).unwrap());
+            a.set_nodelay(true).unwrap();
+            b.set_nodelay(true).unwrap();
+            late(a.try_clone().unwrap(), b.try_clone().unwrap());
+            late(b, a);
+        }
+    });
+    port
+}
+
+#[test]
+fn a_large_folder_far_away() {
+    let d = Dir::new("far");
+    let s = Server::new(&d, "host", KEYS_ONLY);
+    let config = d.config(&format!("Host distant\n Port {}", far_away(s.1)));
+    let (_c, rx) = start("distant", &config);
+    asked(&rx).1.answer("yes").unwrap();
+    asked(&rx).1.answer("test phrase").unwrap();
+    let files = remote::Sftp::open(&ready(&rx)).unwrap();
+    let server = Address::parse("distant").unwrap();
+    remote::set_open(&server, Some(files.into()));
+    fs::create_dir(d.at("big")).unwrap();
+    for i in 0..10_000 {
+        fs::write(d.at(&format!("big/f{i}")), "").unwrap();
+    }
+    let (t, mut first, mut rows) = (Instant::now(), None, 0);
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let r = remote::read(&remote::at(&server, &d.at("big")), &never, |l| {
+        first.get_or_insert(t.elapsed());
+        rows = l.total();
+        true
+    });
+    assert!(r.unwrap() && rows == 10_000);
+    println!("first rows after {first:?}, all after {:?}", t.elapsed());
+    // Three round trips of 300 ms.
+    assert!(first.unwrap() < Duration::from_millis(900), "{first:?}");
+    remote::set_open(&server, None);
+}

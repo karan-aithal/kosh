@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-06 and P3-07, SFTP and showing folders of a server.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-08, copying to and from a server. P3-05 (saved answers) and P3-13 (connecting again by itself) are still open.
 
 | Task | State |
 |---|---|
@@ -41,9 +41,10 @@
 | P2-10 | done, see "Kept text of documents (P2-10)" at the end |
 | P2-11 | done, see "Saved searches (P2-11)" at the end |
 | P2-12 | done, see "Lists of names (P2-12)" at the end |
-| P3-01 | done except the server with added delay: `crates/remote/tests/connect.rs` starts its own servers, one of them behind a jump host |
+| P3-01 | done: `crates/remote/tests/connect.rs` starts its own servers, one of them behind a jump host, one reached with 150 ms of delay each way |
 | P3-02 | done, see "Servers (P3-02)" at the end |
 | P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05 |
+| P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -490,3 +491,14 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Line breaks in the properties window no longer add a hyphen to names.
 - Tests against real servers on 127.0.0.1: unknown, refused, trusted, changed key, locked key, jump host, wrong key, no such name, no answer, strict, dropped line, killed program. Passwords and questions of the server need a user with a password, so they are tested only in CI (`FM_TEST_LOGIN`).
 - Not tested: agent, security keys, one-time codes from a real server, `ProxyCommand`, a screen reader. After a crash an empty folder `fm-*` stays in `$XDG_RUNTIME_DIR` until the user logs out.
+
+## Browsing a server (P3-06, P3-07)
+- Decision, SFTP library: a small client of our own, `crates/remote/src/sftp.rs`, over `ssh -s ... sftp` on the shared connection. Looked at: `russh-sftp` 4.0.0 and `openssh-sftp-client` 0.15.12 need the tokio runtime, which nothing else here uses; `ssh2` 0.9.7 brings its own connection instead of using the one `ssh` already made. No new dependency. It sends 32 requests at once and keeps names as bytes.
+- The other side is not trusted: packets over 1 MiB end the session, and names that cannot be file names (empty, `.`, `..`, with `/`) are left out and logged. `BatchMode` and `ProxyCommand=false` make sure this `ssh` can never open a connection of its own.
+- A folder of a server is named `/dev/null/<server>/<path>` inside the app (`place.rs`). `/dev/null` is not a folder, so a local file call that gets such a name by mistake always fails and can never touch a local file. People see and type `ssh://server/path`.
+- Links are listed as links and followed only when opened, as with local folders.
+- The last 16 folders stay in memory and are shown at once while they are read again. If the connection is lost, the rows stay and a message says so.
+- Everything that is not built for servers says so and does nothing: opening files, copy, move, rename, new, trash, search, drag and drop.
+- Known limits: no live updates (F5), no free space shown, dates and sizes as the server gives them.
+- Tests against real servers on 127.0.0.1: folders, odd names, links, no permission, a server without SFTP, 10,000 files with 150 ms each way (first rows after two round trips), and a made-up hostile server. Looked at in the window: list and columns, two panes, typed address, lost connection, restart with a server tab open.
+- Not tested: a server other than OpenSSH, a real distant server, a folder with hundreds of thousands of files on a server, a screen reader.

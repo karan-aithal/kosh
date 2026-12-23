@@ -330,7 +330,7 @@ impl App {
             let dirs = gio::spawn_blocking(move || {
                 items
                     .into_iter()
-                    .filter(|i| i.is_dir())
+                    .filter(|i| i.is_dir() || remote::is_dir(i).unwrap_or(false))
                     .take(10)
                     .collect::<Vec<_>>()
             });
@@ -353,7 +353,7 @@ impl App {
         if items.iter().any(|i| i.to_str().is_none()) {
             return self.say("A name here is not valid text, so its path cannot be copied");
         }
-        let all: Vec<_> = items.iter().filter_map(|i| i.to_str()).collect();
+        let all: Vec<_> = items.iter().map(|i| remote::shown(i)).collect();
         self.win.clipboard().set_text(&all.join("\n"));
         self.say(&format!("Copied {} path(s)", all.len()));
     }
@@ -538,19 +538,28 @@ impl App {
                 }
             }
         }));
+        *pane.0.on_offline.borrow_mut() = Some(Box::new({
+            let app = app.clone();
+            move |p| {
+                if let Some((a, (server, _))) = app.upgrade().zip(remote::split(p)) {
+                    servers::connect(&a, &server, Some(p.to_owned()));
+                }
+            }
+        }));
         *pane.0.on_change.borrow_mut() = Some(Box::new({
             let app = app.clone();
             move |p| {
                 if let Some(a) = app.upgrade() {
                     let path = p.path();
-                    if a.jump.borrow_mut().visit(&path, unix_now()) {
+                    let near = remote::split(&path).is_none();
+                    if near && a.jump.borrow_mut().visit(&path, unix_now()) {
                         a.jump.borrow().save(&data_dir().join("jump"));
                     }
                     let name = path
                         .file_name()
                         .map_or("File System".into(), |n| n.to_string_lossy());
                     p.0.tab.set_text(&name);
-                    p.0.tab.set_tooltip_text(Some(&path.to_string_lossy()));
+                    p.0.tab.set_tooltip_text(Some(&remote::shown(&path)));
                     p.speak_as(&format!("Files in {name}"));
                     if let Some(tab) = p.0.tab.parent().and_then(|b| b.parent()) {
                         look::spoken(&tab, &name);
@@ -677,6 +686,17 @@ impl App {
         self.sync();
     }
 
+    /// Runs an action, unless it would need the files of a server here.
+    fn run(self: &Rc<Self>, act: &keys::Action) {
+        // ponytail: until the tasks after P3-07 are done. Without this list the actions would
+        // fail as well: the path of a folder on a server cannot be used here, see `remote::at`.
+        let far = self.current().is_some_and(|p| p.is_remote());
+        if far && act.needs_files() {
+            return self.say(&format!("“{}” isn't built yet for servers", act.what));
+        }
+        (act.run)(self);
+    }
+
     fn with_pane(&self, f: impl FnOnce(&Pane)) {
         if let Some(p) = self.current() {
             f(&p);
@@ -699,7 +719,7 @@ impl App {
                 Some(keys::trigger(self.keys.borrow().get(i))),
                 Some(gtk::CallbackAction::new(move |_, _| {
                     if let Some(a) = app.upgrade() {
-                        (act.run)(&a);
+                        a.run(act);
                     }
                     glib::Propagation::Stop
                 })),
@@ -802,6 +822,14 @@ impl App {
             items.retain(|i| i.parent() != Some(&dst)); // already there
         }
         if items.is_empty() {
+            return false;
+        }
+        if items
+            .iter()
+            .chain([&dst])
+            .any(|p| remote::split(p).is_some())
+        {
+            self.say("Copying to and from servers isn't built yet");
             return false;
         }
         // What is in the way: nothing, a file, or a folder a folder could merge with.
@@ -1173,6 +1201,14 @@ impl App {
     }
 
     fn enqueue(self: &Rc<Self>, kind: Kind, items: Vec<(PathBuf, ops::Policy)>, dst: PathBuf) {
+        if items
+            .iter()
+            .map(|i| &i.0)
+            .chain([&dst])
+            .any(|p| remote::split(p).is_some())
+        {
+            return self.say("Changing files of a server isn't built yet");
+        }
         if self.running.get() {
             let how = if self.pause.load(Ordering::Relaxed) {
                 "the queue is paused"
@@ -1834,7 +1870,7 @@ fn add_actions(app: &gtk::Application, state: &Rc<App>) {
         let s = Rc::downgrade(state);
         action.connect_activate(move |_, _| {
             if let Some(a) = s.upgrade() {
-                (act.run)(&a)
+                a.run(act)
             }
         });
         state.win.add_action(&action);

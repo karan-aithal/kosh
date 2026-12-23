@@ -21,6 +21,15 @@ pub struct Action {
     pub run: fn(&Rc<App>),
 }
 
+impl Action {
+    /// It works with files of the open folder, more than looking at their names.
+    pub fn needs_files(&self) -> bool {
+        let looks = ["undo", "redo", "copy-path", "open-tab", "reveal", "menu"];
+        let works = ["search", "search-inside", "save-search", "goto"];
+        self.on_files && !looks.contains(&self.id) || works.contains(&self.id)
+    }
+}
+
 const fn act(
     id: &'static str,
     what: &'static str,
@@ -264,7 +273,7 @@ fn open_palette(app: &Rc<App>) {
     let go = move |i: usize| {
         let hit = shown.borrow().get(i).copied();
         if let Some(i) = hit {
-            (ACTIONS[i].run)(&a);
+            a.run(&ACTIONS[i]);
         }
     };
     let cut = gtk::pango::EllipsizeMode::End;

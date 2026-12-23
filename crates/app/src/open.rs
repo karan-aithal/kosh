@@ -53,6 +53,25 @@ pub fn open(pane: &Pane, items: Vec<PathBuf>) {
         return pane.message(&format!("Select at most {MOST} files to open"));
     }
     let (pane, from) = (pane.clone(), pane.path());
+    if pane.is_remote() {
+        let [one] = items.as_slice() else {
+            return pane.message("Select one folder to open");
+        };
+        let one = one.clone();
+        glib::spawn_future_local(async move {
+            let path = one.clone();
+            let dir = gio::spawn_blocking(move || remote::is_dir(&path)).await;
+            match dir {
+                _ if pane.path() != from => {}
+                Ok(Ok(true)) => pane.navigate(one),
+                Ok(Ok(false)) => pane.message("Opening files of a server isn't built yet"),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotConnected => pane.navigate(one),
+                Ok(Err(e)) => pane.message(&format!("Couldn't open this: {e}")),
+                Err(_) => {}
+            }
+        });
+        return;
+    }
     glib::spawn_future_local(async move {
         let found = match kinds(items).await {
             Ok(f) => f,

@@ -54,6 +54,13 @@ impl Address {
         Ok(Address { to, port })
     }
 
+    /// Back from the text of `Display`. An alias may look like no address at all.
+    pub(crate) fn shown(text: &str) -> Option<Address> {
+        let alias = || (!text.is_empty() && !unsafe_name(text)).then(|| text.into());
+        let alias = || alias().map(|to| Address { to, port: None });
+        Address::parse(text).ok().or_else(alias)
+    }
+
     /// The end of a command line for `ssh`.
     pub(crate) fn args(&self) -> Vec<String> {
         let port = self.port.map(|p| ["-p".into(), p.to_string()]);
@@ -81,6 +88,9 @@ impl fmt::Display for Address {
 /// command (`ProxyCommand ... %h`). Newer versions of `ssh` refuse the same characters.
 fn unsafe_name(n: &str) -> bool {
     n.starts_with('-')
+        // It is also a part of a path, see `place`.
+        || matches!(n, "." | "..")
+        || n.contains('/')
         || n.chars()
             .any(|c| c.is_control() || c.is_whitespace() || "'`\"$\\;&<>|(){}\u{fffd}".contains(c))
 }

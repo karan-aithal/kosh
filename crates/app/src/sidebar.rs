@@ -172,6 +172,15 @@ impl Sidebar {
         small.set_text(state);
         small.set_visible(!state.is_empty());
         row.set_tooltip_text(Some(&name));
+        let b = look::button("fm-ellipsis-symbolic", &format!("About {name}"), "");
+        b.set_valign(gtk::Align::Center);
+        let (a, about) = (Rc::downgrade(app), to.clone());
+        b.connect_clicked(move |_| {
+            if let Some(a) = a.upgrade() {
+                servers::open(&a, &about);
+            }
+        });
+        row.append(&b);
         if s.added {
             let b = look::button("fm-x-symbolic", &format!("Remove {name}"), "");
             b.set_valign(gtk::Align::Center);
@@ -275,7 +284,7 @@ impl Sidebar {
     pub fn folder_at(&self, y: f64) -> Option<PathBuf> {
         let row = self.list.row_at_y(y as i32)?;
         match self.targets.borrow().get(row.index() as usize) {
-            Some(Target::Path(p)) => Some(p.clone()),
+            Some(Target::Path(p)) if remote::split(p).is_none() => Some(p.clone()),
             _ => None,
         }
     }
@@ -286,11 +295,25 @@ impl Sidebar {
         let i = t
             .iter()
             .position(|t| matches!(t, Target::Path(p) if p == path));
+        let server = remote::split(path).map(|p| p.0);
+        let i = i.or_else(|| {
+            let is = |t: &Target| matches!((t, &server), (Target::Server(a), Some(b)) if a == b);
+            t.iter().position(is)
+        });
         let row = i.and_then(|i| self.list.row_at_index(i as i32));
         self.list.select_row(row.as_ref());
     }
 
     pub fn activated(&self, row: &gtk::ListBoxRow, app: &Rc<App>) {
+        // On its own, because connecting fills the list again.
+        let server = match self.targets.borrow().get(row.index() as usize) {
+            Some(Target::Server(a)) => Some(a.clone()),
+            _ => None,
+        };
+        if let Some(a) = server {
+            servers::enter(app, &a);
+            return app.sync(); // the mark goes back to the folder being shown
+        }
         // Cloned out: opening may refill the list.
         let to = match self.targets.borrow().get(row.index() as usize) {
             Some(Target::Path(p)) => Ok(p.clone()),
@@ -299,13 +322,9 @@ impl Sidebar {
                 let s = s.clone();
                 return app.with_pane(|pane| pane.search_again(s.dir, s.query));
             }
-            Some(Target::Server(a)) => {
-                servers::open(app, a);
-                return app.sync(); // as below
-            }
             Some(Target::AddServer) => {
                 servers::ask_add(app);
-                return app.sync();
+                return app.sync(); // as above
             }
             Some(Target::Trash) => {
                 crate::trash::open(app);

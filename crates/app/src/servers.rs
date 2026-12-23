@@ -8,7 +8,8 @@ use std::{
     cell::{Cell, RefCell},
     io,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,11 +142,14 @@ struct Link {
     /// To see that an answer was not accepted.
     asked: RefCell<Vec<Question>>,
     dialogs: RefCell<Vec<(u64, gtk::MessageDialog)>>,
+    /// The folder to go to when connected, nothing for the usual one, and the tab for it.
+    then: RefCell<(Option<PathBuf>, Weak<crate::pane::Inner>)>,
 }
 
 enum State {
     Connecting,
-    Ready,
+    /// With the user's own folder there.
+    Ready(PathBuf),
     /// Failed or lost, and why.
     Over(String),
 }
@@ -170,7 +174,7 @@ impl Links {
         match self.get(a).as_deref().map(|l| l.state.borrow()).as_deref() {
             None => "",
             Some(State::Connecting) => "Connecting…",
-            Some(State::Ready) => "Connected",
+            Some(State::Ready(_)) => "Connected",
             Some(State::Over(_)) => "Not connected",
         }
     }
@@ -184,6 +188,7 @@ impl Links {
         if let Some(l) = self.get(a) {
             self.all.borrow_mut().retain(|o| !Rc::ptr_eq(o, &l));
             l.connection.take();
+            remote::set_open(a, None);
             for (_, d) in l.dialogs.take() {
                 d.destroy();
             }
@@ -210,11 +215,23 @@ fn failure(name: &Address, f: Failure) -> String {
     }
 }
 
-/// Does nothing if there is a connection, or one is being made.
-fn connect(app: &Rc<App>, address: &Address) {
-    let old = app.links.get(address);
-    if old.is_some_and(|l| !matches!(*l.state.borrow(), State::Over(_))) {
-        return;
+/// Goes to the user's own folder on a server.
+pub fn enter(app: &Rc<App>, address: &Address) {
+    connect(app, address, None);
+}
+
+/// Goes to a folder of a server, and connects first if that is needed.
+pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
+    let tab = app.current().map_or(Weak::new(), |p| Rc::downgrade(&p.0));
+    if let Some(l) = app.links.get(address) {
+        let state = l.state.borrow();
+        if !matches!(*state, State::Over(_)) {
+            l.then.replace((to, tab));
+            if let State::Ready(home) = &*state {
+                arrive(app, &l, home);
+            }
+            return;
+        }
     }
     app.links.end(address);
     let link = Rc::new(Link {
@@ -223,6 +240,7 @@ fn connect(app: &Rc<App>, address: &Address) {
         connection: RefCell::default(),
         asked: RefCell::default(),
         dialogs: RefCell::default(),
+        then: RefCell::new((to, tab)),
     });
     let helper = std::env::current_exe()
         .unwrap_or_default()
@@ -253,9 +271,32 @@ fn connect(app: &Rc<App>, address: &Address) {
                         d.destroy();
                     }
                 }
-                Event::Ready(_) => {
-                    link.state.replace(State::Ready);
-                    app.say(&format!("Connected to {name}"));
+                Event::Ready(socket) => {
+                    let open = gio::spawn_blocking(move || remote::Sftp::open(&socket)).await;
+                    if !app.links.get(name).is_some_and(|l| Rc::ptr_eq(&l, &link)) {
+                        return; // ended meanwhile
+                    }
+                    let why = match open {
+                        Ok(Ok(files)) => {
+                            let home = remote::at(name, &files.home);
+                            remote::set_open(name, Some(Arc::new(files)));
+                            link.state.replace(State::Ready(home.clone()));
+                            app.say(&format!("Connected to {name}"));
+                            changed(&app);
+                            arrive(&app, &link, &home);
+                            app.all_panes().iter().for_each(|p| p.online(name));
+                            continue;
+                        }
+                        Ok(Err(e)) if e.kind() == io::ErrorKind::Unsupported => {
+                            "this server doesn't offer file access (SFTP).".into()
+                        }
+                        Ok(Err(e)) => format!("its files can't be reached: {e}"),
+                        Err(_) => "its files can't be reached.".into(),
+                    };
+                    let why = format!("Connected to {name}, but {why}");
+                    app.say(&why);
+                    link.connection.take();
+                    link.state.replace(State::Over(why));
                     changed(&app);
                 }
                 Event::Ended(end) => {
@@ -264,6 +305,7 @@ fn connect(app: &Rc<App>, address: &Address) {
                         End::Lost(why) => format!("The connection to {name} was lost: {why}"),
                         End::Failed(f) => failure(name, f),
                     };
+                    remote::set_open(name, None);
                     app.say(why.lines().next().unwrap_or_default());
                     link.state.replace(State::Over(why));
                     changed(&app);
@@ -271,6 +313,19 @@ fn connect(app: &Rc<App>, address: &Address) {
             }
         }
     });
+}
+
+/// Goes where the user wanted to be on this server, in the tab they asked from.
+fn arrive(app: &Rc<App>, link: &Link, home: &Path) {
+    let (to, tab) = link.then.take();
+    let pane = tab
+        .upgrade()
+        .map(crate::pane::Pane)
+        .or_else(|| app.current());
+    if let Some(p) = pane {
+        p.navigate(to.unwrap_or_else(|| home.to_owned()));
+        p.focus_list();
+    }
 }
 
 /// Shows what `ssh` or the server asks. "Cancel" ends the connection: `ssh` would take a
@@ -434,10 +489,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
         let (text, label) = match state.as_deref() {
             None => ("Not connected.", "Connect"),
             Some(State::Connecting) => ("Connecting…", "Cancel"),
-            Some(State::Ready) => (
-                "Connected. Showing its files isn't built yet.",
-                "Disconnect",
-            ),
+            Some(State::Ready(_)) => ("Connected.", "Disconnect"),
             Some(State::Over(why)) => (why.as_str(), "Try again"),
         };
         l.set_text(text);
@@ -461,7 +513,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
                 app.links.end(&to);
                 changed(&app);
             }
-            _ => connect(&app, &to),
+            _ => connect(&app, &to, None),
         }
     });
     win.present();

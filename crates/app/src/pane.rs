@@ -33,6 +33,7 @@ use rows::*;
 pub use rows::{name_cells, row_under};
 
 type OnChange = RefCell<Option<Box<dyn Fn(&Pane)>>>;
+type OnFolder = RefCell<Option<Box<dyn Fn(&Path)>>>;
 type OnMessage = RefCell<Option<Box<dyn Fn(&str)>>>;
 type Text = fn(&listing::Listing, usize) -> String;
 
@@ -44,6 +45,8 @@ const COLUMNS: [SortBy; 4] = [SortBy::Name, SortBy::Size, SortBy::Kind, SortBy::
 enum Trouble {
     Denied,
     Gone,
+    /// Its server is not connected.
+    Offline,
     Other(String),
 }
 
@@ -227,6 +230,8 @@ pub struct Inner {
     setting_arrow: Cell<bool>,
     pub on_change: OnChange,
     pub on_message: OnMessage,
+    /// A folder was asked for whose server is not connected.
+    pub on_offline: OnFolder,
     busy: Cell<bool>,
     /// Time from the start of a load to the first rows being installed / painted.
     pub first_rows: Cell<Option<std::time::Duration>>,
@@ -454,7 +459,11 @@ impl Pane {
         let dir = place.dir.clone();
         // Not on the UI thread: a drive may be asleep or a server gone.
         let near =
-            gio::spawn_blocking(move || dir.ancestors().find(|a| a.is_dir()).map(Path::to_owned));
+            // Without its server nothing can be said about a folder there.
+            gio::spawn_blocking(move || {
+                let there = |a: &&Path| a.is_dir() || remote::split(a).is_some();
+                dir.ancestors().find(there).map(Path::to_owned)
+            });
         let near = near.await.ok().flatten().unwrap_or(place.dir.clone());
         if self.0.state.borrow().generation > 0 {
             return None; // went somewhere else meanwhile
@@ -581,6 +590,7 @@ impl Pane {
         let mut wanted: Vec<(PathBuf, Option<Vec<u8>>)> = path
             .ancestors()
             .zip(path.ancestors().skip(1))
+            .take_while(|(down, _)| remote::above(down).is_some())
             .take((fits - 2).clamp(0, 4) as usize)
             .map(|(down, dir)| {
                 let name = down.file_name().map(|n| n.as_bytes().to_vec());
@@ -821,6 +831,9 @@ impl Pane {
 
     /// The files a drag starting here should carry. Nothing on blank space.
     pub fn drag_files(&self, x: f64, y: f64) -> Vec<PathBuf> {
+        if self.is_remote() {
+            return vec![]; // ponytail: until files can be fetched, P3-08
+        }
         let Some((i, _)) = self.row_at(x, y) else {
             return vec![];
         };
@@ -840,7 +853,7 @@ impl Pane {
             old.remove_css_class("drop-here");
             self.0.dropping.set(None);
         }
-        let (x, y) = at?;
+        let (x, y) = at.filter(|_| !self.is_remote())?;
         let row = self.row_at(x, y);
         match row.filter(|(i, _)| self.0.model.list().row(*i as usize).is_dir) {
             Some((i, w)) => {
@@ -880,6 +893,7 @@ impl Pane {
                 "This folder was moved or deleted".into(),
                 "Go to nearest folder",
             ),
+            Some(Trouble::Offline) => ("Not connected to this server".into(), "Connect"),
             Some(Trouble::Other(e)) => (format!("This folder could not be read: {e}"), "Try again"),
             None if !st.query.is_empty() => {
                 (format!("No names match “{}”", st.query), "Clear filter")
@@ -903,6 +917,8 @@ impl Pane {
     fn state_action(&self) {
         let trouble = self.0.trouble.borrow().clone();
         match trouble {
+            Some(Trouble::Offline) => self.offline(&self.path()),
+            Some(Trouble::Gone) if self.is_remote() => self.up(),
             Some(Trouble::Denied) => self.up(),
             Some(Trouble::Gone) => {
                 let (p, at) = (self.clone(), self.path());
@@ -928,6 +944,25 @@ impl Pane {
         }
     }
 
+    /// Shows a folder of a server.
+    pub fn is_remote(&self) -> bool {
+        remote::split(&self.0.state.borrow().path).is_some()
+    }
+
+    fn offline(&self, wanted: &Path) {
+        if let Some(f) = &*self.0.on_offline.borrow() {
+            f(wanted);
+        }
+    }
+
+    /// This server can be reached now.
+    pub fn online(&self, server: &remote::Address) {
+        let mine = remote::split(&self.path()).is_some_and(|p| p.0 == *server);
+        if mine && matches!(*self.0.trouble.borrow(), Some(Trouble::Offline)) {
+            self.reload();
+        }
+    }
+
     /// The path as buttons. Inside the home folder it starts at "Home".
     fn show_crumbs(&self, path: &Path) {
         while let Some(c) = self.0.crumbs.first_child() {
@@ -938,6 +973,10 @@ impl Pane {
         parts.reverse();
         if path.starts_with(&home) {
             parts.retain(|p| p.starts_with(&home));
+        }
+        let far = remote::split(path).is_some();
+        if far {
+            parts.retain(|p| remote::split(p).is_some());
         }
         for (i, to) in parts.iter().enumerate() {
             let name = match to.file_name() {
@@ -959,6 +998,7 @@ impl Pane {
             let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let icon = match () {
                 _ if *to == home => Some("fm-house-symbolic"),
+                _ if far && i == 0 => Some("fm-globe-symbolic"),
                 _ if to.parent().is_none() => Some("fm-hard-drive-symbolic"),
                 _ if i + 1 == parts.len() => Some("fm-folder-symbolic"),
                 _ => None,
@@ -1080,7 +1120,7 @@ impl Pane {
     }
     pub fn up(&self) {
         let here = self.path();
-        if let (Some(parent), Some(name)) = (here.parent(), here.file_name()) {
+        if let (Some(parent), Some(name)) = (remote::above(&here), here.file_name()) {
             self.expect(parent, name.as_bytes().to_vec());
             self.navigate(parent.to_owned());
         }
@@ -1223,7 +1263,7 @@ impl Pane {
                 st.search.clone_from(wanted);
             }
             st.path = to.to_owned();
-            st.shown_addr = to.to_string_lossy().into_owned();
+            st.shown_addr = remote::shown(to);
             st.shown_addr.clone()
         };
         self.0.addr.set_text(&shown);
@@ -1464,6 +1504,15 @@ impl Pane {
                 });
                 return (Ok(true), None, Some(r));
             }
+            if remote::split(&p).is_some() {
+                let r = remote::read(&p, &cancel, |mut b| {
+                    if mixed {
+                        b.mix_folders();
+                    }
+                    btx.unbounded_send(b).is_ok()
+                });
+                return (r, None, None);
+            }
             let mut watch = None;
             // Applying a change that the second read already saw is harmless.
             let start = || watch = Some(listing::watch(&p, move |b| tx.unbounded_send(b).is_ok()));
@@ -1560,9 +1609,16 @@ impl Pane {
                 let why = match e.kind() {
                     std::io::ErrorKind::PermissionDenied => Trouble::Denied,
                     std::io::ErrorKind::NotFound => Trouble::Gone,
+                    std::io::ErrorKind::NotConnected => Trouble::Offline,
                     _ => Trouble::Other(e.to_string()),
                 };
-                if !installed && to == self.path() {
+                if matches!(why, Trouble::Offline)
+                    && to == self.path()
+                    && self.0.model.list().total() > 0
+                {
+                    // Better old rows than none.
+                    self.message("Not connected any more. These are the files as they were");
+                } else if !installed && to == self.path() {
                     // This view has nothing else to show.
                     self.install(listing::Listing::default(), &to, Go::Here, &wanted);
                     *self.0.trouble.borrow_mut() = Some(why);
@@ -1570,14 +1626,18 @@ impl Pane {
                     self.forget(go);
                     let shown = self.0.state.borrow().shown_addr.clone();
                     self.0.addr.set_text(&shown);
-                    let at = to.display();
+                    let at = remote::shown(&to);
                     self.message(&match why {
+                        Trouble::Offline => return self.offline(&to),
                         Trouble::Denied => format!("You don't have permission to open {at}"),
                         Trouble::Gone => format!("{at} does not exist"),
                         Trouble::Other(e) => format!("Couldn't open {at}: {e}"),
                     });
                 } else {
-                    self.message(&format!("Stopped reading {}: {e}; press F5", to.display()));
+                    self.message(&format!(
+                        "Stopped reading {}: {e}; press F5",
+                        remote::shown(&to)
+                    ));
                 }
             }
             Err(_) => self.message("Reading the folder failed unexpectedly"),
