@@ -20,6 +20,7 @@ type Pick = (
 );
 /// Position in `PICKS`. Shown as pictures.
 const ICON: usize = 3;
+const KEPT: usize = 4;
 const PICKS: [Pick; 5] = [
     (
         "theme",
@@ -122,7 +123,7 @@ impl Prefs {
     }
     /// In bytes. 0 is nothing.
     fn kept_text(&self) -> u64 {
-        [200 << 20, 1 << 30, 0][self.picks[4]]
+        [200 << 20, 1 << 30, 0][self.picks[KEPT]]
     }
     pub fn folders_first(&self) -> bool {
         self.flags[0]
@@ -455,39 +456,27 @@ fn icon_row(app: &Rc<App>) -> gtk::Box {
     row
 }
 
-/// Removes the kept text of documents, and says how much there is.
-fn clear_button() -> gtk::Button {
-    let b = gtk::Button::with_label("Clear kept text");
-    b.set_halign(gtk::Align::Start);
+/// Shows on the button how much text of documents is kept, after removing it if `clear`.
+fn show_kept(b: &gtk::Button, clear: bool) {
+    let b = b.clone();
     b.set_sensitive(false);
-    let show = |b: &gtk::Button, clear: bool| {
-        let b = b.clone();
-        b.set_sensitive(false);
-        glib::spawn_future_local(async move {
-            let work = gio::spawn_blocking(move || {
-                if clear {
-                    search::clear_texts()?;
-                }
-                search::kept_texts()
-            });
-            let text = match work.await {
-                Ok(Ok(0)) => "No kept text".into(),
-                Ok(Ok(n)) => {
-                    b.set_sensitive(true);
-                    format!("Clear kept text ({})", glib::format_size(n))
-                }
-                Ok(Err(e)) => {
-                    b.set_sensitive(true);
-                    format!("Clear kept text (did not work: {e})")
-                }
-                Err(_) => "Clear kept text (did not work)".into(),
-            };
-            b.set_label(&text);
+    glib::spawn_future_local(async move {
+        let work = gio::spawn_blocking(move || {
+            match clear {
+                true => search::clear_texts()?,
+                false => search::tidy_texts()?, // the limit may just have been changed
+            }
+            search::kept_texts()
         });
-    };
-    show(&b, false);
-    b.connect_clicked(move |b| show(b, true));
-    b
+        let text = match work.await {
+            Ok(Ok(0)) => "No kept text".into(),
+            Ok(Ok(n)) => format!("Clear kept text ({})", glib::format_size(n)),
+            Ok(Err(e)) => format!("Clear kept text (did not work: {e})"),
+            Err(_) => "Clear kept text (did not work)".into(),
+        };
+        b.set_sensitive(text != "No kept text");
+        b.set_label(&text);
+    });
 }
 
 /// Ctrl+comma. Every change counts at once, so there is no Save button.
@@ -521,6 +510,10 @@ pub fn open(app: &Rc<App>) {
         grid.attach(&l, 0, y, 1, 1);
         grid.attach(control, 1, y, 1, 1);
     };
+    let clear = gtk::Button::with_label("Clear kept text");
+    clear.set_halign(gtk::Align::Start);
+    clear.connect_clicked(|b| show_kept(b, true));
+    show_kept(&clear, false);
     let now = *app.prefs.borrow();
     let mut y = 0;
     for (i, (_, what, values)) in PICKS.iter().enumerate() {
@@ -536,13 +529,16 @@ pub fn open(app: &Rc<App>) {
         let d = gtk::DropDown::from_strings(&texts);
         d.set_selected(now.picks[i] as u32);
         label(what, y, d.upcast_ref());
-        let app = Rc::downgrade(app);
+        let (app, clear) = (Rc::downgrade(app), clear.clone());
         d.connect_selected_notify(move |d| {
             if let Some(app) = app.upgrade() {
                 let mut p = *app.prefs.borrow();
                 p.picks[i] = (d.selected() as usize).min(PICKS[i].2.len() - 1);
                 app.use_prefs(p);
                 app.save_prefs();
+                if i == KEPT {
+                    show_kept(&clear, false);
+                }
             }
         });
         y += 1;
@@ -574,7 +570,7 @@ pub fn open(app: &Rc<App>) {
         }
     });
     page.append(&keys);
-    page.append(&clear_button());
+    page.append(&clear);
     let foot = |text: &str| {
         let l = gtk::Label::builder()
             .xalign(0.0)
