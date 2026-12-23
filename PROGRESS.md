@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the rest of P3-10: moving files to and from a server, and permissions there. Still open before it: P3-05 (saved answers), P3-09 (going on after an interruption), P3-13 (connecting again by itself).
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the rest of P3-10: permissions on a server. Still open before it: P3-05 (saved answers), P3-09 (going on after an interruption), P3-13 (connecting again by itself).
 
 | Task | State |
 |---|---|
@@ -500,7 +500,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - A folder of a server is named `/dev/null/<server>/<path>` inside the app (`place.rs`). `/dev/null` is not a folder, so a local file call that gets such a name by mistake always fails and can never touch a local file. People see and type `ssh://server/path`.
 - Links are listed as links and followed only when opened, as with local folders.
 - The last 16 folders stay in memory and are shown at once while they are read again. If the connection is lost, the rows stay and a message says so.
-- Everything that is not built for servers says so and does nothing: opening files, move, links, duplicates, properties, search.
+- Everything that is not built for servers says so and does nothing: opening files, links, duplicates, properties, search.
 - Known limits: no live updates (F5), no free space shown, dates and sizes as the server gives them.
 - Tests against real servers on 127.0.0.1: folders, odd names, links, no permission, a server without SFTP, 10,000 files with 150 ms each way (first rows after two round trips), and a made-up hostile server. Looked at in the window: list and columns, two panes, typed address, lost connection, restart with a server tab open.
 - Not tested: a server other than OpenSSH, a real distant server, a folder with hundreds of thousands of files on a server, a screen reader.
@@ -514,7 +514,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Rights: those of the original, limited as for any new file; never the bits that let a program run as another user. Time: whole seconds.
 - Files of a server are offered to other programs as `sftp://` addresses, and such addresses can be pasted here if that server is connected.
 - The transfer card shows the bytes of the current file for servers.
-- Not built, and said so: moving (P3-10 comes first, it has the deleting), from server to server (P3-14), going on in the middle of a file (P3-09: now it starts over).
+- Not built, and said so: from server to server (P3-14), going on in the middle of a file (P3-09: now it starts over).
 - Known limits: small files go one after the other, two waits each; links are copied as links; attributes and access lists are not copied; a server that breaks the standard and lets a rename replace a file is only guarded by a look just before.
 - Tests: `crates/ops/tests/far.rs`, against the real `sftp-server` without a network: a tree there and back, taken names both ways, refusals, a full server, a server that dies in the middle. In the window, against a real `sshd`: F7, copy and paste, dragging both ways, "Keep both", cancel, lost connection, connecting again, retry.
 - Not tested: speed against `scp`, a slow or bad line, a server other than OpenSSH, pause for longer than the server waits, dragging to and from GNOME Files, closing the window during a copy.
@@ -528,3 +528,13 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - **Tests that delete:** the test server is this computer with the rights of the user. Only ever delete inside the test's own folder, never test the refusal of `/` against a server, and run such tests with everything else read-only: `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp <test program>`.
 - Tests: `new_renamed_and_deleted` in `crates/ops/tests/far.rs`. In the window: rename, a taken name, new folder, delete with Enter (nothing happens) and with the button, undo.
 - Not tested: a folder that takes long to count, losing the connection during a delete, a server that ignores case.
+
+## Moving to and from a server (P3-10)
+- Copies by the rules of P3-08, then removes the original. If anything was skipped, all of the original stays and a message says so. Cannot be undone; undo says so.
+- From a server, only the items that were brought are removed, each only if its kind, size and time are still the same. What changed or was added meanwhile stays there. To a server, the original is removed by the rules for local moves between drives.
+- **The same folder on both sides:** the server can be this computer, or both can share a drive. Names do not tell, and a move would delete what it just wrote. So a new, empty folder of ours is made in the destination and looked for in the source; if it shows up there, nothing is moved. Done at the top and in each folder that is merged into. A folder is kept from going into itself the same way, also when copying.
+- After a crash the note at the next start says to look in both places.
+- Known limits: extended attributes and access lists do not go to or from a server, and after a move the original that had them is gone, without a warning. From a server folder in which nothing may be deleted, the files arrive, the original stays and a message says so. If the folder above is the one that may not be changed, the original is emptied but not removed. A crash in the short moment of the look for the same folder can leave an empty `.fm-tmp-` folder behind when merging.
+- Not built, and said so: moving from one place on a server to another, also on the same server.
+- Tests, in the sandbox above: there and back, taken names both ways, onto itself (also through a link and a mounted folder), into itself, a lost connection when sending, something changed or added on the server meanwhile, no permission, cancelled before it begins. Each guard was switched off once to see the tests fail. In the window: F8, cut and paste, dragging with Shift, "Keep both", undo.
+- Not tested: losing the connection while bringing from a server or while the original is removed, cancel in the middle, the note after a crash, a real shared drive (NFS, `sshfs`), a server other than OpenSSH.

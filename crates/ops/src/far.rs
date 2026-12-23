@@ -1,4 +1,4 @@
-//! Copying to and from a server. The rules are those for local files: everything is written into
+//! Copying and moving to and from a server. The rules are those for local files: everything is written into
 //! a new folder of our own beside its place, checked, and only then renamed to where it belongs,
 //! never over something else. A server has no trash, so what is replaced there is gone.
 //!
@@ -89,10 +89,65 @@ fn same(
     }
 }
 
+/// A move must never bring something onto itself and then remove it. The server can be this
+/// computer, or both can share a drive, and names do not tell. So a new folder of our own is made
+/// in the destination, and looked for in the source.
+fn apart(ctx: &Ctx, near: &OwnedFd, files: &Sftp, far: &Path, up: bool) -> io::Result<()> {
+    let name = format!("{STAGE}{}", random_hex()?);
+    let there = far.join(&name);
+    let same = if up {
+        files.make_dir(&there, 0o700, ctx.cancel)?;
+        let same = present(near, OsStr::new(&name));
+        let folder = Attrs {
+            mode: Some(0o040_700),
+            ..Attrs::default()
+        };
+        files.remove_same(&[(there, folder)], &AtomicBool::new(false))?;
+        same
+    } else {
+        rfs::mkdirat(near, &*name, Mode::from_raw_mode(0o700))?;
+        let same = files.exists(&there, ctx.cancel);
+        rfs::unlinkat(near, &*name, AtFlags::REMOVEDIR)?;
+        same?
+    };
+    if same {
+        return Err(same_place());
+    }
+    Ok(())
+}
+
+fn same_place() -> io::Error {
+    msg("it is the same folder on both sides, so nothing was moved")
+}
+
+/// Our own folder turned up in what we read: the destination lies in the source.
+fn not_ours(name: &OsStr, stage: Option<&OsStr>) -> io::Result<()> {
+    match Some(name) == stage {
+        true => Err(msg("a folder cannot go into itself")),
+        false => Ok(()),
+    }
+}
+
 // ---- from a server ---------------------------------------------------------
 
 /// As `place`, with the source on a server.
 fn down(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &Path,
+    a: &Attrs,
+    dst: At,
+    shown: &Path,
+    depth: u32,
+) -> io::Result<Option<OsString>> {
+    let placed = down_one(ctx, files, from, a, dst, shown, depth)?;
+    if ctx.moving && placed.is_some() {
+        ctx.brought.push((from.to_owned(), *a));
+    }
+    Ok(placed)
+}
+
+fn down_one(
     ctx: &mut Ctx,
     files: &Sftp,
     from: &Path,
@@ -111,6 +166,9 @@ fn down(
             if lstat(dst.dir, dst.name).is_ok_and(|s| kind_is_dir(&s)) {
                 ctx.undoable = false;
                 let into = open_dir_at(dst.dir, dst.name)?;
+                if ctx.moving {
+                    apart(ctx, &into, files, from, false)?;
+                }
                 down_children(ctx, files, from, &into, shown, depth)?;
                 sync(&into);
                 return Ok(Some(dst.name.to_owned()));
@@ -156,6 +214,35 @@ fn down(
     if placed.is_some() && a.kind() == Sort::Folder {
         rfs::futimens(&made, &mtime(a))?; // last: filling it changed it
         sync(&made);
+    }
+    Ok(placed)
+}
+
+/// `down` for the item itself. A move then removes what was brought, and only that: what changed
+/// or was added on the server meanwhile stays there.
+fn bring(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &Path,
+    a: &Attrs,
+    dst: At,
+    shown: &Path,
+) -> io::Result<Option<OsString>> {
+    if ctx.moving {
+        ctx.stage_file()?; // makes our folder
+        let ours = ctx.stage.as_ref().map(|s| from.with_file_name(&s.1));
+        if ours.map_or(Ok(false), |o| files.exists(&o, ctx.cancel))? {
+            return Err(same_place());
+        }
+    }
+    let placed = down(ctx, files, from, a, dst, shown, 0)?;
+    if ctx.moving && placed.is_some() {
+        ctx.undoable = false;
+        if ctx.skipped > 0 {
+            kept(ctx, shown);
+        } else if let Err(e) = files.remove_same(&ctx.brought, ctx.cancel) {
+            left_behind(ctx, shown, &e);
+        }
     }
     Ok(placed)
 }
@@ -206,6 +293,7 @@ fn down_children(
     depth: u32,
 ) -> io::Result<()> {
     for (n, a) in files.list(from, ctx.cancel)? {
+        not_ours(&n, ctx.stage.as_ref().map(|s| &*s.1))?;
         let to = At {
             dir: into,
             name: &n,
@@ -230,6 +318,17 @@ struct Yard<'a> {
     files: &'a Sftp,
     stage: PathBuf,
     made: bool,
+}
+
+impl Yard<'_> {
+    fn open(&mut self, cancel: &AtomicBool) -> io::Result<()> {
+        if self.made {
+            return Ok(());
+        }
+        // Set first: if the answer gets lost, the folder may be there all the same.
+        self.made = true;
+        self.files.make_dir(&self.stage, 0o700, cancel)
+    }
 }
 
 /// As `place`, with the destination `into` on a server.
@@ -262,6 +361,9 @@ fn up(
             }
             Some(a) if folder && a.kind() == Sort::Folder => {
                 let from = open_checked(src, &st, shown)?;
+                if ctx.moving {
+                    apart(ctx, &from, files, &to, true)?;
+                }
                 up_children(ctx, yard, &from, &to, shown)?;
                 return Ok(Some(src.name.to_owned()));
             }
@@ -271,11 +373,7 @@ fn up(
             _ => {}
         }
     }
-    if !yard.made {
-        // Set first: if the answer gets lost, the folder may be there all the same.
-        yard.made = true;
-        files.make_dir(&yard.stage, 0o700, ctx.cancel)?;
-    }
+    yard.open(ctx.cancel)?;
     // In a folder that is itself still being filled, straight to its place: that saves two
     // answers of the server for each file. A name it takes for another one is an error.
     // ponytail: one file after the other, each waits twice; several at once if small files
@@ -360,6 +458,30 @@ fn up(
     }
 }
 
+/// `up` for the item itself. A move then removes the original by the rules for local files.
+fn send(
+    ctx: &mut Ctx,
+    yard: &mut Yard,
+    src: At,
+    into: &Path,
+    shown: &Path,
+) -> io::Result<Option<OsString>> {
+    if !ctx.moving {
+        return up(ctx, yard, src, into, shown);
+    }
+    may_remove_from(src.dir)?;
+    let before = tree_sig(src.dir, src.name)?;
+    yard.open(ctx.cancel)?;
+    if yard.stage.file_name().is_some_and(|n| present(src.dir, n)) {
+        return Err(same_place());
+    }
+    let placed = up(ctx, yard, src, into, shown)?;
+    if placed.is_some() {
+        take_away(ctx, src, &before, shown)?;
+    }
+    Ok(placed)
+}
+
 /// The folder we are about to read must be the one we looked at.
 fn open_checked(src: At, st: &Stat, shown: &Path) -> io::Result<OwnedFd> {
     let fd = open_dir_at(src.dir, src.name)?;
@@ -377,6 +499,7 @@ fn up_children(
     shown: &Path,
 ) -> io::Result<()> {
     for (n, _) in names_in(from)? {
+        not_ours(&n, yard.stage.file_name())?;
         let src = At {
             dir: from,
             name: &n,
@@ -477,18 +600,16 @@ impl Ops {
         policy: Policy,
         cancel: &AtomicBool,
     ) -> io::Result<Report> {
-        if kind != "copy" {
-            return Err(msg("moving to and from servers isn't built yet"));
-        }
         match (is_far(src), is_far(dst_dir)) {
-            (true, true) => Err(msg("copying from server to server isn't built yet")),
-            (true, false) => self.download(src, dst_dir, policy, cancel),
-            _ => self.upload(src, dst_dir, policy, cancel),
+            (true, true) => Err(msg(format!("a {kind} between servers isn't built yet"))),
+            (true, false) => self.download(kind, src, dst_dir, policy, cancel),
+            _ => self.upload(kind, src, dst_dir, policy, cancel),
         }
     }
 
     fn download(
         &mut self,
+        kind: &str,
         src: &Path,
         dst_dir: &Path,
         policy: Policy,
@@ -499,15 +620,17 @@ impl Ops {
         let dst_fd = open_dir_path(dst_dir)?;
         let a = files.stat(&from, cancel)?;
         let target = dst_dir.join(name);
-        let id = self.begin("copy", src, &target, dst_dir)?;
+        let id = self.begin(kind, src, &target, dst_dir)?;
         let mut ctx = self.ctx(id, &dst_fd, policy, cancel)?;
         let dst = At { dir: &dst_fd, name };
-        let r = down(&mut ctx, &files, &from, &a, dst, &target, 0);
+        ctx.moving = kind == "move";
+        let r = bring(&mut ctx, &files, &from, &a, dst, &target);
         self.conclude(ctx, r, dst_dir, &target)
     }
 
     fn upload(
         &mut self,
+        kind: &str,
         src: &Path,
         dst_dir: &Path,
         policy: Policy,
@@ -518,7 +641,7 @@ impl Ops {
         lstat(&src_dir, &name)?;
         let target = dst_dir.join(&name);
         let stage = format!("{STAGE}{}", random_hex()?);
-        let id = self.begin("copy", src, &target, &dst_dir.join(&stage))?;
+        let id = self.begin(kind, src, &target, &dst_dir.join(&stage))?;
         // Its folder is never used: nothing is staged on this side.
         let mut ctx = self.ctx(id, &src_dir, policy, cancel)?;
         let mut yard = Yard {
@@ -530,7 +653,8 @@ impl Ops {
             dir: &src_dir,
             name: &name,
         };
-        let r = up(&mut ctx, &mut yard, from, &into, &target);
+        ctx.moving = kind == "move";
+        let r = send(&mut ctx, &mut yard, from, &into, &target);
         let clean = !yard.made || remove_stage(&dst_dir.join(&stage));
         let mut warnings = ctx.warnings;
         match r {

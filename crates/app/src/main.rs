@@ -883,15 +883,14 @@ impl App {
     async fn send_far(self: &Rc<Self>, kind: Kind, items: Vec<PathBuf>, dst: PathBuf) -> bool {
         let far = |p: &Path| remote::split(p).is_some();
         let to_server = far(&dst);
-        let not_yet = if kind == Kind::Move {
-            "Moving to and from servers isn't built yet. Copy instead"
-        } else if to_server && items.iter().any(|i| far(i)) {
-            "Copying from one server to another place on a server isn't built yet"
-        } else {
-            ""
+        let (doing, done) = match kind {
+            Kind::Move => ("Moving", "moved"),
+            _ => ("Copying", "copied"),
         };
-        if !not_yet.is_empty() {
-            self.say(not_yet);
+        if to_server && items.iter().any(|i| far(i)) {
+            self.say(&format!(
+                "{doing} from one place on a server to another isn't built yet"
+            ));
             return false;
         }
         let to = dst.clone();
@@ -919,7 +918,7 @@ impl App {
         let found = match look.await {
             Ok(Ok(f)) => f,
             Ok(Err(e)) => {
-                self.say(&format!("Nothing was copied: {}", ops::why(&e)));
+                self.say(&format!("Nothing was {done}: {}", ops::why(&e)));
                 return false;
             }
             Err(_) => return false,
@@ -1359,7 +1358,7 @@ impl App {
 
     fn enqueue(self: &Rc<Self>, kind: Kind, items: Vec<(PathBuf, ops::Policy)>, dst: PathBuf) {
         let far = |p: &PathBuf| remote::split(p).is_some();
-        if !matches!(kind, Kind::Copy | Kind::Delete)
+        if !matches!(kind, Kind::Copy | Kind::Move | Kind::Delete)
             && items.iter().map(|i| &i.0).chain([&dst]).any(far)
         {
             return self.say("Changing files of a server isn't built yet");

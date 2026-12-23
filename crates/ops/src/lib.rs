@@ -328,6 +328,10 @@ struct Ctx<'a> {
     undoable: bool,
     replaced: Option<PathBuf>,
     skipped: u32,
+    /// The originals go away afterwards. Only used when one side is on a server.
+    moving: bool,
+    /// What a move has brought from a server so far, the inside of a folder before the folder.
+    brought: Vec<(PathBuf, remote::Attrs)>,
 }
 
 pub(crate) fn wait_while_paused(pause: &AtomicBool, cancel: &AtomicBool) {
@@ -796,24 +800,40 @@ fn move_item(ctx: &mut Ctx, src: At, dst: At, shown: &Path) -> io::Result<Option
     let Some(dest) = place(ctx, src, dst, shown, 0)? else {
         return Ok(None);
     };
-    if ctx.skipped == 0 && tree_sig(src.dir, src.name)? == before {
-        if let Err(e) = remove_at(src.dir, src.name) {
-            ctx.undoable = false;
-            ctx.warnings.push(format!(
-                "{}: everything was copied, but the original could not be removed completely: {}",
-                shown.display(),
-                why(&e)
-            ));
-        }
-        sync(src.dir);
-    } else {
-        ctx.undoable = false;
-        ctx.warnings.push(format!(
-            "{}: copied, but the original was kept because it changed or parts were skipped",
-            shown.display()
-        ));
-    }
+    take_away(ctx, src, &before, shown)?;
     Ok(Some(dest))
+}
+
+/// The last step of a move that had to copy: removes the original, if all of it was copied and it
+/// is still as it was `before`.
+fn take_away(ctx: &mut Ctx, src: At, before: &str, shown: &Path) -> io::Result<()> {
+    if ctx.skipped == 0 && tree_sig(src.dir, src.name)? == before {
+        let r = remove_at(src.dir, src.name);
+        sync(src.dir);
+        if let Err(e) = r {
+            left_behind(ctx, shown, &e);
+        }
+    } else {
+        kept(ctx, shown);
+    }
+    Ok(())
+}
+
+fn left_behind(ctx: &mut Ctx, shown: &Path, e: &io::Error) {
+    ctx.undoable = false;
+    ctx.warnings.push(format!(
+        "{}: everything was copied, but the original could not be removed completely: {}",
+        remote::shown(shown),
+        why(e)
+    ));
+}
+
+fn kept(ctx: &mut Ctx, shown: &Path) {
+    ctx.undoable = false;
+    ctx.warnings.push(format!(
+        "{}: copied, but the original was kept because it changed or parts were skipped",
+        remote::shown(shown)
+    ));
 }
 
 // ---- journal ---------------------------------------------------------------
@@ -979,6 +999,14 @@ impl Ops {
                     a.display(),
                     b.display()
                 ));
+            } else if kind == "move" && (far::is_far(&a) || far::is_far(&b)) {
+                // It may have been cut off while the original was being removed.
+                notes.push(format!(
+                    "The move of {} to {} was interrupted. An original is only removed when \
+                     everything has arrived, so look in both places.",
+                    remote::shown(&a),
+                    remote::shown(&b)
+                ));
             } else if state == "intent" && !matches!(kind.as_str(), "mkdir" | "new file" | "link") {
                 let how = match clean || !far::is_far(&b) {
                     true => "was cleaned up",
@@ -1092,6 +1120,8 @@ impl Ops {
             undoable: true,
             replaced: None,
             skipped: 0,
+            moving: false,
+            brought: Vec::new(),
         })
     }
 

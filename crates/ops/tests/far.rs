@@ -229,9 +229,7 @@ fn what_is_refused() {
     let (mut o, _) = p.ops();
     fs::write(p.near("f"), "f").unwrap();
     fs::write(p.far("f"), "f").unwrap();
-    o.mv(&p.near("f"), &p.there(""), Policy::KeepBoth, &GO)
-        .unwrap_err();
-    o.mv(&p.there("f"), &p.near(""), Policy::KeepBoth, &GO)
+    o.mv(&p.there("f"), &p.there("d"), Policy::KeepBoth, &GO)
         .unwrap_err();
     o.copy(&p.there("f"), &p.there(""), Policy::KeepBoth, &GO)
         .unwrap_err();
@@ -291,7 +289,16 @@ fn a_full_server() {
 
 #[test]
 fn a_lost_connection_leaves_nothing_for_good() {
-    let p = Place::new("lost");
+    lose_it("lost", Kind::Copy);
+}
+
+#[test]
+fn a_move_that_loses_the_connection_keeps_the_original() {
+    lose_it("lost-move", Kind::Move);
+}
+
+fn lose_it(name: &str, kind: Kind) {
+    let p = Place::new(name);
     let (o, _) = p.ops();
     let q = Mutex::new(Queue::open(&o).unwrap());
     let mut o = o;
@@ -309,10 +316,7 @@ fn a_lost_connection_leaves_nothing_for_good() {
     ));
     let mut end = vec![];
     let items = [(p.near("d"), Policy::Skip)];
-    q.lock()
-        .unwrap()
-        .add(Kind::Copy, &p.there(""), &items)
-        .unwrap();
+    q.lock().unwrap().add(kind, &p.there(""), &items).unwrap();
     run(&q, &mut o, &GO, |e| end.push(e)).unwrap();
     let Some(Event::JobEnd {
         failed: 1, done: 0, ..
@@ -321,6 +325,7 @@ fn a_lost_connection_leaves_nothing_for_good() {
         panic!("{end:?}");
     };
     assert!(!p.far("d").exists());
+    assert_eq!(tree(&p.near("d")).len(), 41);
     // Without a connection the rest has to wait.
     remote::set_open(&p.name, None);
     o.sweep().unwrap();
@@ -336,6 +341,7 @@ fn a_lost_connection_leaves_nothing_for_good() {
     run(&q, &mut o, &GO, |_| {}).unwrap();
     assert_eq!(tree(&p.far("d")).len(), 41);
     assert_eq!(o.bytes().moved.load(Ordering::Relaxed), 3 << 20);
+    assert_eq!(p.near("d").exists(), kind == Kind::Copy);
 }
 
 /// Everything deleted here lies in the test's own folder. Never ask this "server" to delete
@@ -411,4 +417,247 @@ fn new_renamed_and_deleted() {
     assert_eq!(tree(&p.near("safe")), before);
     assert!(!p.far("tree").exists() && p.far("link").symlink_metadata().is_err());
     assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 5);
+}
+
+/// Moving removes the original, so the rule of the test above holds for all below.
+#[test]
+fn moved_there_and_back() {
+    let p = Place::new("move");
+    let (mut o, _) = p.ops();
+    some_tree(&p.near("tree"));
+    some_tree(&p.near("safe"));
+    // A link is moved itself, what it leads to stays.
+    symlink(p.near("safe"), p.near("tree/out")).unwrap();
+    long_ago(&p.near("tree"));
+    let (want, safe) = (tree(&p.near("tree")), tree(&p.near("safe")));
+    let r = o.mv(&p.near("tree"), &p.there(""), Policy::Skip, &GO);
+    let r = r.unwrap();
+    assert_eq!((r.dest, r.warnings), (Some(p.there("tree")), vec![]));
+    assert_eq!(tree(&p.far("tree")), want);
+    assert!(!p.near("tree").exists());
+    let e = o.undo().unwrap_err().to_string();
+    assert!(e.contains("cannot be undone"), "{e}");
+    let r = o.mv(&p.there("tree"), &p.near(""), Policy::Skip, &GO);
+    let r = r.unwrap();
+    assert_eq!((r.dest, r.warnings), (Some(p.near("tree")), vec![]));
+    assert_eq!(tree(&p.near("tree")), want);
+    assert_eq!(fs::read_dir(p.far("")).unwrap().count(), 0);
+    let e = o.undo().unwrap_err().to_string();
+    assert!(e.contains("cannot be undone"), "{e}");
+    assert_eq!(tree(&p.near("tree")), want);
+    assert_eq!(tree(&p.near("safe")), safe);
+    nothing_hidden(&p.root);
+}
+
+#[test]
+fn a_move_onto_taken_names() {
+    let p = Place::new("move-taken");
+    let (mut o, _) = p.ops();
+    let read = |f: PathBuf| fs::read_to_string(f).unwrap();
+    for (src, src_dir, dst, dst_dir) in [
+        (p.near("up"), p.near("up"), p.far("up"), p.there("up")),
+        (
+            p.far("down"),
+            p.there("down"),
+            p.near("down"),
+            p.near("down"),
+        ),
+    ] {
+        fs::create_dir_all(src.join("d/in")).unwrap();
+        fs::create_dir_all(dst.join("d/in")).unwrap();
+        for (f, new, old) in [
+            ("f", "new", "old"),
+            ("d/same", "s", "s"),
+            ("d/in/x", "a", "b"),
+        ] {
+            fs::write(src.join(f), new).unwrap();
+            fs::write(dst.join(f), old).unwrap();
+        }
+        // Skipped: both stay as they are.
+        let before = (tree(&src), tree(&dst));
+        for i in ["f", "d"] {
+            let r = o.mv(&src_dir.join(i), &dst_dir, Policy::Skip, &GO).unwrap();
+            assert_eq!(r.dest, None);
+        }
+        assert_eq!((tree(&src), tree(&dst)), before);
+        o.mv(&src_dir.join("f"), &dst_dir, Policy::KeepBoth, &GO)
+            .unwrap();
+        assert!(!src.join("f").exists());
+        assert_eq!(read(dst.join("f (copy)")), "new");
+        fs::write(src.join("f"), "newer").unwrap();
+        o.mv(&src_dir.join("f"), &dst_dir, Policy::Replace, &GO)
+            .unwrap();
+        assert!(!src.join("f").exists());
+        assert_eq!(read(dst.join("f")), "newer");
+        // Merged: nothing is lost on either side.
+        let r = o.mv(&src_dir.join("d"), &dst_dir, Policy::Merge, &GO);
+        assert_eq!(r.unwrap().warnings, Vec::<String>::new());
+        assert!(!src.join("d").exists());
+        assert_eq!(read(dst.join("d/same")), "s");
+        assert_eq!(read(dst.join("d/in/x")), "b");
+        assert_eq!(read(dst.join("d/in/x (copy)")), "a");
+        // Something that is not brought keeps the whole original.
+        fs::create_dir(src.join("p")).unwrap();
+        fs::write(src.join("p/f"), "f").unwrap();
+        let made = Command::new("mkfifo").arg(src.join("p/pipe")).status();
+        assert!(made.unwrap().success());
+        let r = o.mv(&src_dir.join("p"), &dst_dir, Policy::Skip, &GO);
+        let w = r.unwrap().warnings;
+        assert!(w.iter().any(|w| w.contains("original was kept")), "{w:?}");
+        assert!(src.join("p/f").exists() && dst.join("p/f").exists());
+        nothing_hidden(&dst);
+        nothing_hidden(&src);
+    }
+}
+
+/// The "server" is this computer. A move that did not notice would delete what it just wrote.
+#[test]
+fn a_move_onto_itself_is_noticed() {
+    let p = Place::new("itself");
+    let (mut o, _) = p.ops();
+    some_tree(&p.near("d"));
+    fs::write(p.near("f"), "f").unwrap();
+    symlink(p.near(""), p.far("other-name")).unwrap();
+    let before = tree(&p.near(""));
+    let here = |s: &str| remote::at(&p.name, &p.near(s));
+    let all = [
+        Policy::Skip,
+        Policy::KeepBoth,
+        Policy::Replace,
+        Policy::Merge,
+    ];
+    for policy in all {
+        for i in ["f", "d"] {
+            let r = [
+                o.mv(&p.near(i), &here(""), policy, &GO),
+                o.mv(&here(i), &p.near(""), policy, &GO),
+                o.mv(&p.near(i), &p.there("other-name"), policy, &GO),
+                o.mv(&p.there("other-name").join(i), &p.near(""), policy, &GO),
+            ];
+            for r in r {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("same folder on both sides"), "{e}");
+            }
+        }
+        // A folder into itself.
+        for r in [
+            o.mv(&p.near("d"), &here("d/deep"), policy, &GO),
+            o.mv(&here("d"), &p.near("d/deep"), policy, &GO),
+            o.copy(&p.near("d"), &here("d/deep"), policy, &GO),
+            o.copy(&here("d"), &p.near("d/deep"), policy, &GO),
+        ] {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("into itself"), "{e}");
+        }
+    }
+    let names = |t: &[(PathBuf, Vec<u8>, u32, i64)]| {
+        let cut = |e: &(PathBuf, Vec<u8>, u32, i64)| (e.0.clone(), e.1.clone(), e.2);
+        t.iter().map(cut).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&tree(&p.near(""))), names(&before));
+
+    // Only a folder inside is the same one, because it is mounted there.
+    let (near, far) = (p.near("d"), p.far("d"));
+    fs::create_dir(&far).unwrap();
+    let wrap = ["bwrap", "--dev-bind", "/", "/", "--bind"];
+    let wrap = [
+        wrap.as_slice(),
+        &[near.to_str().unwrap(), far.to_str().unwrap()],
+    ]
+    .concat();
+    let works = Command::new(wrap[0]).args(&wrap[1..]).arg("true").output();
+    if !works.is_ok_and(|w| w.status.success()) {
+        return eprintln!("not tested with a mounted folder: bwrap does not work here");
+    }
+    let wrap = format!("exec {} /usr/lib/openssh/sftp-server;", wrap.join(" "));
+    p.connect(&wrap);
+    for r in [o.mv(&p.near("d"), &p.there(""), Policy::Merge, &GO), {
+        fs::create_dir(p.near("x")).unwrap();
+        o.mv(&p.there("d"), &p.near(""), Policy::Merge, &GO)
+    }] {
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("same folder on both sides"), "{e}");
+    }
+    fs::remove_dir(p.near("x")).unwrap();
+    assert_eq!(names(&tree(&p.near(""))), names(&before));
+}
+
+#[test]
+fn only_what_was_brought_is_removed() {
+    let p = Place::new("brought");
+    let (mut o, _) = p.ops();
+    some_tree(&p.far("t"));
+    fs::write(p.far("t/deep/edited"), "1").unwrap();
+    let (files, t) = remote::for_copying(&p.there("t")).unwrap();
+    let mut seen = vec![];
+    for d in ["deep/deeper", "deep", "empty", ""] {
+        let d = t.join(d);
+        let inside = files.list(&d, &GO).unwrap();
+        let inside = inside
+            .into_iter()
+            .filter(|i| i.1.kind() != remote::Kind::Folder);
+        seen.extend(inside.map(|(n, a)| (d.join(n), a)));
+        seen.push((d.clone(), files.stat(&d, &GO).unwrap()));
+    }
+    fs::write(p.far("t/deep/edited"), "22").unwrap();
+    fs::write(p.far("t/deep/deeper/added"), "a").unwrap();
+    files.remove_same(&seen, &GO).unwrap_err();
+    let left: Vec<_> = tree(&p.far("t")).into_iter().map(|e| e.0).collect();
+    let want = [
+        "",
+        "deep",
+        "deep/deeper",
+        "deep/deeper/added",
+        "deep/edited",
+    ];
+    assert_eq!(left, want.map(PathBuf::from));
+
+    if fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0) {
+        return; // may do everything
+    }
+    // Brought here, but it may not be taken away there; and the other way round, not begun.
+    for d in [p.near("shut"), p.far("shut")] {
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("f"), "f").unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    let r = o.mv(&p.there("shut/f"), &p.near(""), Policy::Skip, &GO);
+    let w = r.unwrap().warnings;
+    assert!(w.len() == 1 && w[0].contains("permission"), "{w:?}");
+    assert!(p.near("f").exists() && p.far("shut/f").exists());
+    o.mv(&p.near("shut/f"), &p.there("t"), Policy::Skip, &GO)
+        .unwrap_err();
+    assert!(p.near("shut/f").exists() && !p.far("t/f").exists());
+    for d in [p.near("shut"), p.far("shut")] {
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Cancelled before it begins.
+    let stop = AtomicBool::new(true);
+    o.mv(&p.near("f"), &p.there("t"), Policy::Skip, &stop)
+        .unwrap_err();
+    o.mv(&p.there("t"), &p.near(""), Policy::Skip, &stop)
+        .unwrap_err();
+    assert!(p.near("f").exists() && p.far("t/deep/edited").exists());
+    nothing_hidden(&p.root);
+}
+
+#[test]
+fn what_is_added_during_a_move_stays() {
+    let p = Place::new("added");
+    let (mut o, _) = p.ops();
+    fs::create_dir(p.far("t")).unwrap();
+    for i in 0..40 {
+        fs::write(p.far(&format!("t/{i}")), vec![i as u8; 3 << 20]).unwrap();
+    }
+    // As soon as the first file arrives, the folder has been read.
+    p.connect(&format!(
+        "(until ls {}/.fm-tmp-*/*/* >/dev/null 2>&1; do sleep 0.002; done; echo new >{}/added) &",
+        p.near("").display(),
+        p.far("t").display()
+    ));
+    let r = o.mv(&p.there("t"), &p.near(""), Policy::Skip, &GO).unwrap();
+    assert!(r.warnings[0].contains("could not be removed"), "{r:?}");
+    assert_eq!(fs::read_dir(p.near("t")).unwrap().count(), 40);
+    let left: Vec<_> = tree(&p.far("t")).into_iter().map(|e| e.0).collect();
+    assert_eq!(left, ["", "added"].map(PathBuf::from));
 }

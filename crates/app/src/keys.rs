@@ -28,6 +28,7 @@ impl Action {
             "undo",
             "redo",
             "copy",
+            "cut",
             "paste",
             "rename",
             "new-folder",

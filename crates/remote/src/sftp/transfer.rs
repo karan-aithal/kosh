@@ -342,6 +342,54 @@ impl Sftp {
         }
         self.act(kind::RMDIR, Body::default().text(bytes(path)), stop)
     }
+
+    /// Deletes for good, but only what still looks as given. `seen` has the inside of a folder
+    /// before the folder. What changed or is new stays, with the folders it is in. Goes on after
+    /// an error and gives the first one.
+    pub fn remove_same(&self, seen: &[(PathBuf, Attrs)], stop: &AtomicBool) -> io::Result<()> {
+        let is_folder = |i: &(PathBuf, Attrs)| i.1.kind() == Kind::Folder;
+        let mut first = None;
+        let mut note = |r: io::Result<()>| match r {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), // gone already
+            r => {
+                first = first.take().or(r.err());
+                Ok(())
+            }
+        };
+        for alike in seen.chunk_by(|a, b| is_folder(a) == is_folder(b)) {
+            if is_folder(&alike[0]) {
+                for (p, _) in alike {
+                    // A server never removes a folder that has something in it.
+                    let r = self.act(kind::RMDIR, Body::default().text(bytes(p)), stop);
+                    note(r.map_err(|e| match e.kind() {
+                        io::ErrorKind::Other => {
+                            io::Error::other(format!("a folder may have something new in it; {e}"))
+                        }
+                        _ => e,
+                    }))?;
+                }
+                continue;
+            }
+            for some in alike.chunks(AT_ONCE) {
+                let ask = |k: u8, p: &Path| self.ask(k, &[bytes(p)]);
+                let now: Vec<_> = some.iter().map(|(p, _)| ask(kind::LSTAT, p)).collect();
+                let mut asked = vec![];
+                for ((p, was), now) in some.iter().zip(now) {
+                    let looks = |a: &Attrs| (a.kind(), a.size, a.mtime);
+                    match now.and_then(|n| attrs(&n, stop)) {
+                        Ok(a) if looks(&a) == looks(was) => asked.push(ask(kind::REMOVE, p)),
+                        Ok(_) => note(Err(io::Error::other("something in it changed meanwhile")))?,
+                        Err(e) => note(Err(e))?,
+                    }
+                }
+                for a in asked {
+                    note(a.and_then(|a| done(&a, stop)))?;
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
 }
 
 /// What some items are and contain.

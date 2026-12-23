@@ -168,7 +168,8 @@ pub fn files_of(v: &glib::Value) -> Vec<PathBuf> {
     list.files().iter().filter_map(place).collect()
 }
 
-/// A plain drop moves on the same drive and copies to another, or to and from a server. The desktop leaves only one
+/// A plain drop moves on the same drive and copies to another, or to and from a server. The
+/// desktop leaves only one
 /// action over when Ctrl (copy) or Shift (move) is held.
 fn choose(t: &gtk::DropTarget, same_drive: Option<bool>) -> gdk::DragAction {
     let (copy, mv) = (gdk::DragAction::COPY, gdk::DragAction::MOVE);
