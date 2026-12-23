@@ -48,25 +48,37 @@ pub const ACTIONS: &[Action] = &[
     act("trash", "Move to trash", "Delete", true, App::trash_sel),
     act("delete", "Delete permanently", "<Shift>Delete", true, App::delete_sel),
     act("undo", "Undo", "<Control>z", true, |a| a.with_ops("Undo", |o| o.undo())),
+    act("copy-path", "Copy path", "<Shift><Control>c", true, |a| a.copy_path()),
+    act("open-tab", "Open in new tab", "<Control>Return", true, App::open_in_tabs),
+    act("menu", "Open the menu", "<Shift>F10", true, |a| a.with_pane(|p| a.popup_menu(p, None))),
     act("back", "Back", "<Alt>Left", false, |a| a.with_pane(|p| p.back())),
     act("forward", "Forward", "<Alt>Right", false, |a| a.with_pane(|p| p.forward())),
     act("up", "Parent folder", "<Alt>Up", false, |a| a.with_pane(|p| p.up())),
     act("refresh", "Refresh", "F5", false, |a| a.with_pane(|p| p.reload())),
     act("address", "Type an address", "<Control>l", false, |a| a.with_pane(|p| p.focus_address())),
     act("filter", "Filter this folder", "<Control>f", false, |a| a.with_pane(|p| p.focus_filter())),
+    act("hidden", "Show or hide hidden files", "<Control>h", false, |a| a.with_pane(|p| p.toggle_hidden())),
+    act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),
     act("new-tab", "New tab", "<Control>t", false, App::new_tab),
-    act("close-tab", "Close tab", "<Control>w", false, |a| a.close_tab()),
+    act("close-tab", "Close tab", "<Control>w", false, |a| a.close_page(a.tabs.current_page())),
+    act("reopen-tab", "Reopen closed tab", "<Shift><Control>t", false, App::reopen_tab),
+    act("next-tab", "Next tab", "<Control>Tab", false, |a| a.next_tab()),
     act("dual", "Show or hide the second pane", "F3", false, App::toggle_dual),
-    act("send-copy", "Copy to the other pane", "F6", false, |a| a.send_to_other(false)),
-    act("send-move", "Move to the other pane", "<Shift>F6", false, |a| a.send_to_other(true)),
+    act("other-pane", "Go to the other pane", "F6", false, |a| a.other_pane()),
+    act("send-copy", "Copy to the other pane", "F7", false, |a| a.send_to_other(false)),
+    act("send-move", "Move to the other pane", "F8", false, |a| a.send_to_other(true)),
+    act("sidebar", "Show or hide the sidebar", "F9", false, |a| a.side_box.set_visible(!a.side_box.is_visible())),
+    act("palette", "Find a command", "<Shift><Control>p", false, open_palette),
     act("keys", "Keyboard shortcuts", "F1", false, open),
 ];
 
 /// Built into the lists by GTK; shown for information.
 const FIXED: &[(&str, &str)] = &[
     ("Open", "Enter"),
+    ("Parent folder", "Backspace"),
     ("Select all", "Ctrl+A"),
+    ("Tab 1 to 9", "Alt+1 to Alt+9"),
     ("Filter by typing", "Any letter"),
     ("Close the filter", "Escape"),
 ];
@@ -194,7 +206,7 @@ fn spell(a: &Action, key: Key, mods: Mods) -> Result<String, String> {
 }
 
 /// How a key is shown to people: "Ctrl+C".
-fn pretty(key: &str) -> String {
+pub fn pretty(key: &str) -> String {
     match gtk::accelerator_parse(key) {
         Some((k, m)) if !key.is_empty() => gtk::accelerator_get_label(k, m).into(),
         _ => "None".into(),
@@ -203,6 +215,47 @@ fn pretty(key: &str) -> String {
 
 pub fn trigger(key: &str) -> gtk::ShortcutTrigger {
     gtk::ShortcutTrigger::parse_string(key).unwrap_or_else(|| gtk::NeverTrigger::get().upcast())
+}
+
+/// Ctrl+Shift+P: type part of what you want done.
+fn open_palette(app: &Rc<App>) {
+    let shown = Rc::new(RefCell::new(Vec::<usize>::new()));
+    let (keep, a) = (shown.clone(), app.clone());
+    let find = move |q: &str| {
+        let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+        let fits = |a: &Action| {
+            let what = a.what.to_lowercase();
+            a.id != "palette" && words.iter().all(|w| what.contains(w.as_str()))
+        };
+        let hits: Vec<usize> = (0..ACTIONS.len()).filter(|&i| fits(&ACTIONS[i])).collect();
+        let keys = a.keys.borrow();
+        let row = |&i: &usize| {
+            let key = Some(keys.get(i)).filter(|k| !k.is_empty());
+            (
+                ACTIONS[i].what.to_owned(),
+                key.map_or(String::new(), pretty),
+            )
+        };
+        let rows = hits.iter().map(row).collect();
+        *keep.borrow_mut() = hits;
+        rows
+    };
+    let a = app.clone();
+    let go = move |i: usize| {
+        let hit = shown.borrow().get(i).copied();
+        if let Some(i) = hit {
+            (ACTIONS[i].run)(&a);
+        }
+    };
+    let cut = gtk::pango::EllipsizeMode::End;
+    crate::picker::open(
+        &app.win,
+        "Find a command",
+        "Type what you want to do",
+        cut,
+        find,
+        go,
+    );
 }
 
 struct Editor {

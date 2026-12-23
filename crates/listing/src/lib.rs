@@ -45,6 +45,7 @@ pub enum SortBy {
     #[default]
     Name,
     Size,
+    Kind,
     Modified,
 }
 
@@ -56,11 +57,13 @@ pub struct Order {
 }
 
 /// The names under which orders are saved.
-const ORDERS: [(SortBy, bool, &str); 6] = [
+const ORDERS: [(SortBy, bool, &str); 8] = [
     (SortBy::Name, false, "name"),
     (SortBy::Name, true, "name-desc"),
     (SortBy::Size, false, "size"),
     (SortBy::Size, true, "size-desc"),
+    (SortBy::Kind, false, "type"),
+    (SortBy::Kind, true, "type-desc"),
     (SortBy::Modified, false, "date"),
     (SortBy::Modified, true, "date-desc"),
 ];
@@ -81,9 +84,11 @@ impl Order {
 }
 
 mod jump;
+mod kind;
 mod natural;
 mod watch;
 pub use jump::Jump;
+pub use kind::kind;
 pub use watch::{watch, Watch};
 
 #[derive(Default, Debug)]
@@ -115,6 +120,10 @@ impl Listing {
     }
     pub fn len(&self) -> usize {
         self.visible.as_ref().map_or(self.rows.len(), Vec::len)
+    }
+    /// All rows, also those hidden or filtered out.
+    pub fn total(&self) -> usize {
+        self.rows.len()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -167,6 +176,8 @@ impl Listing {
             // A folder shows no size, so folders stay in name order.
             SortBy::Size if r.is_dir => 0,
             SortBy::Size => r.size,
+            SortBy::Kind if r.is_dir => 0,
+            SortBy::Kind => u64::from(kind::rank(name_of(&self.names, r))),
             // Flipping the sign bit makes dates before 1970 sort first.
             SortBy::Modified => (r.mtime as u64) ^ (1 << 63),
         };
@@ -350,7 +361,7 @@ fn name_of<'a>(names: &'a [u8], r: &Row) -> &'a [u8] {
 }
 
 /// Enough rows to fill a screen.
-const FIRST: usize = 512;
+const FIRST: usize = 100;
 
 /// Hands over the first rows at once, then the whole folder, which replaces
 /// them. `between` runs in the middle; it is the place to start a watch.
@@ -508,7 +519,7 @@ mod tests {
             eprintln!("full name sort, accents={accents}: {:?}", t.elapsed());
         }
         l.sort_by_name();
-        for by in [SortBy::Name, SortBy::Size, SortBy::Modified] {
+        for by in [SortBy::Name, SortBy::Size, SortBy::Kind, SortBy::Modified] {
             for descending in [false, true] {
                 let t = std::time::Instant::now();
                 l.set_order(Order { by, descending });

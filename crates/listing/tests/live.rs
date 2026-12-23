@@ -72,7 +72,7 @@ fn every_order_survives_live_changes() {
             .wrapping_add(1442695040888963407);
         (seed >> 33) % n
     };
-    for by in [SortBy::Name, SortBy::Size, SortBy::Modified] {
+    for by in [SortBy::Name, SortBy::Size, SortBy::Kind, SortBy::Modified] {
         for descending in [false, true] {
             for query in ["", "1"] {
                 let order = Order { by, descending };
@@ -82,7 +82,8 @@ fn every_order_survives_live_changes() {
                 for _ in 0..1500 {
                     let hidden = if rnd(5) == 0 { "." } else { "" };
                     let n = ["n", "N", "n0", "ñ"][rnd(4) as usize];
-                    let name = format!("{hidden}{n}{}", rnd(20)).into_bytes();
+                    let name = format!("{hidden}{n}{}{}", rnd(20), ["", ".rs"][rnd(2) as usize])
+                        .into_bytes();
                     let d = if rnd(3) == 0 {
                         Delta::Remove(name)
                     } else {
@@ -113,9 +114,10 @@ fn every_order_survives_live_changes() {
                         let s = String::from_utf8(l.name(i).to_vec()).unwrap();
                         let n: u32 = s
                             .trim_start_matches(|c: char| !c.is_ascii_digit())
+                            .trim_end_matches(".rs")
                             .parse()
                             .unwrap();
-                        (!s.starts_with('.'), n, s)
+                        (!s.starts_with('.'), n, s.ends_with(".rs"), s)
                     };
                     let mut want: Vec<_> = (0..l.len()).collect();
                     want.sort_by(|&a, &b| {
@@ -124,6 +126,9 @@ fn every_order_survives_live_changes() {
                             SortBy::Name => natural(a).cmp(&natural(b)),
                             SortBy::Size if x.is_dir => std::cmp::Ordering::Equal,
                             SortBy::Size => x.size.cmp(&y.size),
+                            SortBy::Kind => listing::kind(l.name(a), x.is_dir)
+                                .0
+                                .cmp(listing::kind(l.name(b), y.is_dir).0),
                             SortBy::Modified => x.mtime.cmp(&y.mtime),
                         };
                         let col = if descending { col.reverse() } else { col };
@@ -261,7 +266,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
     .unwrap());
     assert_eq!(
         got.iter().map(Listing::len).collect::<Vec<_>>(),
-        [512, 6000]
+        [100, 6000]
     );
     assert_eq!(names(&got[1]), names(&load(&d)));
     assert_eq!(got[1].position_of(b"f00007"), None);

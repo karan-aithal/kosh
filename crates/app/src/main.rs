@@ -3,6 +3,8 @@
 mod keys;
 mod model;
 mod pane;
+mod picker;
+mod sidebar;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -27,6 +29,12 @@ struct App {
     second: RefCell<Option<Pane>>,
     jump: RefCell<listing::Jump>,
     in_second: Cell<bool>,
+    header: gtk::HeaderBar,
+    side: sidebar::Sidebar,
+    side_box: gtk::ScrolledWindow,
+    star: gtk::Button,
+    count: gtk::Label,
+    closed: RefCell<Vec<PathBuf>>,
     status: gtk::Label,
     stop: gtk::Button,
     hold: gtk::Button,
@@ -34,7 +42,7 @@ struct App {
     /// Runs the queue, one item at a time.
     worker: Arc<Mutex<ops::Ops>>,
     /// Rename, new folder and undo, so they do not wait for a long copy.
-    side: Arc<Mutex<ops::Ops>>,
+    quick: Arc<Mutex<ops::Ops>>,
     orders: Rc<pane::Orders>,
     queue: Arc<Mutex<ops::Queue>>,
     pause: Arc<AtomicBool>,
@@ -108,114 +116,246 @@ impl App {
 
     /// Ctrl+K: type a few letters of a folder you use, Enter goes there.
     fn open_jump(self: &Rc<Self>) {
-        let win = gtk::Window::builder()
-            .transient_for(&self.win)
-            .modal(true)
-            .title("Go to folder")
-            .default_width(560)
-            .default_height(340)
-            .build();
-        let entry = gtk::SearchEntry::new();
-        entry.set_tooltip_text(Some("Type part of a folder name"));
-        let list = gtk::ListBox::new();
         let found: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
-        let boxed = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        boxed.set_margin_top(8);
-        boxed.set_margin_bottom(8);
-        boxed.set_margin_start(8);
-        boxed.set_margin_end(8);
-        boxed.append(&entry);
-        boxed.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&list)
-                .vexpand(true)
-                .build(),
-        );
-        win.set_child(Some(&boxed));
-
-        let fill = {
-            let (app, list, found) = (Rc::downgrade(self), list.clone(), found.clone());
-            move |q: &str| {
-                let Some(app) = app.upgrade() else { return };
-                while let Some(c) = list.first_child() {
-                    list.remove(&c);
-                }
-                // No disk access here: a dead network drive must not freeze typing.
-                let hits = app.jump.borrow().find(q, unix_now(), 12);
-                for p in &hits {
-                    let l = gtk::Label::new(None);
-                    l.set_text(&p.to_string_lossy());
-                    l.set_xalign(0.0);
-                    l.set_ellipsize(gtk::pango::EllipsizeMode::Start);
-                    list.append(&l);
-                }
-                list.select_row(list.row_at_index(0).as_ref());
-                *found.borrow_mut() = hits;
-            }
+        let (app, keep) = (self.clone(), found.clone());
+        let find = move |q: &str| {
+            // No disk access here: a dead network drive must not freeze typing.
+            let hits = app.jump.borrow().find(q, unix_now(), 12);
+            let rows = hits
+                .iter()
+                .map(|p| (p.to_string_lossy().into_owned(), String::new()))
+                .collect();
+            *keep.borrow_mut() = hits;
+            rows
         };
-        fill("");
-        // Not search_changed: that one is delayed, so a fast Enter would open the old top row.
-        entry.connect_changed(move |e| fill(&e.text()));
-
-        let go = {
-            let (app, win, found) = (Rc::downgrade(self), win.clone(), found.clone());
-            move |i: usize| {
-                let (Some(app), Some(p)) = (app.upgrade(), found.borrow().get(i).cloned()) else {
-                    return;
-                };
-                win.close();
-                glib::spawn_future_local(async move {
-                    let q = p.clone();
-                    // Gone for good only if its parent is still there; else a drive is unplugged.
-                    let gone = gio::spawn_blocking(move || {
-                        !q.exists() && q.parent().is_some_and(Path::exists)
-                    });
-                    if gone.await.unwrap_or(false) {
-                        app.jump.borrow_mut().forget(&p);
-                        app.jump.borrow().save(&data_dir().join("jump"));
-                        app.say(&format!("{} no longer exists", p.display()));
-                    } else if let Some(pane) = app.current() {
-                        pane.navigate(p);
-                    }
-                });
-            }
-        };
-        let g = go.clone();
-        let l = list.clone();
-        entry.connect_activate(move |_| {
-            if let Some(r) = l.selected_row() {
-                g(r.index() as usize);
-            }
-        });
-        list.connect_row_activated(move |_, r| go(r.index() as usize));
-        let w = win.clone();
-        entry.connect_stop_search(move |_| w.close());
-        // Up and Down move through the results while the cursor stays in the entry.
-        let keys = gtk::EventControllerKey::new();
-        let l = list.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            let step = match key {
-                gtk::gdk::Key::Down => 1,
-                gtk::gdk::Key::Up => -1,
-                _ => return glib::Propagation::Proceed,
+        let app = self.clone();
+        let go = move |i: usize| {
+            let (app, Some(p)) = (app.clone(), found.borrow().get(i).cloned()) else {
+                return;
             };
-            let i = l.selected_row().map_or(0, |r| r.index());
-            if let Some(r) = l.row_at_index((i + step).max(0)) {
-                l.select_row(Some(&r));
+            glib::spawn_future_local(async move {
+                let q = p.clone();
+                // Gone for good only if its parent is still there; else a drive is unplugged.
+                let gone = gio::spawn_blocking(move || {
+                    !q.exists() && q.parent().is_some_and(Path::exists)
+                });
+                if gone.await.unwrap_or(false) {
+                    app.jump.borrow_mut().forget(&p);
+                    app.jump.borrow().save(&data_dir().join("jump"));
+                    app.say(&format!("{} no longer exists", p.display()));
+                } else {
+                    app.with_pane(|pane| pane.navigate(p));
+                }
+            });
+        };
+        let cut = gtk::pango::EllipsizeMode::Start;
+        picker::open(
+            &self.win,
+            "Go to folder",
+            "Type part of a folder name",
+            cut,
+            find,
+            go,
+        );
+    }
+
+    /// Makes the header, sidebar and status line show the active view.
+    fn sync(&self) {
+        let Some(p) = self.current() else { return };
+        if self.header.title_widget().as_ref() != Some(p.0.bar.upcast_ref()) {
+            self.header.set_title_widget(Some(&p.0.bar));
+        }
+        let second = self.second.borrow().clone();
+        let both = second.is_some();
+        for x in self.panes.borrow().iter().chain(second.iter()) {
+            if both && Rc::ptr_eq(&x.0, &p.0) {
+                x.0.root.add_css_class("active");
+            } else {
+                x.0.root.remove_css_class("active");
             }
-            glib::Propagation::Stop
+        }
+        let path = p.path();
+        self.side.select(&path);
+        self.show_star(&path);
+        self.win.set_title(Some(&p.0.tab.text()));
+        self.count.set_text(&p.summary());
+    }
+
+    fn show_star(&self, path: &Path) {
+        let (icon, tip) = if self.side.is_bookmark(path) {
+            ("starred-symbolic", "Remove this bookmark")
+        } else {
+            ("non-starred-symbolic", "Bookmark this folder")
+        };
+        self.star.set_icon_name(icon);
+        self.star.set_tooltip_text(Some(tip));
+    }
+
+    fn toggle_bookmark(self: &Rc<Self>) {
+        let Some(p) = self.current() else { return };
+        match self.side.toggle_bookmark(&p.path()) {
+            Ok(true) => self.say("Bookmarked"),
+            Ok(false) => self.say("Bookmark removed"),
+            Err(e) => self.say(&format!("Couldn't save the bookmarks: {e}")),
+        }
+        self.side.fill(self);
+        self.sync();
+    }
+
+    /// F6: the keys act on the other pane from now on.
+    fn other_pane(&self) {
+        if self.second.borrow().is_none() {
+            return self.say("Press F3 to open a second pane first");
+        }
+        self.in_second.set(!self.in_second.get());
+        self.sync();
+        self.with_pane(|p| p.focus_list());
+    }
+
+    fn next_tab(&self) {
+        let n = self.panes.borrow().len() as u32;
+        if let (Some(i), true) = (self.tabs.current_page(), n > 0) {
+            self.tabs.set_current_page(Some((i + 1) % n));
+            self.with_pane(|p| p.focus_list());
+        }
+    }
+
+    fn reopen_tab(self: &Rc<Self>) {
+        let last = self.closed.borrow_mut().pop();
+        match last {
+            Some(p) => drop(self.add_tab(&p, true)),
+            None => self.say("No closed tab to reopen"),
+        }
+    }
+
+    fn open_in_tabs(self: &Rc<Self>) {
+        let Some(p) = self.current() else { return };
+        let items = p.selected();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let dirs = gio::spawn_blocking(move || {
+                items
+                    .into_iter()
+                    .filter(|i| i.is_dir())
+                    .take(10)
+                    .collect::<Vec<_>>()
+            });
+            let dirs = dirs.await.unwrap_or_default();
+            if dirs.is_empty() {
+                app.say("Select a folder to open it in a new tab");
+            }
+            for d in dirs {
+                app.add_tab(&d, true);
+            }
         });
-        entry.add_controller(keys);
-        win.present();
-        entry.grab_focus();
+    }
+
+    fn copy_path(&self) {
+        let Some(p) = self.current() else { return };
+        let mut items = p.selected();
+        if items.is_empty() {
+            items.push(p.path());
+        }
+        if items.iter().any(|i| i.to_str().is_none()) {
+            return self.say("A name here is not valid text, so its path cannot be copied");
+        }
+        let all: Vec<_> = items.iter().filter_map(|i| i.to_str()).collect();
+        self.win.clipboard().set_text(&all.join("\n"));
+        self.say(&format!("Copied {} path(s)", all.len()));
+    }
+
+    /// The right-click menu, at the pointer or at the top of the list.
+    fn popup_menu(&self, pane: &Pane, at: Option<(f64, f64)>) {
+        let any = !pane.selected().is_empty();
+        let menu = gio::Menu::new();
+        let groups: [&[&str]; 4] = [
+            if any { &["open", "open-tab"] } else { &[] },
+            if any {
+                &["cut", "copy", "paste", "copy-path"]
+            } else {
+                &["paste", "copy-path"]
+            },
+            if any {
+                &["rename", "new-folder"]
+            } else {
+                &["new-folder", "undo", "refresh", "hidden"]
+            },
+            if any { &["trash", "delete"] } else { &[] },
+        ];
+        for ids in groups {
+            let part = gio::Menu::new();
+            for id in ids {
+                let known = keys::ACTIONS.iter().position(|a| a.id == *id);
+                let what = known.map_or("Open", |i| keys::ACTIONS[i].what);
+                let item = gio::MenuItem::new(Some(what), Some(&format!("win.{id}")));
+                let key = known.map_or("Return".into(), |i| self.keys.borrow().get(i).to_owned());
+                if !key.is_empty() {
+                    item.set_attribute_value("accel", Some(&key.to_variant()));
+                }
+                part.append_item(&item);
+            }
+            menu.append_section(None, &part);
+        }
+        let pop = gtk::PopoverMenu::from_model(Some(&menu));
+        // Not the scroll frame: it would never tell the menu its full size.
+        pop.set_parent(&pane.0.root);
+        pop.set_has_arrow(false);
+        pop.set_halign(gtk::Align::Start);
+        let (x, y) = at.unwrap_or((24.0, 48.0));
+        let moved = pane.0.scroll.translate_coordinates(&pane.0.root, x, y);
+        let (x, y) = moved.unwrap_or((x, y));
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        // Later, because the chosen action runs after the menu has closed.
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        pop.popup();
+    }
+
+    fn eject(self: &Rc<Self>, m: &gio::Mount) {
+        let (app, name) = (self.clone(), m.name());
+        self.say(&format!("Ejecting {name}…"));
+        let done = move |r: Result<(), glib::Error>| match r {
+            Ok(()) => app.say(&format!("{name} can be unplugged now")),
+            Err(e) => app.say(&format!("{name} was not ejected: {e}")),
+        };
+        let (flags, op) = (gio::MountUnmountFlags::NONE, gio::MountOperation::new());
+        let none = None::<&gio::Cancellable>;
+        if m.can_eject() {
+            m.eject_with_operation(flags, Some(&op), none, done);
+        } else {
+            m.unmount_with_operation(flags, Some(&op), none, done);
+        }
+    }
+
+    fn mount(self: &Rc<Self>, name: &str, v: &gio::Volume) {
+        self.say(&format!("Mounting {name}…"));
+        let (app, vol) = (self.clone(), v.clone());
+        v.mount(
+            gio::MountMountFlags::NONE,
+            Some(&gio::MountOperation::new()),
+            None::<&gio::Cancellable>,
+            move |r| match r {
+                Ok(()) => {
+                    app.say("");
+                    if let Some(p) = vol.get_mount().and_then(|m| m.root().path()) {
+                        app.with_pane(|pane| pane.navigate(p));
+                    }
+                }
+                Err(e) => app.say(&format!("Could not mount: {e}")),
+            },
+        );
     }
 
     /// F3: show or hide a second folder pane beside the tabs.
     fn toggle_dual(self: &Rc<Self>) {
-        if self.second.borrow_mut().take().is_some() {
+        let open = self.second.borrow_mut().take();
+        if let Some(pane) = open {
+            pane.close();
             self.work.set_end_child(gtk::Widget::NONE);
             self.in_second.set(false);
-            return;
+            return self.sync();
         }
         let start = self.current().map_or_else(glib::home_dir, |p| p.path());
         let pane = self.make_pane(&start);
@@ -224,6 +364,7 @@ impl App {
         self.work.set_position(self.work.width() / 2);
         pane.navigate(start);
         *self.second.borrow_mut() = Some(pane);
+        self.sync();
     }
 
     /// Remembers which pane was used last: keys and paste act on it.
@@ -232,7 +373,9 @@ impl App {
         let app = Rc::downgrade(self);
         fc.connect_enter(move |_| {
             if let Some(a) = app.upgrade() {
-                a.in_second.set(second);
+                if a.in_second.replace(second) != second {
+                    a.sync();
+                }
             }
         });
         pane.0.root.add_controller(fc);
@@ -242,7 +385,9 @@ impl App {
         let app = Rc::downgrade(self);
         click.connect_pressed(move |_, _, _, _| {
             if let Some(a) = app.upgrade() {
-                a.in_second.set(second);
+                if a.in_second.replace(second) != second {
+                    a.sync();
+                }
             }
         });
         pane.0.root.add_controller(click);
@@ -290,13 +435,33 @@ impl App {
                     if a.jump.borrow_mut().visit(&path, unix_now()) {
                         a.jump.borrow().save(&data_dir().join("jump"));
                     }
-                    let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy());
-                    if a.tabs.page_num(&p.0.root).is_some() {
-                        a.tabs.set_tab_label_text(&p.0.root, &name);
-                    }
+                    let name = path
+                        .file_name()
+                        .map_or("System".into(), |n| n.to_string_lossy());
+                    p.0.tab.set_text(&name);
+                    p.0.tab.set_tooltip_text(Some(&path.to_string_lossy()));
+                    a.sync();
                 }
             }
         }));
+        *pane.0.on_count.borrow_mut() = Some(Box::new({
+            let app = app.clone();
+            move |p| {
+                let Some(a) = app.upgrade() else { return };
+                if a.current().is_some_and(|c| Rc::ptr_eq(&c.0, &p.0)) {
+                    a.count.set_text(&p.summary());
+                }
+            }
+        }));
+        let click = gtk::GestureClick::builder().button(3).build();
+        let p = pane.clone();
+        click.connect_pressed(move |_, _, x, y| {
+            if let Some(a) = app.upgrade() {
+                p.select_at(x, y);
+                a.popup_menu(&p, Some((x, y)));
+            }
+        });
+        pane.0.scroll.add_controller(click);
         self.attach_shortcuts(&pane);
         pane
     }
@@ -307,7 +472,7 @@ impl App {
         self.panes.borrow_mut().push(pane.clone());
         let n = self
             .tabs
-            .append_page(&pane.0.root, Some(&gtk::Label::new(Some("…"))));
+            .append_page(&pane.0.root, Some(&self.tab_label(&pane)));
         self.tabs.set_current_page(Some(n));
         if load {
             pane.navigate(path.to_owned());
@@ -315,14 +480,42 @@ impl App {
         pane
     }
 
-    fn close_tab(&self) {
-        if self.panes.borrow().len() < 2 {
+    /// Folder icon, name, and a close button. A middle click closes too.
+    fn tab_label(self: &Rc<Self>, pane: &Pane) -> gtk::Box {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        b.add_css_class("tab-label");
+        let x = gtk::Button::from_icon_name("window-close-symbolic");
+        x.add_css_class("flat");
+        x.set_valign(gtk::Align::Center);
+        x.set_tooltip_text(Some("Close tab"));
+        b.append(&gtk::Image::from_icon_name("folder-symbolic"));
+        b.append(&pane.0.tab);
+        b.append(&x);
+        let close = {
+            let (app, root) = (Rc::downgrade(self), pane.0.root.downgrade());
+            move || {
+                if let (Some(a), Some(root)) = (app.upgrade(), root.upgrade()) {
+                    a.close_page(a.tabs.page_num(&root));
+                }
+            }
+        };
+        let c = close.clone();
+        x.connect_clicked(move |_| c());
+        let middle = gtk::GestureClick::builder().button(2).build();
+        middle.connect_released(move |_, _, _, _| close());
+        b.add_controller(middle);
+        b
+    }
+
+    fn close_page(&self, page: Option<u32>) {
+        let (Some(i), true) = (page, self.panes.borrow().len() > 1) else {
             return;
-        }
-        if let Some(i) = self.tabs.current_page() {
-            self.panes.borrow_mut().remove(i as usize);
-            self.tabs.remove_page(Some(i));
-        }
+        };
+        let pane = self.panes.borrow_mut().remove(i as usize);
+        self.closed.borrow_mut().push(pane.path());
+        self.tabs.remove_page(Some(i));
+        pane.close();
+        self.sync();
     }
 
     fn with_pane(&self, f: impl FnOnce(&Pane)) {
@@ -355,6 +548,16 @@ impl App {
             attached.push((i, s.downgrade()));
             sc.add_shortcut(s);
         }
+        let app = Rc::downgrade(self);
+        sc.add_shortcut(gtk::Shortcut::new(
+            Some(keys::trigger("BackSpace")),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(a) = app.upgrade() {
+                    a.with_pane(|p| p.up());
+                }
+                glib::Propagation::Stop
+            })),
+        ));
         pane.0.scroll.add_controller(sc);
     }
 
@@ -574,7 +777,7 @@ impl App {
         what: &'static str,
         f: impl FnOnce(&mut ops::Ops) -> io::Result<String> + Send + 'static,
     ) {
-        let ops = self.side.clone();
+        let ops = self.quick.clone();
         let app = self.clone();
         glib::spawn_future_local(async move {
             let r =
@@ -748,73 +951,6 @@ impl App {
         }
     }
 
-    fn fill_sidebar(self: &Rc<Self>, list: &gtk::ListBox, targets: &Rc<RefCell<Vec<Target>>>) {
-        while let Some(c) = list.first_child() {
-            list.remove(&c);
-        }
-        let mut t = targets.borrow_mut();
-        t.clear();
-        t.push(Target::Path("Home".into(), glib::home_dir()));
-        for (name, dir) in [
-            ("Documents", glib::UserDirectory::Documents),
-            ("Downloads", glib::UserDirectory::Downloads),
-            ("Pictures", glib::UserDirectory::Pictures),
-            ("Music", glib::UserDirectory::Music),
-            ("Videos", glib::UserDirectory::Videos),
-        ] {
-            if let Some(p) = glib::user_special_dir(dir) {
-                t.push(Target::Path(name.into(), p));
-            }
-        }
-        t.push(Target::Path("Computer".into(), "/".into()));
-        let mon = gio::VolumeMonitor::get();
-        for m in mon.mounts().iter().filter(|m| !m.is_shadowed()) {
-            if let Some(p) = m.root().path() {
-                t.push(Target::Path(m.name().to_string(), p));
-            }
-        }
-        for v in mon.volumes() {
-            if v.get_mount().is_none() && v.can_mount() {
-                t.push(Target::Volume(format!("{} (not mounted)", v.name()), v));
-            }
-        }
-        for x in t.iter() {
-            let (Target::Path(n, _) | Target::Volume(n, _)) = x;
-            let l = gtk::Label::builder()
-                .label(n.as_str())
-                .xalign(0.0)
-                .margin_top(4)
-                .margin_bottom(4)
-                .margin_start(8)
-                .margin_end(8)
-                .build();
-            list.append(&l);
-        }
-    }
-
-    fn open_target(self: &Rc<Self>, t: &Target) {
-        match t {
-            Target::Path(_, p) => {
-                if let Some(pane) = self.current() {
-                    pane.navigate(p.clone());
-                }
-            }
-            Target::Volume(name, v) => {
-                self.say(&format!("Mounting {name}…"));
-                let app = self.clone();
-                v.mount(
-                    gio::MountMountFlags::NONE,
-                    Some(&gio::MountOperation::new()),
-                    None::<&gio::Cancellable>,
-                    move |r| match r {
-                        Ok(()) => app.say("Mounted. Pick it in the sidebar."),
-                        Err(e) => app.say(&format!("Could not mount: {e}")),
-                    },
-                );
-            }
-        }
-    }
-
     fn save_session(&self) {
         let mut out = Vec::new();
         for p in self.panes.borrow().iter() {
@@ -823,11 +959,6 @@ impl App {
         }
         let _ = std::fs::write(data_dir().join("session"), out);
     }
-}
-
-enum Target {
-    Path(String, PathBuf),
-    Volume(String, gio::Volume),
 }
 
 fn load_session() -> Vec<PathBuf> {
@@ -855,7 +986,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         let queue = ops::Queue::open(&journal)?;
         io::Result::Ok((journal.sibling()?, queue, ops::Folders::open(&journal)?))
     };
-    let (side, queue, folders) = match handles() {
+    let (quick, queue, folders) = match handles() {
         Ok(x) => x,
         Err(e) => {
             eprintln!("cannot open the queue: {e}");
@@ -879,14 +1010,80 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     hold.set_visible(false);
     let retry = gtk::Button::with_label("Retry failed");
     retry.set_visible(false);
-    let sidebar = gtk::ListBox::new();
-    sidebar.set_tooltip_text(Some("Places"));
+    let css = gtk::CssProvider::new();
+    css.load_from_data(include_str!("style.css"));
+    if let Some(d) = gtk::gdk::Display::default() {
+        let level = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
+        gtk::style_context_add_provider_for_display(&d, &css, level);
+    }
+    let button = |icon: &str, tip: &str, action: &str| {
+        let b = gtk::Button::from_icon_name(icon);
+        b.set_tooltip_text(Some(tip));
+        b.set_action_name(Some(action));
+        b
+    };
+    let new_tab = button("tab-new-symbolic", "New tab", "win.new-tab");
+    new_tab.add_css_class("flat");
+    tabs.set_action_widget(&new_tab, gtk::PackType::End);
+    let side = sidebar::Sidebar::new();
+    let side_box = gtk::ScrolledWindow::builder()
+        .child(&side.list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_width(180)
+        .build();
+    let menu = gio::Menu::new();
+    for ids in [
+        ["new-folder", "undo", "reopen-tab"],
+        ["hidden", "refresh", "jump"],
+        ["palette", "keys", "sidebar"],
+    ] {
+        let part = gio::Menu::new();
+        for a in ids
+            .iter()
+            .filter_map(|id| keys::ACTIONS.iter().find(|a| a.id == *id))
+        {
+            part.append(Some(a.what), Some(&format!("win.{}", a.id)));
+        }
+        menu.append_section(None, &part);
+    }
+    let main_menu = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .menu_model(&menu)
+        .tooltip_text("Menu")
+        .build();
+    let star = button(
+        "non-starred-symbolic",
+        "Bookmark this folder",
+        "win.bookmark",
+    );
+    let header = gtk::HeaderBar::new();
+    header.pack_start(&button(
+        "sidebar-show-symbolic",
+        "Show or hide the sidebar",
+        "win.sidebar",
+    ));
+    header.pack_end(&main_menu);
+    header.pack_end(&button(
+        "view-dual-symbolic",
+        "Show or hide the second pane",
+        "win.dual",
+    ));
+    header.pack_end(&button(
+        "system-search-symbolic",
+        "Filter this folder",
+        "win.filter",
+    ));
+    header.pack_end(&star);
+    let count = gtk::Label::new(None);
     let win = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Files")
         .default_width(1100)
         .default_height(720)
+        .width_request(800)
+        .height_request(500)
         .build();
+    win.set_titlebar(Some(&header));
     let state = Rc::new(App {
         win: win.clone(),
         tabs: tabs.clone(),
@@ -900,13 +1097,19 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         second: RefCell::new(None),
         jump: RefCell::new(listing::Jump::load(&data_dir().join("jump"))),
         in_second: Cell::new(false),
+        header,
+        side,
+        side_box: side_box.clone(),
+        star,
+        count: count.clone(),
+        closed: RefCell::default(),
         status: status.clone(),
         stop: stop.clone(),
         hold: hold.clone(),
         retry: retry.clone(),
         pause: journal.pause_flag(),
         worker: Arc::new(Mutex::new(journal)),
-        side: Arc::new(Mutex::new(side)),
+        quick: Arc::new(Mutex::new(quick)),
         orders: pane::Orders::new(folders),
         queue: Arc::new(Mutex::new(queue)),
         running: Cell::new(false),
@@ -937,20 +1140,35 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         }
     });
 
-    let targets = Rc::new(RefCell::new(Vec::new()));
-    state.fill_sidebar(&sidebar, &targets);
-    let (a, t) = (state.clone(), targets.clone());
-    sidebar.connect_row_activated(move |_, row| {
-        if let Some(x) = t.borrow().get(row.index() as usize) {
-            a.open_target(x);
+    state.side.fill(&state);
+    let a = state.clone();
+    state
+        .side
+        .list
+        .connect_row_activated(move |_, row| a.side.activated(row, &a));
+    let a = Rc::downgrade(&state);
+    // Not switch-page: during that signal the old page is still the current one.
+    tabs.connect_page_notify(move |_| {
+        if let Some(a) = a.upgrade() {
+            a.in_second.set(false);
+            a.sync();
+        }
+    });
+    // A narrow window needs the room for files. Only crossing the line acts, so F9 still works.
+    let (a, was_wide) = (Rc::downgrade(&state), Cell::new(true));
+    win.connect_default_width_notify(move |w| {
+        let wide = w.default_width() >= 900;
+        if let (Some(a), true) = (a.upgrade(), was_wide.replace(wide) != wide) {
+            a.side_box.set_visible(wide);
         }
     });
     let mon = gio::VolumeMonitor::get();
     {
-        let (a, s, t) = (Rc::downgrade(&state), sidebar.clone(), targets.clone());
+        let a = Rc::downgrade(&state);
         let go = move || {
             if let Some(a) = a.upgrade() {
-                a.fill_sidebar(&s, &t);
+                a.side.fill(&a);
+                a.sync();
             }
         };
         let g = go.clone();
@@ -962,31 +1180,29 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         mon.connect_volume_removed(move |_, _| go());
     }
 
-    let side = gtk::ScrolledWindow::builder()
-        .child(&sidebar)
-        .min_content_width(170)
-        .build();
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    bottom.add_css_class("status");
+    status.set_xalign(1.0);
+    bottom.append(&count);
     bottom.append(&status);
-    let help = gtk::Button::with_label("Shortcuts");
-    help.set_tooltip_text(Some("List and change the keyboard shortcuts"));
-    help.set_action_name(Some("win.keys"));
-    for b in [&retry, &hold, &stop, &help] {
+    for b in [&retry, &hold, &stop] {
         bottom.append(b);
     }
     let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main.append(&state.work);
     main.append(&bottom);
     let split = gtk::Paned::builder()
-        .start_child(&side)
+        .start_child(&side_box)
         .end_child(&main)
-        .position(190)
+        .position(200)
+        .resize_start_child(false)
         .shrink_start_child(false)
         .build();
     win.set_child(Some(&split));
 
     // Window-wide keys. File keys live on each list (see attach_shortcuts).
-    for act in keys::ACTIONS.iter().filter(|a| !a.on_files) {
+    // Every action exists here, so that menus can use it too.
+    for act in keys::ACTIONS {
         let action = gio::SimpleAction::new(act.id, None);
         let s = Rc::downgrade(&state);
         action.connect_activate(move |_, _| {
@@ -995,6 +1211,28 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             }
         });
         win.add_action(&action);
+    }
+    let action = gio::SimpleAction::new("open", None);
+    let s = Rc::downgrade(&state);
+    action.connect_activate(move |_, _| {
+        if let Some(a) = s.upgrade() {
+            a.with_pane(|p| p.open_selected());
+        }
+    });
+    win.add_action(&action);
+    let action = gio::SimpleAction::new("tab", Some(glib::VariantTy::INT32));
+    let t = tabs.clone();
+    action.connect_activate(move |_, i| {
+        if let Some(i) = i
+            .and_then(|i| i.get::<i32>())
+            .filter(|i| *i < t.n_pages() as i32)
+        {
+            t.set_current_page(Some(i as u32));
+        }
+    });
+    win.add_action(&action);
+    for i in 0..9 {
+        app.set_accels_for_action(&format!("win.tab({i})"), &[&format!("<Alt>{}", i + 1)]);
     }
     state.apply_keys();
 

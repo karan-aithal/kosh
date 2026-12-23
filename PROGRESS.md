@@ -1,5 +1,45 @@
 # Progress
 
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-21.
+
+| Task | State |
+|---|---|
+| P0-01, 02, 03 | done |
+| P0-04 | X11 done; Wayland and Cairo on Wayland not measured |
+| P0-05 | organizer tests pass on ext4 only; other drives need the owner's permission |
+| P0-06 | done: all 7 sandbox checks PASS on this machine |
+| P0-07 | blocked: `openssh-server` is not installed (needed before phase 3) |
+| P0-08 | CI file and `deny.toml` in place, never run; action tags not pinned yet |
+| P0-09 | owner has not tried it for a minute and commented yet |
+| P1-01 | done, see "Window" below; "drive removed" and "server offline" states are not there |
+| P1-02, 03, 04, 06, 08 | done; not checked: 100 quick switches (P1-03), filter time per key (P1-06) |
+| P1-05 | no completion in the address bar; history does not restore scroll position |
+| P1-07 | tabs and sort restored; the second pane, scroll position and nearest parent are not |
+| P1-09 | done except that plugging and ejecting a real USB stick was not tried |
+| P1-10 | done |
+| P1-11 | not started |
+| P1-12 | own small tables, not `schema.sql`; no migrations yet |
+| P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
+| P1-16 | rename and new folder done; new file, duplicate and link not |
+| P1-17 | trash and undo done; no trash view |
+| P1-19 | undo done; no redo, no history list |
+| P1-21, 22, 24, 25 | not started |
+| P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
+| P1-26 | default app only |
+
+## Where the screenshots in the owner's `references/` folder lead
+They serve as a list of features and a general feel. Arbora's layout, icons, colours, wording and name are not copied (clean-room rule); the window follows the skill's `ui.md` and the system theme.
+| Seen there | Here |
+|---|---|
+| Sections in the sidebar, bookmarks, clickable path, tabs with close buttons, type column, item count, right-click menu, command palette, split panes | P1-01, done |
+| Folder jump | done earlier (P1-08) |
+| Folder tree, transfer card with bytes and time left, zoom | phase 1, still to do; tree and zoom are not in the skill's spec, ask first |
+| Search in contents | phase 2 |
+| Servers in the sidebar and beside local files | phase 3 |
+| Terminal with search | phase 5 |
+| Batch rename, folder clean-up by size | phase 6 |
+| Tags, tab colours, collecting files in a stack | not in the spec, ask first |
+
 ## Current phase: 1 (core browser) — IN PROGRESS, gate NOT passed
 
 ## Machine
@@ -158,3 +198,20 @@ Checked: unit tests (defaults never clash, swapped/removed/duplicate keys, nonse
 500,000 files, X11, 15 runs: first painted 43.2-48.8 ms in 14 runs and 5.25 s in one; jump p95 10.3-10.5 ms in 10 runs and 40-61 ms in 5. The previous commit, run in turn with it, showed the same slow jumps (2 of 8 runs, against 2 of 8). In Xvfb, without a desktop compositor, 10 runs had no outlier (first painted 51.9-55.9 ms with software drawing, jump p95 17.8-18.4 ms). Likely the desktop holding frames back from a covered or busy window; not proven. The 5.25 s run was seen once and only in this version, so it stays open.
 
 Limits: a second open window learns new keys only after its own restart; dialogs' own keys, Enter, Ctrl+A and arrows are fixed; the key for a digit with Shift is shown as its symbol (Ctrl+Shift+1 as "Shift+Ctrl+!"); keys taken by the desktop itself never reach the app; no Vim mode.
+
+## Window (P1-01)
+
+Done: header with back, forward, up, clickable path (Ctrl+L or a click on its empty part types one), bookmark star, filter, second pane, menu. Sidebar with places, bookmarks (Ctrl+D), drives with free space and eject; it hides below 900 px, F9 toggles. Tabs with close buttons, middle click, Ctrl+Shift+T, Ctrl+Tab, Alt+1 to 9. Type column, sortable and remembered (`crates/listing/src/kind.rs`, by extension only). Status line with counts and selected size. Right-click menu, Ctrl+Shift+P command palette, Ctrl+Shift+C copy path, Ctrl+Enter new tab, Ctrl+H hidden files, Backspace up. Messages with a way out for empty, filtered out, all hidden, no permission, and moved or deleted folders. The active pane has a border. In a narrow pane the type, then the date, make room for names.
+
+Changed keys, following `ui.md`: F6 now goes to the other pane, F7 copies and F8 moves there.
+
+Fixed on the way: after a refresh the keyboard focus went to the tab, so Ctrl+A and F8 did nothing until a click. Closing a tab did not free its rows and its watch.
+
+Checked in Xvfb: every state above, 800-wide window, light and dark theme, a name with `<b>` and `&`; copy, move all, undo, trash all, undo by keyboard only with contents of both folders listed after each step.
+
+500,000 files, X11, 5 runs: first painted 32.4-40.3 ms (budget 50), full load 560-588 ms, jump p95 10.3-10.8 ms, RSS 153-154 empty and 189-193 MB loaded. In an earlier set of 5 the same day one run painted after 262 ms, cause unknown. The Type column pushed the first screen to 57 ms (budget 50); the first batch is now 100 rows instead of 512, because GTK builds up to about 200 rows of widgets for a screen of 25.
+
+Tests: everything passes except 3 live-update tests, which could not start in this session because the system's inotify limit was used up by other programs. They passed on 2026-12-23 earlier; the watcher was not touched since, but `FIRST` was.
+
+Open, for the owner: memory of an empty window is 153-155 MB (budget 150). 55 MB of it is LLVM, loaded by the AMD graphics driver. With `GSK_RENDERER=cairo` it is 105 MB with the same scroll time (one run).
+

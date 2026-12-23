@@ -1,4 +1,5 @@
-//! One folder view: toolbar, address bar, type-to-filter, history and the file list.
+//! One folder view: its address bar (shown in the window header while the view is active),
+//! type-to-filter, history and the file list.
 use crate::model::{FileModel, RowObject};
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -18,10 +19,25 @@ type OnChange = RefCell<Option<Box<dyn Fn(&Pane)>>>;
 type OnMessage = RefCell<Option<Box<dyn Fn(&str)>>>;
 type Text = fn(&listing::Listing, usize) -> String;
 
-fn text_column(title: &str, model: &FileModel, text: Text) -> gtk::ColumnViewColumn {
+/// The columns, in display order.
+const COLUMNS: [SortBy; 4] = [SortBy::Name, SortBy::Size, SortBy::Kind, SortBy::Modified];
+
+/// Why the list is empty although the folder is not known to be.
+#[derive(Clone)]
+enum Trouble {
+    Denied,
+    Gone,
+    Other(String),
+}
+
+fn text_column(title: &str, width: i32, model: &FileModel, text: Text) -> gtk::ColumnViewColumn {
     let f = gtk::SignalListItemFactory::new();
-    f.connect_setup(|_, it| {
-        let l = gtk::Label::builder().xalign(0.0).build();
+    let number = title == "Size";
+    f.connect_setup(move |_, it| {
+        let l = gtk::Label::builder()
+            .xalign(if number { 1.0 } else { 0.0 })
+            .css_classes(["number"])
+            .build();
         it.downcast_ref::<gtk::ListItem>()
             .unwrap()
             .set_child(Some(&l));
@@ -38,7 +54,9 @@ fn text_column(title: &str, model: &FileModel, text: Text) -> gtk::ColumnViewCol
         };
         label.set_text(&text(&m.list(), row.index()));
     });
-    gtk::ColumnViewColumn::new(Some(title), Some(f))
+    let c = gtk::ColumnViewColumn::new(Some(title), Some(f));
+    c.set_fixed_width(width);
+    c
 }
 
 fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
@@ -73,11 +91,8 @@ fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
             return;
         };
         let l = m.list();
-        img.set_icon_name(Some(if l.row(row.index()).is_dir {
-            "folder"
-        } else {
-            "text-x-generic"
-        }));
+        let (_, icon) = listing::kind(l.name(row.index()), l.row(row.index()).is_dir);
+        img.set_icon_name(Some(icon));
         // set_text, never set_markup: file names are untrusted.
         label.set_text(&String::from_utf8_lossy(l.name(row.index())));
     });
@@ -148,6 +163,22 @@ struct State {
 
 pub struct Inner {
     pub root: gtk::Box,
+    /// Back, forward, up and the address. The window puts it in its header.
+    pub bar: gtk::Box,
+    /// The name on this view's tab.
+    pub tab: gtk::Label,
+    /// Clickable parts of the path, or the entry to type one.
+    place: gtk::Stack,
+    crumbs: gtk::Box,
+    state_box: gtk::Box,
+    state_title: gtk::Label,
+    state_button: gtk::Button,
+    trouble: RefCell<Option<Trouble>>,
+    /// The selection or the number of rows changed; told once per idle moment.
+    pub on_count: OnChange,
+    counting: Cell<bool>,
+    /// This load has taken long enough to say so.
+    slow: Cell<bool>,
     pub view: gtk::ColumnView,
     pub scroll: gtk::ScrolledWindow,
     pub model: FileModel,
@@ -185,14 +216,17 @@ impl Pane {
         let sel = gtk::MultiSelection::new(Some(model.clone()));
         let view = gtk::ColumnView::new(Some(sel.clone()));
         view.append_column(&name_column(&model));
-        view.append_column(&text_column("Size", &model, |l, i| {
+        view.append_column(&text_column("Size", 100, &model, |l, i| {
             if l.row(i).is_dir {
                 String::new()
             } else {
                 glib::format_size(l.row(i).size).into()
             }
         }));
-        view.append_column(&text_column("Modified", &model, |l, i| {
+        view.append_column(&text_column("Type", 120, &model, |l, i| {
+            listing::kind(l.name(i), l.row(i).is_dir).0.into()
+        }));
+        view.append_column(&text_column("Modified", 160, &model, |l, i| {
             glib::DateTime::from_unix_local(l.row(i).mtime)
                 .and_then(|d| d.format("%Y-%m-%d %H:%M"))
                 .map(Into::into)
@@ -202,10 +236,8 @@ impl Pane {
         // headers clickable and tell which column was clicked.
         let clicked = Rc::new(Cell::new(SortBy::Name));
         let columns = view.columns();
-        for (i, by) in [SortBy::Name, SortBy::Size, SortBy::Modified]
-            .into_iter()
-            .enumerate()
-        {
+        view.add_css_class("files");
+        for (i, by) in COLUMNS.into_iter().enumerate() {
             let clicked = clicked.clone();
             let probe = gtk::CustomSorter::new(move |_, _| {
                 clicked.set(by);
@@ -230,8 +262,6 @@ impl Pane {
         let back_btn = gtk::Button::from_icon_name("go-previous-symbolic");
         let fwd_btn = gtk::Button::from_icon_name("go-next-symbolic");
         let up_btn = gtk::Button::from_icon_name("go-up-symbolic");
-        let hidden_btn = gtk::ToggleButton::new();
-        hidden_btn.set_icon_name("view-reveal-symbolic");
         for (b, t) in [
             (&back_btn, "Back"),
             (&fwd_btn, "Forward"),
@@ -240,17 +270,47 @@ impl Pane {
             b.set_tooltip_text(Some(t));
             label(b, t);
         }
-        hidden_btn.set_tooltip_text(Some("Show hidden files"));
-        label(&hidden_btn, "Show hidden files");
         let addr = gtk::Entry::builder().hexpand(true).build();
         label(&addr, "Address");
+        let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let crumb_scroll = gtk::ScrolledWindow::builder()
+            .child(&crumbs)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .css_classes(["crumbs"])
+            .build();
+        crumb_scroll.set_tooltip_text(Some("Click the empty part to type an address"));
+        // Names matter most: a narrow view gives up the type first, then the date.
+        let columns = view.columns();
+        scroll.hadjustment().connect_page_size_notify(move |a| {
+            let (width, columns) = (a.page_size(), columns.clone());
+            // Later, because this runs in the middle of laying out.
+            glib::idle_add_local_once(move || {
+                for (i, least, wide) in [(2, 600.0, 120), (3, 440.0, 160)] {
+                    let c = columns.item(i).and_downcast::<gtk::ColumnViewColumn>();
+                    if let Some(c) = c.filter(|c| c.is_visible() != (width >= least)) {
+                        c.set_visible(width >= least);
+                        // GTK 4.6 keeps the width of a hidden column reserved.
+                        c.set_fixed_width(if width >= least { wide } else { 0 });
+                    }
+                }
+            });
+        });
+        // A long path shows its end, which is where you are.
+        crumb_scroll
+            .hadjustment()
+            .connect_changed(|a| a.set_value(a.upper()));
+        let place = gtk::Stack::new();
+        place.add_named(&crumb_scroll, Some("crumbs"));
+        place.add_named(&addr, Some("entry"));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bar.set_hexpand(true);
         for w in [
             back_btn.upcast_ref::<gtk::Widget>(),
             fwd_btn.upcast_ref(),
             up_btn.upcast_ref(),
-            addr.upcast_ref(),
-            hidden_btn.upcast_ref(),
+            place.upcast_ref(),
         ] {
             bar.append(w);
         }
@@ -261,13 +321,47 @@ impl Pane {
         search_bar.connect_entry(&search);
         search_bar.set_key_capture_widget(Some(&view));
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        root.append(&bar);
+        let state_title = gtk::Label::builder()
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .css_classes(["state-title"])
+            .build();
+        let state_button = gtk::Button::builder().halign(gtk::Align::Center).build();
+        let state_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        state_box.append(&state_title);
+        state_box.append(&state_button);
+        let over = gtk::Overlay::new();
+        over.set_child(Some(&scroll));
+        over.add_overlay(&state_box);
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("pane");
         root.append(&search_bar);
-        root.append(&scroll);
+        root.append(&over);
 
         let pane = Pane(Rc::new(Inner {
             root,
+            bar,
+            tab: gtk::Label::builder()
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .width_chars(8)
+                .max_width_chars(20)
+                .build(),
+            place,
+            crumbs,
+            state_box,
+            state_title,
+            state_button: state_button.clone(),
+            trouble: RefCell::default(),
+            on_count: RefCell::new(None),
+            counting: Cell::new(false),
+            slow: Cell::new(false),
             view: view.clone(),
             scroll,
             model,
@@ -323,7 +417,38 @@ impl Pane {
         let p = pane.clone();
         up_btn.connect_clicked(move |_| p.up());
         let p = pane.clone();
-        hidden_btn.connect_toggled(move |b| p.set_hidden(b.is_active()));
+        state_button.connect_clicked(move |_| p.state_action());
+        let p = pane.clone();
+        pane.0
+            .model
+            .connect_items_changed(move |_, _, _, _| p.count_soon());
+        let p = pane.clone();
+        pane.0
+            .sel
+            .connect_selection_changed(move |_, _, _| p.count_soon());
+        let click = gtk::GestureClick::new();
+        let p = pane.clone();
+        click.connect_released(move |_, _, _, _| p.focus_address());
+        crumb_scroll.add_controller(click);
+        // Escape or going elsewhere brings the clickable path back.
+        let keys = gtk::EventControllerKey::new();
+        let p = pane.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gtk::gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            p.focus_list();
+            glib::Propagation::Stop
+        });
+        addr.add_controller(keys);
+        let left = gtk::EventControllerFocus::new();
+        let p = pane.clone();
+        left.connect_leave(move |_| {
+            let shown = p.0.state.borrow().shown_addr.clone();
+            p.0.addr.set_text(&shown);
+            p.0.place.set_visible_child_name("crumbs");
+        });
+        addr.add_controller(left);
         let p = pane.clone();
         search.connect_search_changed(move |s| p.set_query(&s.text()));
         let p = pane.clone();
@@ -344,7 +469,8 @@ impl Pane {
         addr.connect_activate(move |e| {
             let t = e.text().to_string();
             if t == p.0.state.borrow().shown_addr {
-                return; // untouched; the shown text may be a lossy form of the real path
+                // Untouched; the shown text may be a lossy form of the real path.
+                return p.focus_list();
             }
             let t = match t.strip_prefix('~') {
                 Some(rest) => format!("{}{rest}", glib::home_dir().display()),
@@ -372,7 +498,7 @@ impl Pane {
         self.0.state.borrow().path.clone()
     }
     /// An empty list cannot take focus, so its frame does; file keys work in both.
-    fn focus_list(&self) {
+    pub fn focus_list(&self) {
         // The rows live in an inner list (the last child); focus on the outer view
         // would leave Ctrl+A and the arrow keys dead.
         let rows = self.0.view.last_child();
@@ -381,11 +507,207 @@ impl Pane {
         }
     }
     pub fn focus_address(&self) {
+        self.0.place.set_visible_child_name("entry");
         self.0.addr.grab_focus();
         self.0.addr.select_region(0, -1);
     }
     pub fn focus_filter(&self) {
         self.0.search_bar.set_search_mode(true);
+        if let Some(e) = self.0.search_bar.child() {
+            e.grab_focus();
+        }
+    }
+
+    /// Calls `on_count` and picks the empty-folder message, once however many rows changed.
+    fn count_soon(&self) {
+        if self.0.counting.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        glib::idle_add_local_once(move || {
+            let Some(p) = weak.upgrade().map(Pane) else {
+                return;
+            };
+            p.0.counting.set(false);
+            p.show_state();
+            if let Some(f) = &*p.0.on_count.borrow() {
+                f(&p);
+            };
+        });
+    }
+
+    /// Frees what a closed view holds: its running load, its watch and its rows. The widgets'
+    /// handlers refer to each other, so the rest (small) stays until the window closes.
+    pub fn close(&self) {
+        {
+            let mut st = self.0.state.borrow_mut();
+            st.cancel.store(true, Ordering::Relaxed);
+            st.generation += 1;
+        }
+        *self.0.watch.borrow_mut() = None;
+        self.0.model.replace(listing::Listing::default());
+    }
+
+    /// "214 items, 3 selected (22 KB)".
+    pub fn summary(&self) -> String {
+        let l = self.0.model.list();
+        let n = l.len();
+        let mut out = match (n, self.0.state.borrow().query.is_empty()) {
+            (1, true) => "1 item".to_owned(),
+            (_, true) => format!("{n} items"),
+            (_, false) => format!("{n} of {} items", l.total()),
+        };
+        if self.0.busy.get() && self.0.slow.get() {
+            out = format!("Loading… {out}");
+        }
+        let sel = self.0.sel.selection();
+        if let Some((it, first)) = gtk::BitsetIter::init_first(&sel) {
+            let (mut bytes, mut files) = (0, 0);
+            for i in std::iter::once(first).chain(it) {
+                let row = l.row(i as usize);
+                if !row.is_dir {
+                    bytes += row.size;
+                    files += 1;
+                }
+            }
+            out += &format!(", {} selected", sel.size());
+            if files > 0 {
+                out += &format!(" ({})", glib::format_size(bytes));
+            }
+        }
+        out
+    }
+
+    /// Says why the list is empty and offers the way out.
+    fn show_state(&self) {
+        let empty = self.0.model.n_items() == 0 && !self.0.busy.get();
+        self.0.state_box.set_visible(empty);
+        if !empty {
+            return;
+        }
+        let st = self.0.state.borrow();
+        let trouble = self.0.trouble.borrow();
+        let (title, button) = match &*trouble {
+            Some(Trouble::Denied) => (
+                "You don't have permission to open this folder".into(),
+                "Go to the parent folder",
+            ),
+            Some(Trouble::Gone) => (
+                "This folder was moved or deleted".into(),
+                "Go to nearest folder",
+            ),
+            Some(Trouble::Other(e)) => (format!("This folder could not be read: {e}"), "Try again"),
+            None if !st.query.is_empty() => {
+                (format!("No names match “{}”", st.query), "Clear filter")
+            }
+            None if self.0.model.list().total() > 0 => (
+                "Everything in this folder is hidden".into(),
+                "Show hidden files",
+            ),
+            None => ("This folder is empty".into(), "New folder"),
+        };
+        self.0.state_title.set_text(&title);
+        self.0.state_button.set_label(button);
+    }
+
+    fn state_action(&self) {
+        let trouble = self.0.trouble.borrow().clone();
+        match trouble {
+            Some(Trouble::Denied) => self.up(),
+            Some(Trouble::Gone) => {
+                let (p, at) = (self.clone(), self.path());
+                glib::spawn_future_local(async move {
+                    let near = gio::spawn_blocking(move || {
+                        at.ancestors().find(|a| a.is_dir()).map(Path::to_owned)
+                    });
+                    if let Ok(Some(near)) = near.await {
+                        p.navigate(near);
+                    }
+                });
+            }
+            Some(Trouble::Other(_)) => self.reload(),
+            None if !self.0.state.borrow().query.is_empty() => {
+                self.0.search_bar.set_search_mode(false);
+                self.focus_list();
+            }
+            None if self.0.model.list().total() > 0 => self.toggle_hidden(),
+            None => {
+                let _ = self.0.root.activate_action("win.new-folder", None);
+            }
+        }
+    }
+
+    /// The path as buttons. Inside the home folder it starts at "Home".
+    fn show_crumbs(&self, path: &Path) {
+        while let Some(c) = self.0.crumbs.first_child() {
+            self.0.crumbs.remove(&c);
+        }
+        let home = glib::home_dir();
+        let mut parts: Vec<PathBuf> = path.ancestors().map(Path::to_owned).collect();
+        parts.reverse();
+        if path.starts_with(&home) {
+            parts.retain(|p| p.starts_with(&home));
+        }
+        for (i, to) in parts.iter().enumerate() {
+            let name = match to.file_name() {
+                _ if *to == home => "Home".into(),
+                None => "System".into(),
+                Some(n) => n.to_string_lossy(),
+            };
+            if i > 0 {
+                let sep = gtk::Label::new(Some("›"));
+                sep.add_css_class("small");
+                self.0.crumbs.append(&sep);
+            }
+            let text = gtk::Label::builder()
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(28)
+                .build();
+            text.set_text(&name);
+            let b = gtk::Button::builder().child(&text).build();
+            b.add_css_class("flat");
+            if i + 1 == parts.len() {
+                b.add_css_class("here");
+            }
+            let (p, to) = (Rc::downgrade(&self.0), to.clone());
+            b.connect_clicked(move |_| {
+                if let Some(p) = p.upgrade() {
+                    Pane(p).navigate(to.clone());
+                }
+            });
+            self.0.crumbs.append(&b);
+        }
+    }
+
+    /// Selects the row under the pointer unless it is selected already, as a right click should.
+    /// On blank space the selection is cleared.
+    pub fn select_at(&self, x: f64, y: f64) {
+        let Some(rows) = self.0.view.last_child() else {
+            return;
+        };
+        let Some((_, y)) = self.0.scroll.translate_coordinates(&rows, x, y) else {
+            return;
+        };
+        let height = rows.first_child().map_or(0, |r| r.height());
+        if y < 0.0 || height == 0 {
+            return;
+        }
+        let i = ((self.0.scroll.vadjustment().value() + y) / f64::from(height)) as u32;
+        if i >= self.0.model.n_items() {
+            self.0.sel.unselect_all();
+        } else if !self.0.sel.is_selected(i) {
+            self.0.sel.select_item(i, true);
+        }
+    }
+
+    /// Opens the selected folder here, or the selected files with their programs.
+    pub fn open_selected(&self) {
+        let sel = self.0.sel.selection();
+        if sel.size() == 1 {
+            self.0.view.emit_by_name::<()>("activate", &[&sel.nth(0)]);
+        } else {
+            self.message("Select exactly one item to open");
+        }
     }
     pub fn message(&self, m: &str) {
         if let Some(f) = &*self.0.on_message.borrow() {
@@ -448,20 +770,17 @@ impl Pane {
         }
     }
 
-    pub fn set_hidden(&self, on: bool) {
-        let q = {
+    pub fn toggle_hidden(&self) {
+        let (on, q) = {
             let mut st = self.0.state.borrow_mut();
-            st.hidden = on;
-            st.query.clone()
+            st.hidden = !st.hidden;
+            (st.hidden, st.query.clone())
         };
-        self.0.model.set_view(on, &q);
+        self.keep_selection(|m| m.set_view(on, &q));
     }
     /// Points the header arrow at the order in use.
     fn show_arrow(&self, order: Order) {
-        let i = [SortBy::Name, SortBy::Size, SortBy::Modified]
-            .iter()
-            .position(|b| *b == order.by)
-            .unwrap_or(0);
+        let i = COLUMNS.iter().position(|b| *b == order.by).unwrap_or(0);
         let column = self.0.view.columns().item(i as u32);
         let dir = if order.descending {
             gtk::SortType::Descending
@@ -545,18 +864,32 @@ impl Pane {
             st.shown_addr.clone()
         };
         self.0.addr.set_text(&shown);
+        self.show_crumbs(to);
+        self.0.trouble.take();
         self.0.live.set(false);
         *self.0.watch.borrow_mut() = None;
-        self.0.model.replace(l);
+        self.keep_focus(|| self.0.model.replace(l));
         if new_order {
             self.show_arrow(order);
         }
-        if record && has_focus_inside(&self.0.root) {
+        if record && (has_focus_inside(&self.0.root) || has_focus_inside(&self.0.bar)) {
             self.focus_list(); // so Ctrl+V works right after going somewhere
         }
         self.update_buttons();
         if let Some(f) = &*self.0.on_change.borrow() {
             f(self);
+        }
+    }
+
+    /// When the focused row goes, GTK later moves the focus to the tab or the frame, where
+    /// Ctrl+A or Delete do nothing. Takes it to the list at once instead. If the row is still
+    /// there nothing happens, because focusing the list could scroll it.
+    fn keep_focus(&self, change: impl FnOnce()) {
+        let had = has_focus_inside(&self.0.scroll);
+        let focus = self.0.root.root().and_then(|r| r.focus());
+        change();
+        if had && focus.is_none_or(|f| f.root().is_none()) {
+            self.focus_list();
         }
     }
 
@@ -572,7 +905,7 @@ impl Pane {
         } else {
             vec![]
         };
-        change(model);
+        self.keep_focus(|| change(model));
         if picked.is_empty() {
             return;
         }
@@ -633,7 +966,17 @@ impl Pane {
             (st.cancel.clone(), st.generation)
         };
         self.0.busy.set(true);
+        self.0.slow.set(false);
         self.0.first_rows.set(None);
+        let weak = Rc::downgrade(&self.0);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if let Some(p) = weak.upgrade().map(Pane) {
+                if p.0.busy.get() && p.0.state.borrow().generation == generation {
+                    p.0.slow.set(true);
+                    p.count_soon();
+                }
+            }
+        });
         let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<listing::Delta>>();
         let (btx, mut brx) = futures_channel::mpsc::unbounded::<listing::Listing>();
         let p = to.clone();
@@ -678,6 +1021,7 @@ impl Pane {
             return;
         }
         self.0.busy.set(false);
+        self.count_soon();
         match r {
             Ok(Ok(true)) => {
                 if !installed {
@@ -687,9 +1031,7 @@ impl Pane {
                     Some(Ok(w)) => Some(w),
                     // Once per visit: a reload after a job must not hide the job's result.
                     Some(Err(e)) if record => {
-                        self.message(&format!(
-                            "Live updates unavailable ({e}); press F5 to refresh"
-                        ));
+                        self.message(&format!("Live updates are off here ({e}). F5 refreshes"));
                         None
                     }
                     _ => None,
@@ -704,10 +1046,24 @@ impl Pane {
             Ok(Ok(false)) => {}
             Ok(Err(e)) => {
                 self.0.live.set(false);
-                if !installed {
+                let why = match e.kind() {
+                    std::io::ErrorKind::PermissionDenied => Trouble::Denied,
+                    std::io::ErrorKind::NotFound => Trouble::Gone,
+                    _ => Trouble::Other(e.to_string()),
+                };
+                if !installed && to == self.path() {
+                    // This view has nothing else to show.
+                    self.install(listing::Listing::default(), &to, false);
+                    *self.0.trouble.borrow_mut() = Some(why);
+                } else if !installed {
                     let shown = self.0.state.borrow().shown_addr.clone();
                     self.0.addr.set_text(&shown);
-                    self.message(&format!("Cannot open {}: {e}", to.display()));
+                    let at = to.display();
+                    self.message(&match why {
+                        Trouble::Denied => format!("You don't have permission to open {at}"),
+                        Trouble::Gone => format!("{at} does not exist"),
+                        Trouble::Other(e) => format!("Couldn't open {at}: {e}"),
+                    });
                 } else {
                     self.message(&format!("Stopped reading {}: {e}; press F5", to.display()));
                 }
