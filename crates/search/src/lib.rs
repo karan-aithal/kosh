@@ -3,9 +3,11 @@
 mod inside;
 mod limits;
 mod name;
+mod pick;
 pub use inside::{lines, Line};
 use inside::{Inside, Look};
 pub use name::Matcher;
+pub use pick::{best, Pick};
 
 use ignore::WalkState;
 use listing::Listing;
@@ -152,6 +154,23 @@ pub fn find(
     emit: impl FnMut(Listing) -> bool,
 ) -> Result<Report, String> {
     up_to(MOST_HITS, root, q, cancel, looked, emit)
+}
+
+/// Everything below a folder, for `best`: what `find` would go through, up to `most` names.
+pub fn everything(
+    most: usize,
+    root: &Path,
+    hidden: bool,
+    cancel: &AtomicBool,
+    emit: impl FnMut(Listing) -> bool,
+) -> Result<Report, String> {
+    // An empty regular expression fits every name.
+    let q = Query {
+        regex: true,
+        hidden,
+        ..Query::default()
+    };
+    up_to(most, root, &q, cancel, &AtomicU64::new(0), emit)
 }
 
 #[doc(hidden)]

@@ -113,30 +113,34 @@ impl Lines {
                 .width_chars(5)
                 .css_classes(["number", "small"])
                 .build();
-            // Attributes, never markup: the text comes from a file.
-            let marks = pango::AttrList::new();
-            for m in &l.marks {
-                let mut bold = pango::AttrInt::new_weight(pango::Weight::Bold);
-                let mut under = pango::AttrInt::new_underline(pango::Underline::Single);
-                bold.set_start_index(m.start as u32);
-                bold.set_end_index(m.end as u32);
-                under.set_start_index(m.start as u32);
-                under.set_end_index(m.end as u32);
-                marks.insert(bold);
-                marks.insert(under);
-            }
             let text = gtk::Label::builder()
                 .label(&l.text)
                 .xalign(0.0)
                 .hexpand(true)
                 .ellipsize(pango::EllipsizeMode::End)
-                .attributes(&marks)
+                .attributes(&marked(&l.marks))
                 .build();
             row.append(&number);
             row.append(&text);
             self.list.append(&row);
         }
     }
+}
+
+/// Bold and underlined. Attributes, never markup: the text comes from a file.
+pub fn marked(ranges: &[std::ops::Range<usize>]) -> pango::AttrList {
+    let marks = pango::AttrList::new();
+    for m in ranges {
+        let mut bold = pango::AttrInt::new_weight(pango::Weight::Bold);
+        let mut under = pango::AttrInt::new_underline(pango::Underline::Single);
+        bold.set_start_index(m.start as u32);
+        bold.set_end_index(m.end as u32);
+        under.set_start_index(m.start as u32);
+        under.set_end_index(m.end as u32);
+        marks.insert(bold);
+        marks.insert(under);
+    }
+    marks
 }
 
 fn heading(path: &Path, found: usize, more: bool) -> String {

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-03, go to file.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** the rest of P2-06, results as a tree; then P2-08, the separate worker.
 
 | Task | State |
 |---|---|
@@ -31,6 +31,7 @@
 | P1-26 | done; tried with stand-in programs and six odd names. The real `gnome-terminal` was not started |
 | P2-01 | done; time to the first hit and frames with 100,000 hits not measured |
 | P2-02 | done, table test in `crates/search/src/name.rs` |
+| P2-03 | done, see "Go to file (P2-03)" at the end |
 | P2-04 | done, see "Search filters (P2-04)" at the end |
 | P2-05 | done, see "Search inside files (P2-05)" at the end |
 | P2-06 | in part: flat list, and the matching lines of the selected file with the matches marked. Tree is missing |
@@ -396,3 +397,12 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - `crates/search/src/limits.rs` understands what was typed when the search starts: "10 MB" (1 kB is 1000 bytes, as in the list), "2026-12-31", "today", "yesterday", "7 days" (also hours, weeks, months, years ago). A "to" date includes that whole day. Anything else is said to be wrong instead of being ignored. A size and an ending apply to files only.
 - Contents: files outside the limits are not read.
 - Tested: table test of the words, one test of the hits, and by hand in a hidden window. Not tested: speed, screen reader, time zones other than one in the test.
+
+## Go to file (P2-03)
+- Ctrl+P, the menu, or the command palette. Reads the names below the current folder once (`search::everything`: same walk and exclusions as the name search, at most 500,000), then ranks them again after each letter on background threads. Enter shows the file selected in its folder; a folder is entered.
+- `crates/search/src/pick.rs` ranks: whole name (with or without ending), start of the name, start of a word, first letters of words, inside the name, in a folder's name, scattered letters. Then short names, then places near the top. "app/main" wants "app" in the folders. Case and accents are ignored. Own code instead of `nucleo`: its score mixes these, while the task asks for a fixed order.
+- Enter pressed before there are rows waits until all names are read, then takes the best one. A row chosen with the arrow keys stays chosen while more names arrive.
+- `picker.rs` now takes answers that come later; Ctrl+K and the palette use the same window.
+- Memory: the names are freed on closing, and `look::return_memory` (`malloc_trim`) hands freed memory back to the system; second `unsafe` place of the project. In a try on `/usr`, use after closing was 221 MB before, then 289, 326 and 330 MB; why it does not return to the start is not known. Look at this with the memory measurements at the end; the name search did not rise over six times.
+- Fixed on the way: a date test failed on machines without a list of time zones, such as the one of the GitHub checks.
+- Tested: table test of the ranking, and by hand in a hidden window with a small folder and `/usr`. Not tested: speed, other drives, screen reader, two panes, names that are not text in the window.

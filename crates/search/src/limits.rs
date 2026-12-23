@@ -160,15 +160,21 @@ fn words_are_understood() {
         assert!(size(text).is_err(), "{text}");
     }
     // The clocks were put forward the night before.
-    let now: ZonedDateTime = "2026-03-29T12:00:00[Europe/Berlin]".parse().unwrap();
-    let at = |t: &str| t.parse::<ZonedDateTime>().unwrap().timestamp().as_second();
+    // The rules of Berlin written out: the machine may have no list of time zones.
+    let zone = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+    let on = |t: &str| {
+        let t: jiff::civil::DateTime = t.parse().unwrap();
+        t.to_zoned_datetime(zone.clone()).unwrap()
+    };
+    let now = on("2026-03-29T12:00:00");
+    let at = |t: &str| on(t).timestamp().as_second();
     for (text, last, want) in [
-        ("today", false, "2026-03-29T00:00:00[Europe/Berlin]"),
-        ("today", true, "2026-03-29T23:59:59[Europe/Berlin]"),
-        ("Yesterday", false, "2026-03-28T00:00:00[Europe/Berlin]"),
-        ("2024-02-29", true, "2024-02-29T23:59:59[Europe/Berlin]"),
-        ("1 day", false, "2026-03-28T12:00:00[Europe/Berlin]"),
-        ("1 month ago", true, "2026-02-28T12:00:00[Europe/Berlin]"),
+        ("today", false, "2026-03-29T00:00:00"),
+        ("today", true, "2026-03-29T23:59:59"),
+        ("Yesterday", false, "2026-03-28T00:00:00"),
+        ("2024-02-29", true, "2024-02-29T23:59:59"),
+        ("1 day", false, "2026-03-28T12:00:00"),
+        ("1 month ago", true, "2026-02-28T12:00:00"),
     ] {
         assert_eq!(moment(text, &now, last), Ok(at(want)), "{text}");
     }

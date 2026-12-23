@@ -2,6 +2,7 @@
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
 mod find;
+mod goto;
 mod history;
 mod keys;
 mod lines;
@@ -190,15 +191,19 @@ impl App {
     fn open_jump(self: &Rc<Self>) {
         let found: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
         let (app, keep) = (self.clone(), found.clone());
-        let find = move |q: &str| {
+        let find = move |q: &str, show: &picker::Show| {
             // No disk access here: a dead network drive must not freeze typing.
             let hits = app.jump.borrow().find(q, unix_now(), 12);
             let rows = hits
                 .iter()
-                .map(|p| (p.to_string_lossy().into_owned(), String::new()))
+                .map(|p| picker::Row {
+                    text: p.to_string_lossy().into_owned(),
+                    side: String::new(),
+                    marks: vec![],
+                })
                 .collect();
             *keep.borrow_mut() = hits;
-            rows
+            show(rows, "", true);
         };
         let app = self.clone();
         let go = move |i: usize| {
@@ -1670,7 +1675,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
     for ids in [
         &["new-folder", "new-file"][..],
         &["undo", "redo", "history", "reopen-tab"],
-        &["hidden", "refresh", "jump", "trash-open"],
+        &["hidden", "refresh", "goto", "jump", "trash-open"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

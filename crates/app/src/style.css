@@ -84,6 +84,7 @@ entry { background: @page; color: @ink; border: 1px solid @line; border-radius: 
 entry:focus-within { border-color: @accent; outline: 1px solid @accent; }
 entry.error { border-color: @red; }
 list { background: @page; color: @ink; }
+.count { padding: 2px 8px; }
 .picker row { padding: 8px 10px; border-radius: 7px; margin: 1px 4px; }
 .picker row:selected { background: @picked; color: @ink; }
 

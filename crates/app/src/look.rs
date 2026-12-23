@@ -11,7 +11,7 @@ thread_local! {
 
 /// What a screen reader calls a widget.
 ///
-/// The only `unsafe` code of the project. GTK has had this function since 4.0, but the Rust
+/// One of two `unsafe` places in the project; the other is `return_memory`. GTK has had this function since 4.0, but the Rust
 /// library offers it only from 4.10 on, and Ubuntu 22.04 has 4.6. Without it every button is
 /// read out as "GtkImage" and every file as "GtkListItemWidget".
 #[allow(unsafe_code)]
@@ -209,4 +209,20 @@ pub fn menu_button(icon: &str, tip: &str, menu: &gio::Menu) -> gtk::MenuButton {
     }
     b.add_css_class("flat");
     b
+}
+
+/// Gives memory that was freed back to the system, a second from now. By itself the C library
+/// keeps it: hundreds of megabytes after going through 500,000 names.
+#[allow(unsafe_code)]
+pub fn return_memory() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    let trim = || {
+        // SAFETY: takes a plain number, may be called from any thread, and touches free memory only.
+        unsafe { malloc_trim(0) };
+    };
+    glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+        gtk::gio::spawn_blocking(trim);
+    });
 }

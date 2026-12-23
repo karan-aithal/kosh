@@ -151,16 +151,19 @@ impl Pane {
         same.then(|| first.to_owned())
     }
 
+    /// Leaves any results for the folder this is in, and selects it there.
+    pub fn go_to_item(&self, item: &Path) {
+        if let (Some(dir), Some(name)) = (item.parent(), item.file_name()) {
+            self.0.state.borrow_mut().search = None;
+            self.leave_search();
+            self.go_to(dir, name.as_bytes().to_vec());
+        }
+    }
+
     /// Leaves the results for the folder of the selected one.
     pub fn show_in_folder(&self) {
         match self.selected().as_slice() {
-            [one] => {
-                if let (Some(dir), Some(name)) = (one.parent(), one.file_name()) {
-                    self.0.state.borrow_mut().search = None;
-                    self.leave_search();
-                    self.go_to(dir, name.as_bytes().to_vec());
-                }
-            }
+            [one] => self.go_to_item(one),
             _ => self.message("Select exactly one item"),
         }
     }

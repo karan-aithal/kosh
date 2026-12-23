@@ -237,6 +237,9 @@ pub struct Inner {
 pub struct Pane(pub Rc<Inner>);
 
 impl Pane {
+    pub fn shows_hidden(&self) -> bool {
+        self.0.state.borrow().hidden
+    }
     pub fn path(&self) -> PathBuf {
         self.0.state.borrow().path.clone()
     }

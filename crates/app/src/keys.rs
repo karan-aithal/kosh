@@ -75,6 +75,7 @@ pub const ACTIONS: &[Action] = &[
     act("history", "History: undo or redo earlier actions", "<Shift><Control>h", false, crate::history::open),
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),
+    act("goto", "Go to a file here or below", "<Control>p", false, crate::goto::open),
     act("new-tab", "New tab", "<Control>t", false, App::new_tab),
     act("close-tab", "Close tab", "<Control>w", false, |a| a.close_page(a.at.get(), a.half().book.current_page())),
     act("reopen-tab", "Reopen closed tab", "<Shift><Control>t", false, App::reopen_tab),
@@ -237,7 +238,7 @@ pub fn trigger(key: &str) -> gtk::ShortcutTrigger {
 fn open_palette(app: &Rc<App>) {
     let shown = Rc::new(RefCell::new(Vec::<usize>::new()));
     let (keep, a) = (shown.clone(), app.clone());
-    let find = move |q: &str| {
+    let find = move |q: &str, show: &crate::picker::Show| {
         let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
         let fits = |a: &Action| {
             let what = a.what.to_lowercase();
@@ -247,14 +248,15 @@ fn open_palette(app: &Rc<App>) {
         let keys = a.keys.borrow();
         let row = |&i: &usize| {
             let key = Some(keys.get(i)).filter(|k| !k.is_empty());
-            (
-                ACTIONS[i].what.to_owned(),
-                key.map_or(String::new(), pretty),
-            )
+            crate::picker::Row {
+                text: ACTIONS[i].what.to_owned(),
+                side: key.map_or(String::new(), pretty),
+                marks: vec![],
+            }
         };
         let rows = hits.iter().map(row).collect();
         *keep.borrow_mut() = hits;
-        rows
+        show(rows, "", true);
     };
     let a = app.clone();
     let go = move |i: usize| {
