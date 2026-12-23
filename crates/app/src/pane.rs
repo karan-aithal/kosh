@@ -2,6 +2,7 @@
 use crate::model::{FileModel, RowObject};
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
+use listing::SortBy;
 use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
@@ -90,6 +91,7 @@ struct State {
     forward: Vec<PathBuf>,
     hidden: bool,
     query: String,
+    order: listing::Order,
     cancel: Arc<AtomicBool>,
     generation: u64,
     shown_addr: String,
@@ -144,6 +146,29 @@ impl Pane {
                 .map(Into::into)
                 .unwrap_or_default()
         }));
+        // GTK sorts nothing here: the listing does. The sorters only make the
+        // headers clickable and tell which column was clicked.
+        let clicked = Rc::new(Cell::new(SortBy::Name));
+        let columns = view.columns();
+        for (i, by) in [SortBy::Name, SortBy::Size, SortBy::Modified]
+            .into_iter()
+            .enumerate()
+        {
+            let clicked = clicked.clone();
+            let probe = gtk::CustomSorter::new(move |_, _| {
+                clicked.set(by);
+                gtk::Ordering::Smaller
+            });
+            if let Some(c) = columns
+                .item(i as u32)
+                .and_downcast::<gtk::ColumnViewColumn>()
+            {
+                c.set_sorter(Some(&probe));
+                if by == SortBy::Name {
+                    view.sort_by_column(Some(&c), gtk::SortType::Ascending);
+                }
+            }
+        }
         let scroll = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
@@ -205,6 +230,7 @@ impl Pane {
                 forward: vec![],
                 hidden: false,
                 query: String::new(),
+                order: listing::Order::default(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 generation: 0,
                 shown_addr: String::new(),
@@ -218,6 +244,21 @@ impl Pane {
             live: Cell::new(false),
         }));
 
+        if let Some(sorter) = view.sorter() {
+            let p = pane.clone();
+            sorter.connect_changed(move |s, _| {
+                // The main column's probe is asked first, and GTK turns its
+                // answer around when the arrow points down.
+                let (a, b) = (RowObject::new(), RowObject::new());
+                let answer = s.compare(&a, &b);
+                if answer != gtk::Ordering::Equal {
+                    p.set_order(listing::Order {
+                        by: clicked.get(),
+                        descending: answer == gtk::Ordering::Larger,
+                    });
+                }
+            });
+        }
         let p = pane.clone();
         back_btn.connect_clicked(move |_| p.back());
         let p = pane.clone();
@@ -358,6 +399,13 @@ impl Pane {
         };
         self.0.model.set_view(on, &q);
     }
+    fn set_order(&self, order: listing::Order) {
+        if std::mem::replace(&mut self.0.state.borrow_mut().order, order) == order {
+            return;
+        }
+        self.keep_selection(|m| m.set_order(order));
+        self.0.scroll.vadjustment().set_value(0.0);
+    }
     fn set_query(&self, q: &str) {
         let hidden = {
             let mut st = self.0.state.borrow_mut();
@@ -386,9 +434,7 @@ impl Pane {
                     pane.reload();
                     return;
                 }
-                for d in &batch {
-                    pane.0.model.apply(d);
-                }
+                pane.keep_selection(|m| batch.iter().for_each(|d| m.apply(d)));
             }
         });
     }
@@ -404,6 +450,7 @@ impl Pane {
     fn install(&self, mut l: listing::Listing, to: &Path, record: bool) {
         let shown = {
             let mut st = self.0.state.borrow_mut();
+            l.set_order(st.order);
             l.set_view(st.hidden, &st.query);
             if record && st.path != to {
                 let old = std::mem::replace(&mut st.path, to.to_owned());
@@ -428,12 +475,9 @@ impl Pane {
         }
     }
 
-    /// Adds a later batch while the user may already be scrolling or selecting.
-    /// Selection is kept by file name, and the row at the top of the view stays
-    /// at the top, so rows arriving above it do not make the list jump.
-    async fn merge_batch(&self, batch: listing::Listing) {
+    /// Runs a change that may move rows and selects the same files again, by name.
+    fn keep_selection(&self, change: impl FnOnce(&FileModel)) {
         let model = &self.0.model;
-        let n = model.list().len();
         let sel = self.0.sel.selection();
         let picked: Vec<Vec<u8>> = if sel.size() <= 5000 {
             let l = model.list();
@@ -443,6 +487,29 @@ impl Pane {
         } else {
             vec![]
         };
+        change(model);
+        if picked.is_empty() {
+            return;
+        }
+        let keep = gtk::Bitset::new_empty();
+        {
+            let l = model.list();
+            for name in &picked {
+                if let Some(p) = l.position_of(name) {
+                    keep.add(p as u32);
+                }
+            }
+        }
+        let all = gtk::Bitset::new_range(0, model.list().len() as u32);
+        self.0.sel.set_selection(&keep, &all);
+    }
+
+    /// Adds a later batch while the user may already be scrolling or selecting.
+    /// Selection is kept by file name, and the row at the top of the view stays
+    /// at the top, so rows arriving above it do not make the list jump.
+    async fn merge_batch(&self, batch: listing::Listing) {
+        let model = &self.0.model;
+        let n = model.list().len();
         let adj = self.0.scroll.vadjustment();
         let anchor = (adj.value() > 0.0 && n > 0).then(|| {
             let row_h = adj.upper() / n as f64;
@@ -453,20 +520,7 @@ impl Pane {
                 row_h,
             )
         });
-        model.merge(batch);
-        if !picked.is_empty() {
-            let keep = gtk::Bitset::new_empty();
-            {
-                let l = model.list();
-                for name in &picked {
-                    if let Some(p) = l.position_of(name) {
-                        keep.add(p as u32);
-                    }
-                }
-            }
-            let all = gtk::Bitset::new_range(0, model.list().len() as u32);
-            self.0.sel.set_selection(&keep, &all);
-        }
+        self.keep_selection(|m| m.merge(batch));
         if let Some((name, off, row_h)) = anchor {
             let pos = model.list().position_of(&name);
             if let Some(pos) = pos {

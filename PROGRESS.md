@@ -38,7 +38,7 @@ Done and tested:
 
 Not done yet (Phase 1 gate cannot pass without these):
 - inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
-- Grid view, columns view, per-folder remembered view/sort, sort by column.
+- Grid view, columns view, per-folder remembered view/sort.
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
 - Clipboard is internal to the app (no copy/paste with other programs).
@@ -118,3 +118,11 @@ Limits:
 - No byte progress, speed or time left; no list of queued jobs, only the current one; jobs do not run in parallel.
 - Power loss was not tested, only SIGKILL. Moves between drives were not killed mid-way inside the queue test.
 - Two windows sharing the queue: tested in one process only.
+
+## Sort by column (Phase 1)
+
+Done: clicking Name, Size or Modified sorts by it, clicking again reverses. Folders always come first; ties go by name; folders stay in name order when sorting by size (they show none). The selection is kept, the list goes to the top. The order stays while moving between folders in the same pane. The base rows stay in name order and only the display index is sorted, so streaming and live updates work in every order; a file whose size or date changes moves to its new place.
+
+Checked: `every_order_survives_live_changes` (6 orders, with and without a filter, 18,000 random changes against an independently written order, positions and announced changes included). Xvfb: all header states, selection kept, Delete after sorting trashed the right file, order carried into the next folder. Sorting 500,000 made-up rows in memory: 13.5-16.2 ms by size or date, 2.2-6.3 ms by name; the redraw after it was not timed. Browsing speed, 500,000 files, 3 runs: first painted 41.9-44.3 ms, jump p95 10.3 ms, no regression.
+
+Not done: order is not remembered per folder or after a restart; headers cannot be reached by keyboard; names sort by bytes ("file10" before "file2", capitals first); a selection of more than 5,000 files is cleared when sorting; live re-sorting not seen in the running app here (inotify limit), only tested in the library.

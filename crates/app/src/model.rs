@@ -47,6 +47,9 @@ glib::wrapper! { pub struct RowObject(ObjectSubclass<imp::RowObject>); }
 glib::wrapper! { pub struct FileModel(ObjectSubclass<imp::FileModel>) @implements gio::ListModel; }
 
 impl RowObject {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
     pub fn index(&self) -> usize {
         self.imp().index.get() as usize
     }
@@ -83,9 +86,18 @@ impl FileModel {
             [Inserted(p)] => self.items_changed(*p as u32, 0, 1),
             [Removed(p)] => self.items_changed(*p as u32, 1, 0),
             [Changed(p)] => self.items_changed(*p as u32, 1, 1),
-            // A name that switched between file and folder: GTK must not see a half state.
+            // One row moved: GTK must not see a half state, so report the stretch between.
+            [Removed(a), Inserted(b)] => {
+                let (lo, n) = (*a.min(b) as u32, a.abs_diff(*b) as u32 + 1);
+                self.items_changed(lo, n, n);
+            }
             _ => self.items_changed(0, old, self.n_items()),
         }
+    }
+    pub fn set_order(&self, order: listing::Order) {
+        let n = self.n_items();
+        self.imp().list.borrow_mut().set_order(order);
+        self.items_changed(0, n, n);
     }
     pub fn set_view(&self, show_hidden: bool, query: &str) {
         let old = self.n_items();

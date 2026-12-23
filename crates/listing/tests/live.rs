@@ -1,4 +1,4 @@
-use listing::{read, watch, Change, Delta, Listing};
+use listing::{read, watch, Change, Delta, Listing, Order, SortBy};
 use std::{
     fs,
     path::PathBuf,
@@ -58,6 +58,74 @@ fn apply_keeps_order_view_and_positions() {
     assert_eq!(l.apply(&up("zzz", false)), []);
     assert_eq!(l.apply(&up("dd", false)), [Change::Inserted(4)]);
     fs::remove_dir_all(d).unwrap();
+}
+
+/// Random live changes under every order, with and without a filter: the result
+/// must equal a listing sorted from scratch, and the announced changes must
+/// turn the old display into the new one.
+#[test]
+fn every_order_survives_live_changes() {
+    let mut seed = 7u64;
+    let mut rnd = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for by in [SortBy::Name, SortBy::Size, SortBy::Modified] {
+        for descending in [false, true] {
+            for query in ["", "1"] {
+                let order = Order { by, descending };
+                let mut l = Listing::default();
+                l.set_view(false, query);
+                l.set_order(order);
+                for _ in 0..1500 {
+                    let hidden = if rnd(5) == 0 { "." } else { "" };
+                    let name = format!("{hidden}n{}", rnd(40)).into_bytes();
+                    let d = if rnd(3) == 0 {
+                        Delta::Remove(name)
+                    } else {
+                        Delta::Upsert {
+                            name,
+                            is_dir: rnd(4) == 0,
+                            size: rnd(6),
+                            mtime: rnd(6) as i64 - 3,
+                        }
+                    };
+                    let mut shown = names(&l);
+                    let changes = l.apply(&d);
+                    let now = names(&l);
+                    for c in changes {
+                        match c {
+                            Change::Removed(p) => drop(shown.remove(p)),
+                            Change::Inserted(p) => shown.insert(p, now[p].clone()),
+                            Change::Changed(p) => assert_eq!(shown[p], now[p]),
+                        }
+                    }
+                    assert_eq!(shown, now, "{order:?} {query:?} {d:?}");
+                    for (i, n) in now.iter().enumerate() {
+                        assert_eq!(l.position_of(n.as_bytes()), Some(i));
+                    }
+                    // The independent definition of the order.
+                    let mut want: Vec<_> = (0..l.len()).collect();
+                    want.sort_by(|&a, &b| {
+                        let (x, y) = (l.row(a), l.row(b));
+                        let col = match by {
+                            SortBy::Name => l.name(a).cmp(l.name(b)),
+                            SortBy::Size if x.is_dir => std::cmp::Ordering::Equal,
+                            SortBy::Size => x.size.cmp(&y.size),
+                            SortBy::Modified => x.mtime.cmp(&y.mtime),
+                        };
+                        let col = if descending { col.reverse() } else { col };
+                        (y.is_dir.cmp(&x.is_dir))
+                            .then(col)
+                            .then(l.name(a).cmp(l.name(b)))
+                    });
+                    assert!(want.is_sorted(), "{order:?} not in order");
+                }
+            }
+        }
+    }
 }
 
 fn collect(rx: &mpsc::Receiver<Vec<Delta>>, wait: Duration) -> Vec<Delta> {

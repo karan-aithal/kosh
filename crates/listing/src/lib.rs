@@ -40,6 +40,21 @@ pub enum Change {
     Changed(usize),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortBy {
+    #[default]
+    Name,
+    Size,
+    Modified,
+}
+
+/// How the display is ordered. Folders come first in every order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
 mod jump;
 mod watch;
 pub use jump::Jump;
@@ -49,9 +64,11 @@ pub use watch::{watch, Watch};
 pub struct Listing {
     names: Vec<u8>,
     rows: Vec<Row>,
-    /// Indexes into `rows` that pass the hidden/filter view. `None` means all.
-    /// The base listing is never touched, so clearing a filter is free.
+    /// Indexes into `rows` that pass the hidden/filter view, in display order.
+    /// `None` means all, by name. `rows` itself always stays sorted by name:
+    /// merging, live changes and lookups rely on that.
     visible: Option<Vec<u32>>,
+    order: Order,
     show_hidden: bool,
     words: Vec<String>,
 }
@@ -110,16 +127,42 @@ impl Listing {
         self.rebuild_view();
     }
 
+    pub fn set_order(&mut self, order: Order) {
+        self.order = order;
+        self.rebuild_view();
+    }
+
+    /// Sort key of base row `i`: folders first, then the column, then the name
+    /// (which is the base position). Unique, so it also serves to find a row.
+    fn key(&self, i: u32) -> (bool, u64, u32) {
+        let r = &self.rows[i as usize];
+        let k = match self.order.by {
+            SortBy::Name => u64::from(i),
+            // A folder shows no size, so folders stay in name order.
+            SortBy::Size if r.is_dir => 0,
+            SortBy::Size => r.size,
+            // Flipping the sign bit makes dates before 1970 sort first.
+            SortBy::Modified => (r.mtime as u64) ^ (1 << 63),
+        };
+        (!r.is_dir, if self.order.descending { !k } else { k }, i)
+    }
+
     fn rebuild_view(&mut self) {
-        if self.show_hidden && self.words.is_empty() {
+        let by_name = self.order == Order::default();
+        if self.show_hidden && self.words.is_empty() && by_name {
             self.visible = None;
             return;
         }
-        let v = (0..self.rows.len())
+        let shown = (0..self.rows.len())
             .filter(|&i| self.passes(name_of(&self.names, &self.rows[i])))
-            .map(|i| i as u32)
-            .collect();
-        self.visible = Some(v);
+            .map(|i| i as u32);
+        self.visible = Some(if by_name {
+            shown.collect()
+        } else {
+            let mut keys: Vec<_> = shown.map(|i| self.key(i)).collect();
+            keys.sort_unstable();
+            keys.into_iter().map(|k| k.2).collect()
+        });
     }
 
     /// Merges a sorted batch into this sorted listing in one linear pass and
@@ -203,9 +246,26 @@ impl Listing {
                 }
                 match self.find(*is_dir, name) {
                     Ok(i) => {
+                        let old = self.vis_pos(i);
                         self.rows[i].size = *size;
                         self.rows[i].mtime = *mtime;
-                        out.extend(self.vis_pos(i).map(Change::Changed));
+                        let Some(old) = old else { return out };
+                        // A new size or date can move the row to another place.
+                        let new = match self.visible.take() {
+                            None => old,
+                            Some(mut v) => {
+                                v.remove(old);
+                                let new = self.place_in(&v, i as u32);
+                                v.insert(new, i as u32);
+                                self.visible = Some(v);
+                                new
+                            }
+                        };
+                        if new == old {
+                            out.push(Change::Changed(old));
+                        } else {
+                            out.extend([Change::Removed(old), Change::Inserted(new)]);
+                        }
                     }
                     Err(i) => {
                         let Ok(at) = u32::try_from(self.names.len()) else {
@@ -224,15 +284,16 @@ impl Listing {
                             },
                         );
                         let shown = self.passes(name);
-                        if let Some(v) = &mut self.visible {
+                        if let Some(mut v) = self.visible.take() {
                             for x in v.iter_mut().filter(|x| **x as usize >= i) {
                                 *x += 1;
                             }
                             if shown {
-                                let p = v.partition_point(|&x| (x as usize) < i);
+                                let p = self.place_in(&v, i as u32);
                                 v.insert(p, i as u32);
                                 out.push(Change::Inserted(p));
                             }
+                            self.visible = Some(v);
                         } else {
                             out.push(Change::Inserted(i));
                         }
@@ -243,11 +304,20 @@ impl Listing {
         out
     }
 
+    /// Where base row `i` belongs in the ordered index list `v`.
+    fn place_in(&self, v: &[u32], i: u32) -> usize {
+        let k = self.key(i);
+        v.partition_point(|&x| self.key(x) < k)
+    }
+
     /// Display position of base row `i`, if it is shown.
     fn vis_pos(&self, i: usize) -> Option<usize> {
         match &self.visible {
             None => Some(i),
-            Some(v) => v.binary_search(&(i as u32)).ok(),
+            Some(v) => {
+                let p = self.place_in(v, i as u32);
+                (v.get(p) == Some(&(i as u32))).then_some(p)
+            }
         }
     }
 
@@ -423,6 +493,36 @@ fn stat_rows(l: &mut Listing, dir: &impl rustix::fd::AsFd, cancel: &AtomicBool) 
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
+
+    /// A measurement, not a check:
+    /// cargo test --release -p listing sort_speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn sort_speed() {
+        let mut l = Listing::default();
+        let mut x = 1u64;
+        for i in 0..500_000 {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let name = format!("file_{i:06}.txt\0");
+            l.rows.push(Row {
+                name_at: l.names.len() as u32,
+                name_len: name.len() as u16 - 1,
+                is_dir: false,
+                size: x >> 34,
+                mtime: (x >> 33) as i64,
+            });
+            l.names.extend_from_slice(name.as_bytes());
+        }
+        for by in [SortBy::Name, SortBy::Size, SortBy::Modified] {
+            for descending in [false, true] {
+                let t = std::time::Instant::now();
+                l.set_order(Order { by, descending });
+                eprintln!("{by:?} descending={descending}: {:?}", t.elapsed());
+            }
+        }
+    }
 
     #[test]
     fn lists_sorts_and_keeps_non_utf8_names() {
