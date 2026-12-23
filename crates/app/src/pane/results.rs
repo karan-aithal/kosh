@@ -34,6 +34,9 @@ impl Pane {
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| match weak.upgrade() {
             Some(p) if key == gtk::gdk::Key::Down => {
+                if p.sel.selection().is_empty() {
+                    p.sel.select_item(0, true);
+                }
                 Pane(p).focus_list();
                 glib::Propagation::Stop
             }
@@ -47,21 +50,51 @@ impl Pane {
             }
         });
         let _ = self.0.find.set(find);
+        let weak = Rc::downgrade(&self.0);
+        let lines = Lines::new(move || {
+            if let Some(p) = weak.upgrade() {
+                Pane(p).open_selected();
+            }
+        });
+        self.0
+            .root
+            .insert_child_after(&lines.root, Some(&self.0.frame));
+        let _ = self.0.lines.set(lines);
     }
 
-    /// Opens the search box, or goes to it.
-    pub fn open_search(&self) {
+    /// Below what was found inside files: the lines of the selected one.
+    pub(super) fn show_lines(&self) {
+        let Some(lines) = self.0.lines.get() else {
+            return;
+        };
+        let q = self.0.state.borrow().results.clone();
+        let q = q.filter(|q| q.inside && self.0.model.n_items() > 0);
+        lines.root.set_visible(q.is_some());
+        let Some(q) = q else {
+            return lines.forget();
+        };
+        let sel = self.0.sel.selection();
+        let one = (sel.size() == 1).then(|| self.path_at(sel.nth(0) as usize));
+        lines.show(one, &q);
+    }
+
+    /// Opens the search box, or goes to it, for names or for text inside files.
+    pub fn open_search(&self, inside: bool) {
         let Some(find) = self.0.find.get() else {
             return;
         };
         let new = self.0.state.borrow().search.is_none();
         if new {
-            find.show(&search::Query::default());
+            find.show(&search::Query {
+                inside,
+                ..Default::default()
+            });
             find.ended(None);
             find.bar.set_visible(true);
             let mut st = self.0.state.borrow_mut();
             st.search = Some(find.query(st.hidden));
         }
+        find.set_inside(inside);
         self.show_place();
         find.entry.grab_focus();
         find.entry.select_region(0, -1);

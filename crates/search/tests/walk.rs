@@ -1,5 +1,5 @@
 //! The walk against real folders, with GNU find as the judge.
-use search::{names, up_to, End, Query, Report};
+use search::{find, lines, up_to, End, Query, Report};
 use std::{
     collections::BTreeSet,
     fs,
@@ -31,7 +31,7 @@ impl Drop for Tree {
 
 fn run(root: &Path, q: &Query) -> (BTreeSet<Vec<u8>>, Report) {
     let mut last = BTreeSet::new();
-    let r = names(
+    let r = find(
         root,
         q,
         &AtomicBool::new(false),
@@ -92,9 +92,9 @@ fn stops_when_full_cancelled_or_not_allowed() {
     assert_eq!((r.end, r.hits), (End::Complete, all));
     let r = up_to(2, &t.0, &q, &go, &n, |_| true).unwrap();
     assert_eq!((r.end, r.hits), (End::Limited, 2));
-    let r = names(&t.0, &q, &AtomicBool::new(true), &n, |_| true).unwrap();
+    let r = find(&t.0, &q, &AtomicBool::new(true), &n, |_| true).unwrap();
     assert_eq!(r.end, End::Stopped);
-    assert!(names(Path::new("/proc/self"), &q, &go, &n, |_| true).is_err());
+    assert!(find(Path::new("/proc/self"), &q, &go, &n, |_| true).is_err());
 
     use std::os::unix::fs::PermissionsExt;
     let shut = t.0.join("a/b");
@@ -105,4 +105,63 @@ fn stops_when_full_cancelled_or_not_allowed() {
     if !rustix::process::getuid().is_root() {
         assert_eq!((r.end, r.skipped, &r.list[0].0), (End::Partial, 1, &shut));
     }
+}
+
+#[test]
+fn looks_inside_files() {
+    let t = Tree::new("inside");
+    let put = |name: &str, text: &[u8]| fs::write(t.0.join(name), text).unwrap();
+    put("a/one", b"first\nThe Needle, needle\n\nneedles\n");
+    put("a/two", b"nothing");
+    put("a/caf\u{e9}", "un \u{c9}t\u{e9}\n".as_bytes());
+    put("picture", b"\x89PNG\0\0needle");
+    let wide = "needle\n".encode_utf16().flat_map(u16::to_le_bytes);
+    put(
+        "wide",
+        &[&b"\xff\xfe"[..], &wide.collect::<Vec<_>>()].concat(),
+    );
+    fs::File::create(t.0.join("huge"))
+        .unwrap()
+        .set_len(300 << 20)
+        .unwrap();
+    // Reading from this one would wait for ever.
+    let pipe = t.0.join("pipe");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let q = |text: &str| Query {
+        inside: true,
+        ..Query {
+            text: text.into(),
+            ..note(false, &[])
+        }
+    };
+    let set = |all: &[&str]| all.iter().map(|s| s.as_bytes().to_vec()).collect();
+    let (found, r) = run(&t.0, &q("needle"));
+    assert_eq!(found, set(&["a/one", "wide"]));
+    assert_eq!((r.end, r.not_text, r.skipped), (End::Partial, 1, 1));
+    assert_eq!(r.list[0].0, t.0.join("huge"));
+    assert_eq!(run(&t.0, &q("\u{e9}T\u{c9}")).0, set(&["a/caf\u{e9}"]));
+    let exact = Query {
+        case: true,
+        regex: true,
+        ..q("Need.e,")
+    };
+    assert_eq!(run(&t.0, &exact).0, set(&["a/one"]));
+
+    let go = AtomicBool::new(false);
+    let (all, more) = lines(&t.0.join("a/one"), &q("needle"), 9, &go).unwrap();
+    let got: Vec<_> = all.iter().map(|l| (l.number, l.marks.len())).collect();
+    assert_eq!((got, more), (vec![(2, 2), (4, 1)], false));
+    assert!(lines(&t.0.join("a/one"), &q("needle"), 1, &go).unwrap().1);
+    assert!(lines(&t.0.join("picture"), &q("needle"), 9, &go).is_err());
+    assert!(lines(&pipe, &q("needle"), 9, &go).is_err());
+    let bad = Query {
+        regex: true,
+        ..q("(")
+    };
+    let e = find(&t.0, &bad, &go, &AtomicU64::new(0), |_| true).unwrap_err();
+    assert!(e.starts_with("This regular expression is not valid"), "{e}");
 }

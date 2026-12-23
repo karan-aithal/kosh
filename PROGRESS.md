@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-05, contents.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** the rest of P2-04 (kind, extension, size, date).
 
 | Task | State |
 |---|---|
@@ -32,8 +32,9 @@
 | P2-01 | done; time to the first hit and frames with 100,000 hits not measured |
 | P2-02 | done, table test in `crates/search/src/name.rs` |
 | P2-04 | in part: hidden, excluded folders, subfolders, other drives, case, accents. Kind, extension, size, date are missing |
-| P2-06 | in part: flat list. Tree, by file and snippets come with P2-05 |
-| P2-07 | done for names |
+| P2-05 | done, see "Search inside files (P2-05)" at the end |
+| P2-06 | in part: flat list, and the matching lines of the selected file with the matches marked. Tree is missing |
+| P2-07 | done for names and contents |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -378,3 +379,14 @@ Not covered: a folder deep inside that may not be changed (deleting stops there,
 Tried: 4 tests of the crate, one against GNU `find`; in a hidden window with small folders, `/usr` (546,594 names) and `/`: words, wildcard, regular expression, its error, Stop, the limit of 100,000, the list of places not searched, chips, hidden files, grid, trash and undo from the results, show in folder and back.
 
 Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to stop, a server that is gone below the folder, other drives, columns view with results, drag from results, rename, duplicate and link from results, names that are not text in the window, screen reader, dual panes each with a search.
+
+## Tidy-up (2026-12-23)
+`pane.rs` split: `pane/build.rs` (putting it together), `pane/rows.rs` (cells and tiles), `pane/results.rs` (searching). `activate` in `main.rs` split into header, transfer card, drives, actions, benchmark. `look::escape_closes` replaces four copies. No visible change; checked by a scripted run of list, filter, address, back, settings, dual panes, search, delete and undo.
+
+## Search inside files (P2-05)
+- `crates/search/src/inside.rs`, with `grep-searcher`, `grep-regex`, `grep-matcher` (ripgrep's own libraries). `Query.inside` chooses between names and contents; walk, filters, limits, stop and endings are the same. A file is read only up to its first match. No memory-mapping. Files are opened without following links and without waiting (pipes), and only regular files are read.
+- Text is taken as typed, or as a regular expression. Files with a zero byte count as "without plain text" and are counted, not listed; this includes PDF and Office files until P2-09. Files over 256 MB, lines over 32 MB and unreadable files are listed as not searched.
+- "Accents matter" does nothing here and is greyed out: "é" and "e" are always different inside files.
+- Ctrl+Shift+F, or "Inside files" in the search bar. `crates/app/src/lines.rs`: below the hits, the first 500 matching lines of the selected file, read when it is selected, so nothing is stored for the other hits.
+- Compared with ripgrep 14.1.1 (`-uu -l`), same files each time: downloaded crates (3 searches: any case, exact case, regular expression), `/usr/share`, `/usr/share/doc`, `/etc`. Cancelling a search of `/usr` ended it in 3 ms (one try).
+- Not tested: speed, files on other drives, UTF-16 without a mark at the start, screen reader, two panes searching at once.

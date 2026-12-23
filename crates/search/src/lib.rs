@@ -1,6 +1,9 @@
-//! Finds files by name below a folder. No GTK here, so it can be tested alone.
+//! Finds files by name or by what is in them, below a folder. No GTK here, so it can be tested alone.
 //! The hits are handed over as a `Listing` whose names are paths below that folder.
+mod inside;
 mod name;
+pub use inside::{lines, Line};
+use inside::{Inside, Look};
 pub use name::Matcher;
 
 use ignore::WalkState;
@@ -27,6 +30,8 @@ const SYSTEM: [&str; 3] = ["/proc", "/sys", "/dev"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Query {
     pub text: String,
+    /// Look for the text inside files, not in names.
+    pub inside: bool,
     pub regex: bool,
     /// Upper and lower case are different.
     pub case: bool,
@@ -44,6 +49,7 @@ impl Default for Query {
     fn default() -> Self {
         Query {
             text: String::new(),
+            inside: false,
             regex: false,
             case: false,
             accents: false,
@@ -70,8 +76,10 @@ pub enum End {
 pub struct Report {
     pub end: End,
     pub hits: usize,
-    /// Files and folders whose name was compared.
+    /// Files and folders whose name was compared, or files that were read.
     pub looked: u64,
+    /// Files that were passed over because they hold no plain text.
+    pub not_text: u64,
     /// Hidden files and folders passed over. What is inside them is not counted.
     pub hidden: u64,
     pub skipped: usize,
@@ -99,7 +107,7 @@ fn is_system(p: &Path) -> bool {
 /// Searches until done, cancelled or full. Blocks; all its threads have ended when it returns.
 /// `emit` gets everything found so far, sorted, again and again; false stops the search.
 /// `looked` can be read meanwhile to show that it is alive.
-pub fn names(
+pub fn find(
     root: &Path,
     q: &Query,
     cancel: &AtomicBool,
@@ -118,7 +126,9 @@ pub fn up_to(
     looked: &AtomicU64,
     mut emit: impl FnMut(Listing) -> bool,
 ) -> Result<Report, String> {
-    let wanted = Matcher::new(q)?;
+    // Exactly one of the two.
+    let wanted = (!q.inside).then(|| Matcher::new(q)).transpose()?;
+    let inside = q.inside.then(|| Inside::new(q, false)).transpose()?;
     if is_system(root) {
         return Err("The system's own folders /proc, /sys and /dev are not searched".into());
     }
@@ -131,11 +141,14 @@ pub fn up_to(
         .max_depth((!q.subfolders).then_some(1))
         .threads(threads)
         .build_parallel();
-    let (stop, hidden) = (AtomicBool::new(false), AtomicU64::new(0));
+    let stop = AtomicBool::new(false);
+    let (hidden, not_text) = (AtomicU64::new(0), AtomicU64::new(0));
     // Bounded: finding never runs far ahead of collecting.
     let (tx, rx) = mpsc::sync_channel::<Found>(4096);
 
-    let look = |entry: Result<ignore::DirEntry, ignore::Error>, tx: &mpsc::SyncSender<Found>| {
+    let look = |entry: Result<ignore::DirEntry, ignore::Error>,
+                inside: Option<&mut Inside>,
+                tx: &mpsc::SyncSender<Found>| {
         if cancel.load(Relaxed) || stop.load(Relaxed) {
             return WalkState::Quit;
         }
@@ -158,9 +171,31 @@ pub fn up_to(
             hidden.fetch_add(1, Relaxed);
             return WalkState::Skip;
         }
-        looked.fetch_add(1, Relaxed);
         let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-        if wanted.matches(name) {
+        let hit = match inside {
+            None => {
+                looked.fetch_add(1, Relaxed);
+                wanted.as_ref().is_some_and(|w| w.matches(name))
+            }
+            Some(inside) if e.file_type().is_some_and(|t| t.is_file()) => {
+                let found = inside.look(path, [cancel, &stop]);
+                // Also what came of a file that was not read to its end does not count.
+                if cancel.load(Relaxed) || stop.load(Relaxed) {
+                    return WalkState::Quit;
+                }
+                match &found {
+                    Look::Hit | Look::Nothing => looked.fetch_add(1, Relaxed),
+                    Look::NotText => not_text.fetch_add(1, Relaxed),
+                    Look::NoFile | Look::Skipped(_) => 0,
+                };
+                if let Look::Skipped(why) = found {
+                    return tell(Found::Skipped(path.to_owned(), why), WalkState::Continue);
+                }
+                found == Look::Hit
+            }
+            Some(_) => false,
+        };
+        if hit {
             // Gone since its name was read: not a hit any more.
             if let Ok(m) = path.symlink_metadata() {
                 let below = path.strip_prefix(root).unwrap_or(path);
@@ -194,10 +229,10 @@ pub fn up_to(
     let (mut skipped, mut list, mut limited) = (0, vec![], false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            let tx = tx;
+            let (tx, inside) = (tx, inside);
             walk.run(|| {
-                let (tx, look) = (tx.clone(), &look);
-                Box::new(move |e| look(e, &tx))
+                let (tx, look, mut inside) = (tx.clone(), &look, inside.clone());
+                Box::new(move |e| look(e, inside.as_mut(), &tx))
             });
         });
         let mut shown = None;
@@ -249,6 +284,7 @@ pub fn up_to(
         end,
         hits: all.total(),
         looked: looked.load(Relaxed),
+        not_text: not_text.load(Relaxed),
         hidden: hidden.load(Relaxed),
         skipped,
         list,

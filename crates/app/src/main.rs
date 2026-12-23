@@ -4,6 +4,7 @@ mod address;
 mod find;
 mod history;
 mod keys;
+mod lines;
 mod look;
 mod model;
 mod open;
@@ -1701,7 +1702,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
     header.pack_end(&dual);
     header.pack_end(&look::button(
         "fm-search-symbolic",
-        "Search for names here and below",
+        "Search names or inside files, here and below",
         "win.search",
     ));
     (header, dual)

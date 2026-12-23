@@ -9,6 +9,9 @@ listing = { path = "../listing" }
 rustix.workspace = true
 # Used only as a fast parallel walk: none of its .gitignore rules are switched on.
 ignore = "0.4"
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
 regex = "1"
 unicode-normalization = "0.1"
 [lints]

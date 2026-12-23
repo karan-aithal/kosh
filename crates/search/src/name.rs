@@ -39,13 +39,25 @@ fn even(name: &[u8], lower: bool, plain: bool) -> Cow<'_, str> {
     if lower { one.to_lowercase() } else { one }.into()
 }
 
+pub(crate) fn not_too_long(q: &Query) -> Result<(), String> {
+    match q.text.len() > MOST_PATTERN {
+        true => Err("This is too long to search for".into()),
+        false => Ok(()),
+    }
+}
+
+/// The last line of the library's message; the ones before draw the place of the mistake.
+pub(crate) fn not_valid(e: &str) -> String {
+    let last = e.lines().last().unwrap_or_default();
+    let why = last.trim_start_matches("error: ");
+    format!("This regular expression is not valid: {why}")
+}
+
 impl Matcher {
     /// Words are searched for anywhere in the name, in any order. One with `*` or `?` has to fit
     /// the whole name. A regular expression can stand between slashes.
     pub fn new(q: &Query) -> Result<Matcher, String> {
-        if q.text.len() > MOST_PATTERN {
-            return Err("This is too long to search for".into());
-        }
+        not_too_long(q)?;
         let build = |pattern: &str| {
             // These expressions never take exponential time; the limit is for their size.
             RegexBuilder::new(pattern)
@@ -58,12 +70,7 @@ impl Matcher {
         let mut tests = vec![];
         if q.regex {
             let inner = text.strip_prefix('/').and_then(|t| t.strip_suffix('/'));
-            let r = build(inner.unwrap_or(&text)).map_err(|e| {
-                let e = e.to_string();
-                let last = e.lines().last().unwrap_or_default();
-                let why = last.trim_start_matches("error: ");
-                format!("This regular expression is not valid: {why}")
-            })?;
+            let r = build(inner.unwrap_or(&text)).map_err(|e| not_valid(&e.to_string()))?;
             tests.push(Test::Fits(r));
         } else {
             for word in text.split_whitespace() {

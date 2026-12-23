@@ -155,6 +155,7 @@ impl Pane {
             addr: addr.clone(),
             typing: std::cell::OnceCell::new(),
             find: std::cell::OnceCell::new(),
+            lines: std::cell::OnceCell::new(),
             search_bar,
             back_btn: back_btn.clone(),
             fwd_btn: fwd_btn.clone(),

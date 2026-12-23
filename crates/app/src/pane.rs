@@ -3,6 +3,7 @@
 use crate::{
     address::Address,
     find::{split, Find},
+    lines::Lines,
     look,
     model::{FileModel, RowObject},
     sides::{self, Side},
@@ -214,6 +215,7 @@ pub struct Inner {
     addr: gtk::Entry,
     typing: std::cell::OnceCell<Rc<Address>>,
     find: std::cell::OnceCell<Rc<Find>>,
+    lines: std::cell::OnceCell<Rc<Lines>>,
     search_bar: gtk::SearchBar,
     back_btn: gtk::Button,
     fwd_btn: gtk::Button,
@@ -302,6 +304,7 @@ impl Pane {
                 row = r.next_sibling();
             }
             p.show_sides();
+            p.show_lines();
             p.pictures_soon();
         });
     }
@@ -1344,6 +1347,9 @@ impl Pane {
             q.filter(|q| !q.text.is_empty())
         };
         let looked = Arc::new(AtomicU64::new(0));
+        if let Some(l) = self.0.lines.get() {
+            l.forget();
+        }
         self.0.busy.set(true);
         self.0.slow.set(false);
         self.0.first_rows.set(None);
@@ -1364,7 +1370,7 @@ impl Pane {
         let (p, q) = (to.clone(), wanted.clone());
         let worker = gio::spawn_blocking(move || {
             if let Some(q) = q {
-                let r = search::names(&p, &q, &cancel, &looked, |mut l| {
+                let r = search::find(&p, &q, &cancel, &looked, |mut l| {
                     if mixed {
                         l.mix_folders();
                     }

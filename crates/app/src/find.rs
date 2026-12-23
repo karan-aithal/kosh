@@ -1,4 +1,4 @@
-//! The parts of a pane for searching by name: the box in the header, the line with what limits
+//! The parts of a pane for searching by name or inside files: the box in the header, the line with what limits
 //! the search, and the line that says how it ended. The hits are shown by the pane's own list.
 use crate::look;
 use gtk::prelude::*;
@@ -16,6 +16,7 @@ pub struct Find {
     skipped: gtk::Button,
     chips: gtk::Box,
     here: gtk::ToggleButton,
+    inside: gtk::ToggleButton,
     regex: gtk::CheckButton,
     case: gtk::CheckButton,
     accents: gtk::CheckButton,
@@ -30,19 +31,11 @@ pub struct Find {
 impl Find {
     /// `changed` runs when anything about the search was changed by the user.
     pub fn new(changed: impl Fn() + 'static) -> Rc<Find> {
-        let entry = gtk::SearchEntry::builder()
-            .hexpand(true)
-            .placeholder_text("Search by name: words, *.pdf")
-            .build();
-        look::spoken(&entry, "Search by name");
-        let here = gtk::ToggleButton::with_label("This folder");
-        let below = gtk::ToggleButton::with_label("Subfolders");
-        below.set_group(Some(&here));
+        let entry = gtk::SearchEntry::builder().hexpand(true).build();
+        let (what, by_name, inside) = pair("Names", "Inside files");
+        by_name.set_active(true);
+        let (place, here, below) = pair("This folder", "Subfolders");
         below.set_active(true);
-        let place = gtk::Box::default();
-        place.add_css_class("choice");
-        place.append(&here);
-        place.append(&below);
 
         let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
         options.add_css_class("props");
@@ -77,6 +70,7 @@ impl Find {
             .hexpand(true)
             .build();
         let first = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        first.append(&what);
         first.append(&place);
         first.append(&filters);
         first.append(&chip_scroll);
@@ -126,6 +120,7 @@ impl Find {
             skipped,
             chips,
             here,
+            inside,
             regex,
             case,
             accents,
@@ -140,6 +135,7 @@ impl Find {
             let f = Rc::downgrade(f);
             move || {
                 if let Some(f) = f.upgrade().filter(|f| !f.setting.get()) {
+                    f.show_mode();
                     f.show_chips();
                     (f.changed)();
                 }
@@ -149,6 +145,8 @@ impl Find {
         f.entry.connect_search_changed(move |_| t());
         let t = tell(&f);
         f.here.connect_toggled(move |_| t());
+        let t = tell(&f);
+        f.inside.connect_toggled(move |_| t());
         for c in [&f.regex, &f.case, &f.accents, &f.drives] {
             let t = tell(&f);
             c.connect_toggled(move |_| t());
@@ -171,10 +169,17 @@ impl Find {
 
     /// What is asked for now.
     pub fn query(&self, hidden: bool) -> Query {
-        let excluded = self.excluded.text();
+        let (excluded, text) = (self.excluded.text(), self.entry.text());
+        let inside = self.inside.is_active();
         let names = excluded.split(',').map(str::trim);
         Query {
-            text: self.entry.text().trim().into(),
+            // In a file a space before a word can matter.
+            text: match text.trim() {
+                "" => String::new(),
+                _ if inside => text.into(),
+                words => words.into(),
+            },
+            inside,
             regex: self.regex.is_active(),
             case: self.case.is_active(),
             accents: self.accents.is_active(),
@@ -193,17 +198,33 @@ impl Find {
         self.case.set_active(q.case);
         self.accents.set_active(q.accents);
         if self.here.is_active() == q.subfolders {
-            // Of a pair, only switching one on works.
-            let other = self.here.next_sibling();
-            match other.and_downcast::<gtk::ToggleButton>() {
-                Some(below) if q.subfolders => below.set_active(true),
-                _ => self.here.set_active(true),
-            }
+            choose(&self.here, !q.subfolders);
         }
+        self.set_inside(q.inside);
         self.drives.set_active(q.other_drives);
         self.excluded.set_text(&q.excluded.join(", "));
         self.setting.set(false);
+        self.show_mode();
         self.show_chips();
+    }
+
+    /// Looks inside files, or at names.
+    pub fn set_inside(&self, on: bool) {
+        if self.inside.is_active() != on {
+            choose(&self.inside, on);
+        }
+    }
+
+    fn show_mode(&self) {
+        let inside = self.inside.is_active();
+        let (hint, name) = match inside {
+            true => ("Search for text inside files", "Search inside files"),
+            false => ("Search by name: words, *.pdf", "Search by name"),
+        };
+        self.entry.set_placeholder_text(Some(hint));
+        look::spoken(&self.entry, name);
+        // Text in files is compared as it stands.
+        self.accents.set_sensitive(!inside);
     }
 
     /// Everything that changes what is found stands in the bar, and a click takes it away.
@@ -233,7 +254,7 @@ impl Find {
             (&self.regex, "Regular expression"),
             (&self.drives, "Other drives too"),
         ] {
-            if c.is_active() {
+            if c.is_active() && c.is_sensitive() {
                 let c = c.clone();
                 chip(text, Box::new(move || c.set_active(false)));
             }
@@ -257,11 +278,14 @@ impl Find {
         self.stop.set_visible(true);
         self.skipped.set_visible(false);
         self.entry.remove_css_class("error");
-        self.line.set_text(&format!(
-            "Searching… {} found, {} names looked at",
-            number(found as u64),
-            number(looked)
-        ));
+        let looked = number(looked);
+        self.line.set_text(&match self.inside.is_active() {
+            true => format!("Searching… found in {}, {looked} read", files(found as u64)),
+            false => format!(
+                "Searching… {} found, {looked} names looked at",
+                number(found as u64)
+            ),
+        });
     }
 
     /// How it ended, or nothing at all when there is no search.
@@ -269,18 +293,19 @@ impl Find {
         self.stop.set_visible(false);
         self.entry.remove_css_class("error");
         let (text, report) = match r {
+            None if self.inside.is_active() => ("Type a part of the text".into(), None),
             None => ("Type part of a name".into(), None),
             Some(Err(e)) => {
                 self.entry.add_css_class("error");
                 (e, None)
             }
-            Some(Ok(r)) => (words(&r), Some(r)),
+            Some(Ok(r)) => (words(&r, self.inside.is_active()), Some(r)),
         };
         self.line.set_text(&text);
         let n = report.as_ref().map_or(0, |r| r.skipped);
         self.skipped.set_visible(n > 0);
         self.skipped
-            .set_label(&format!("{} not searched inside", number(n as u64)));
+            .set_label(&format!("{} not searched", number(n as u64)));
         self.hidden
             .set_visible(report.as_ref().is_some_and(|r| r.hidden > 0));
         *self.report.borrow_mut() = report;
@@ -325,8 +350,44 @@ impl Find {
     }
 }
 
-fn words(r: &Report) -> String {
+/// Two buttons of which one is pressed.
+fn pair(one: &str, other: &str) -> (gtk::Box, gtk::ToggleButton, gtk::ToggleButton) {
+    let one = gtk::ToggleButton::with_label(one);
+    let other = gtk::ToggleButton::with_label(other);
+    other.set_group(Some(&one));
+    let b = gtk::Box::builder().css_classes(["choice"]).build();
+    b.append(&one);
+    b.append(&other);
+    (b, one, other)
+}
+
+/// Of a pair, only switching one on works.
+fn choose(b: &gtk::ToggleButton, on: bool) {
+    let other = b.next_sibling().or_else(|| b.prev_sibling());
+    match other.and_downcast::<gtk::ToggleButton>() {
+        Some(other) if !on => other.set_active(true),
+        _ => b.set_active(true),
+    }
+}
+
+fn words(r: &Report, inside: bool) -> String {
     let (hits, looked) = (number(r.hits as u64), number(r.looked));
+    if inside {
+        let text = match r.end {
+            End::Complete | End::Partial => {
+                format!("Found in {}, {looked} read", files(r.hits as u64))
+            }
+            End::Stopped => format!(
+                "Stopped: found in {} so far, {looked} read",
+                files(r.hits as u64)
+            ),
+            End::Limited => format!("The first {hits} files, there are more. Search for more text"),
+        };
+        return match r.not_text {
+            0 => text,
+            n => format!("{text}, {} without plain text left out", number(n)),
+        };
+    }
     match r.end {
         End::Complete => format!("{hits} found, all {looked} names looked at"),
         End::Partial => format!("{hits} found in {looked} names, but not everywhere"),
@@ -335,8 +396,15 @@ fn words(r: &Report) -> String {
     }
 }
 
+fn files(n: u64) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{} files", number(n)),
+    }
+}
+
 /// 12345 as "12,345".
-fn number(n: u64) -> String {
+pub fn number(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

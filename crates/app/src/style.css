@@ -104,3 +104,6 @@ list { background: @page; color: @ink; }
 .find .choice button:checked { background: @page; font-weight: bold; }
 .find button.chip { min-height: 20px; padding: 0 8px; border-radius: 10px; background: @tab; font-size: 0.88em; }
 .find button.chip image { color: @dim; -gtk-icon-size: 12px; }
+.lines { border-top: 1px solid @line; background: @page; }
+.lines > .title { padding: 6px 12px; font-weight: bold; }
+.lines row { padding: 2px 12px; }
