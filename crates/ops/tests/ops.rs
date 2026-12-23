@@ -292,22 +292,3 @@ fn rusqlite_insert(db: &Path, stage: &Path) -> i64 {
     c.query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
         .unwrap()
 }
-
-#[test]
-fn a_batch_undoes_as_one() {
-    let mut e = Env::new("batch");
-    let files: Vec<_> = ["a", "b", "c"]
-        .iter()
-        .map(|n| e.w(&format!("src/{n}"), n))
-        .collect();
-    e.ops.begin_batch();
-    for f in &files {
-        e.ops.trash(f).unwrap();
-    }
-    e.ops.end_batch();
-    e.ops.trash(&e.w("src/d", "d")).unwrap(); // separate action
-    e.ops.undo().unwrap();
-    assert!(e.p("src/d").exists() && !files[0].exists());
-    e.ops.undo().unwrap();
-    assert!(files.iter().all(|f| f.exists()));
-}

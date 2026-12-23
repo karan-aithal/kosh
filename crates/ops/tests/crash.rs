@@ -101,7 +101,20 @@ fn killing_at_random_points_loses_nothing() {
     if std::env::var_os("CRASH_WORK").is_some() {
         return;
     }
-    let work = std::env::temp_dir().join(format!("ops-crash-{}", std::process::id()));
+    // Independent workers, each with its own folder and its own time measurement.
+    let caught: usize = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..WORKERS).map(|w| s.spawn(move || rounds(w))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    eprintln!("{ROUNDS} kills, {caught} operations caught mid-flight; no file lost");
+    assert!(caught >= 10, "kills rarely landed mid-operation: weak test");
+}
+
+const ROUNDS: u64 = 30;
+const WORKERS: u64 = 5;
+
+fn rounds(worker: u64) -> usize {
+    let work = std::env::temp_dir().join(format!("ops-crash-{}-{worker}", std::process::id()));
     let exe = std::env::current_exe().unwrap();
     let run = |kill_after: Option<Duration>| {
         let mut c = Command::new(&exe)
@@ -126,8 +139,8 @@ fn killing_at_random_points_loses_nothing() {
     let full = t.elapsed();
     check(&work, 0, true);
 
-    let (rounds, mut interrupted) = (30u64, 0);
-    for round in 1..=rounds {
+    let mut interrupted = 0;
+    for round in (1..=ROUNDS).filter(|r| r % WORKERS == worker) {
         reset(&work);
         let frac = ((round * 2654435761) % 1000) as f64 / 1000.0;
         run(Some(full.mul_f64(0.05 + 0.9 * frac)));
@@ -138,10 +151,6 @@ fn killing_at_random_points_loses_nothing() {
         run(None); // resume: everything must finish correctly
         check(&work, round, true);
     }
-    eprintln!("{rounds} kills ({full:?} full run), {interrupted} operations caught mid-flight; no file lost");
-    assert!(
-        interrupted >= 10,
-        "kills rarely landed mid-operation: weak test"
-    );
     fs::remove_dir_all(work).unwrap();
+    interrupted
 }

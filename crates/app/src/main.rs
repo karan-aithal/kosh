@@ -5,6 +5,7 @@ mod pane;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
+use ops::Kind;
 use pane::{next_frame, Pane};
 use std::{
     cell::{Cell, RefCell},
@@ -17,14 +18,6 @@ use std::{
     time::Instant,
 };
 
-#[derive(Clone, Copy, PartialEq)]
-enum Job {
-    Copy,
-    Move,
-    Trash,
-    Delete,
-}
-
 struct App {
     win: gtk::ApplicationWindow,
     tabs: gtk::Notebook,
@@ -35,9 +28,19 @@ struct App {
     in_second: Cell<bool>,
     status: gtk::Label,
     stop: gtk::Button,
-    ops: Arc<Mutex<ops::Ops>>,
+    hold: gtk::Button,
+    retry: gtk::Button,
+    /// Runs the queue, one item at a time.
+    worker: Arc<Mutex<ops::Ops>>,
+    /// Rename, new folder and undo, so they do not wait for a long copy.
+    side: Arc<Mutex<ops::Ops>>,
+    queue: Arc<Mutex<ops::Queue>>,
+    pause: Arc<AtomicBool>,
+    running: Cell<bool>,
+    /// A job was added while the worker was busy: look once more before resting.
+    again: Cell<bool>,
     clip: RefCell<Option<(Vec<PathBuf>, bool)>>,
-    cancel: RefCell<Arc<AtomicBool>>,
+    cancel: Arc<AtomicBool>,
 }
 
 fn unix_now() -> u64 {
@@ -65,6 +68,11 @@ fn rss_mb() -> u64 {
         })
         .unwrap_or(0)
         / 1024
+}
+
+/// Trash and delete meet no conflicts, so the policy does not matter.
+fn plain(items: Vec<PathBuf>) -> Vec<(PathBuf, ops::Policy)> {
+    items.into_iter().map(|i| (i, ops::Policy::Skip)).collect()
 }
 
 impl App {
@@ -336,7 +344,7 @@ impl App {
         add("F2", App::rename_sel);
         add("<Control><Shift>n", App::new_folder);
         add("<Control>z", |a| a.with_ops("Undo", |o| o.undo()));
-        pane.0.view.add_controller(sc);
+        pane.0.scroll.add_controller(sc);
     }
 
     fn copy_sel(&self, cut: bool) {
@@ -361,60 +369,79 @@ impl App {
     }
 
     fn paste_into(self: &Rc<Self>, items: Vec<PathBuf>, cut: bool, dst: PathBuf) {
-        let clashes: Vec<&PathBuf> = items
-            .iter()
-            .filter(|i| {
-                i.file_name()
-                    .is_some_and(|n| std::fs::symlink_metadata(dst.join(n)).is_ok())
-            })
-            .collect();
-        let job = if cut { Job::Move } else { Job::Copy };
-        if clashes.is_empty() {
-            self.run_job(job, items, dst, ops::Policy::Skip);
-            return;
-        }
-        let any_dir = clashes.iter().any(|c| c.is_dir());
+        let kind = if cut { Kind::Move } else { Kind::Copy };
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            // What is in the way: nothing, a file, or a folder a folder could merge with.
+            let to = dst.clone();
+            let look = gio::spawn_blocking(move || {
+                let real_dir = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+                let clash = |i: &PathBuf| {
+                    let there = to.join(i.file_name()?);
+                    there.symlink_metadata().ok()?;
+                    Some(real_dir(i) && real_dir(&there))
+                };
+                items
+                    .into_iter()
+                    .map(|i| (clash(&i), i))
+                    .collect::<Vec<_>>()
+            });
+            let Ok(found) = look.await else { return };
+            let mut choice = [ops::Policy::Skip; 2]; // for files, for folders
+            for folders in [false, true] {
+                let n = found.iter().filter(|f| f.0 == Some(folders)).count();
+                if n > 0 {
+                    match app.ask_conflict(n, folders).await {
+                        Some(p) => choice[usize::from(folders)] = p,
+                        None => return,
+                    }
+                }
+            }
+            let items = found
+                .into_iter()
+                .map(|(c, i)| (i, c.map_or(ops::Policy::Skip, |f| choice[usize::from(f)])))
+                .collect();
+            app.enqueue(kind, items, dst);
+        });
+    }
+
+    /// One answer per kind of conflict. `None` means the whole paste is cancelled.
+    async fn ask_conflict(&self, n: usize, folders: bool) -> Option<ops::Policy> {
+        let what = if folders { "folder" } else { "file" };
         let d = gtk::MessageDialog::builder()
             .transient_for(&self.win)
             .modal(true)
             .message_type(gtk::MessageType::Question)
-            .text(format!(
-                "{} item(s) already exist in this folder",
-                clashes.len()
+            .text(format!("{n} {what}(s) already exist here"))
+            .secondary_text(format!(
+                "The choice applies to every {what} in this paste. A replaced item goes to the trash."
             ))
-            .secondary_text("The choice applies to all of them. A replaced item goes to the trash.")
             .build();
-        for (t, id) in [
-            ("Cancel", 0),
-            ("Skip", 1),
-            ("Keep both", 2),
-            ("Replace", 3),
-            ("Merge folders", 4),
-        ] {
-            if id != 4 || any_dir {
-                d.add_button(t, gtk::ResponseType::Other(id));
+        let choices = [
+            ("Skip", ops::Policy::Skip),
+            ("Keep both", ops::Policy::KeepBoth),
+            ("Replace", ops::Policy::Replace),
+            ("Merge", ops::Policy::Merge),
+        ];
+        d.add_button("Cancel", gtk::ResponseType::Cancel);
+        for (i, (t, p)) in choices.iter().enumerate() {
+            if folders || *p != ops::Policy::Merge {
+                d.add_button(t, gtk::ResponseType::Other(i as u16));
             }
         }
-        let app = self.clone();
-        d.connect_response(move |d, r| {
-            d.close();
-            let policy = match r {
-                gtk::ResponseType::Other(1) => ops::Policy::Skip,
-                gtk::ResponseType::Other(2) => ops::Policy::KeepBoth,
-                gtk::ResponseType::Other(3) => ops::Policy::Replace,
-                gtk::ResponseType::Other(4) => ops::Policy::Merge,
-                _ => return,
-            };
-            app.run_job(job, items.clone(), dst.clone(), policy);
-        });
-        d.present();
+        let r = d.run_future().await;
+        d.close();
+        match r {
+            gtk::ResponseType::Other(i) => choices.get(usize::from(i)).map(|c| c.1),
+            _ => None,
+        }
     }
 
     fn trash_sel(self: &Rc<Self>) {
         if let Some(p) = self.current() {
             let items = p.selected();
             if !items.is_empty() {
-                self.run_job(Job::Trash, items, p.path(), ops::Policy::Skip);
+                self.enqueue(Kind::Trash, plain(items), p.path());
             }
         }
     }
@@ -439,7 +466,7 @@ impl App {
         d.connect_response(move |d, r| {
             d.close();
             if r == gtk::ResponseType::Accept {
-                app.run_job(Job::Delete, items.clone(), p.path(), ops::Policy::Skip);
+                app.enqueue(Kind::Delete, plain(items.clone()), p.path());
             }
         });
         d.present();
@@ -515,7 +542,7 @@ impl App {
         what: &'static str,
         f: impl FnOnce(&mut ops::Ops) -> io::Result<String> + Send + 'static,
     ) {
-        let ops = self.ops.clone();
+        let ops = self.side.clone();
         let app = self.clone();
         glib::spawn_future_local(async move {
             let r =
@@ -530,79 +557,163 @@ impl App {
         });
     }
 
-    fn run_job(self: &Rc<Self>, job: Job, items: Vec<PathBuf>, dst: PathBuf, policy: ops::Policy) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        *self.cancel.borrow_mut() = cancel.clone();
-        self.stop.set_visible(true);
-        let (tx, mut rx) = futures_channel::mpsc::unbounded::<String>();
-        let ops = self.ops.clone();
-        let n = items.len();
-        let verb = match job {
-            Job::Copy => "Copying",
-            Job::Move => "Moving",
-            Job::Trash => "Trashing",
-            Job::Delete => "Deleting",
-        };
-        let worker = gio::spawn_blocking(move || {
-            let mut ops = ops.lock().unwrap_or_else(|e| e.into_inner());
-            ops.begin_batch();
-            let (mut done, mut notes) = (0usize, Vec::<String>::new());
-            for (i, it) in items.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    notes.push("cancelled".into());
-                    break;
-                }
-                let _ = tx.unbounded_send(format!(
-                    "{verb} {} of {n}: {}",
-                    i + 1,
-                    it.file_name().unwrap_or_default().to_string_lossy()
-                ));
-                let r = match job {
-                    Job::Copy => ops.copy(it, &dst, policy, &cancel).map(|r| r.warnings),
-                    Job::Move => ops.mv(it, &dst, policy, &cancel).map(|r| r.warnings),
-                    Job::Trash => ops.trash(it).map(|_| vec![]),
-                    Job::Delete => ops.delete_permanently(it).map(|()| vec![]),
-                };
-                match r {
-                    Ok(w) => {
-                        done += 1;
-                        notes.extend(w);
-                    }
-                    Err(e) => notes.push(format!("{}: {e}", it.display())),
-                }
+    /// Changes the queue off the UI thread, then lets the worker look at it.
+    fn with_queue(
+        self: &Rc<Self>,
+        f: impl FnOnce(&mut ops::Queue) -> io::Result<()> + Send + 'static,
+    ) {
+        let (app, queue) = (self.clone(), self.queue.clone());
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || {
+                f(&mut queue.lock().unwrap_or_else(|e| e.into_inner()))
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => app.start_worker(),
+                Ok(Err(e)) => app.say(&format!("The queue could not be changed: {e}")),
+                Err(_) => app.say("The queue could not be changed"),
             }
-            ops.end_batch();
-            (done, notes)
+        });
+    }
+
+    fn enqueue(self: &Rc<Self>, kind: Kind, items: Vec<(PathBuf, ops::Policy)>, dst: PathBuf) {
+        if self.running.get() {
+            let how = if self.pause.load(Ordering::Relaxed) {
+                "the queue is paused"
+            } else {
+                "it runs after the current job"
+            };
+            self.say(&format!("Added {} item(s); {how}", items.len()));
+        }
+        self.with_queue(move |q| q.add(kind, &dst, &items));
+    }
+
+    /// Shows the queue buttons that make sense now. Returns what is left over.
+    async fn refresh_queue_bar(&self) -> ops::Status {
+        let queue = self.queue.clone();
+        let st = gio::spawn_blocking(move || {
+            let q = queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.status().unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        let (busy, left) = (self.running.get(), st.unfinished > 0);
+        let held = self.pause.load(Ordering::Relaxed);
+        self.hold.set_visible(busy || left);
+        self.hold.set_label(&match (busy, held) {
+            (true, false) => "Pause".into(),
+            (true, true) => "Resume".into(),
+            _ => format!("Resume {} unfinished", st.unfinished),
+        });
+        self.stop.set_visible(busy || left || st.failed > 0);
+        self.stop
+            .set_label(if busy || left { "Cancel" } else { "Dismiss" });
+        self.retry.set_visible(!busy && st.failed > 0);
+        st
+    }
+
+    fn hold_or_resume(self: &Rc<Self>) {
+        if !self.running.get() {
+            self.with_queue(|q| q.resume());
+            return;
+        }
+        let held = !self.pause.fetch_xor(true, Ordering::Relaxed);
+        self.hold.set_label(if held { "Resume" } else { "Pause" });
+        self.say(if held { "Paused" } else { "Resumed" });
+    }
+
+    fn cancel_or_dismiss(self: &Rc<Self>) {
+        if self.running.get() {
+            self.cancel.store(true, Ordering::Relaxed);
+        } else {
+            self.say("Queue cleared");
+            self.with_queue(|q| q.discard());
+        }
+    }
+
+    fn start_worker(self: &Rc<Self>) {
+        if self.running.replace(true) {
+            self.again.set(true);
+            return;
+        }
+        let (tx, mut rx) = futures_channel::mpsc::unbounded::<ops::Event>();
+        let (worker, queue) = (self.worker.clone(), self.queue.clone());
+        let cancel = self.cancel.clone();
+        let job = gio::spawn_blocking(move || {
+            let mut o = worker.lock().unwrap_or_else(|e| e.into_inner());
+            ops::run(&queue, &mut o, &cancel, |e| {
+                let _ = tx.unbounded_send(e);
+            })
         });
         let app = self.clone();
         glib::spawn_future_local(async move {
-            let progress = {
-                let app = app.clone();
-                glib::spawn_future_local(async move {
-                    while let Some(m) = rx.next().await {
-                        app.say(&m);
-                    }
-                })
-            };
-            let r = worker.await;
-            let _ = progress.await;
-            app.stop.set_visible(false);
-            match r {
-                Ok((done, notes)) if notes.is_empty() => app.say(&format!("Done: {done} of {n}")),
-                Ok((done, notes)) => {
-                    eprintln!("{}", notes.join("\n"));
-                    app.say(&format!(
-                        "{done} of {n} done; {} problem(s), first: {}",
-                        notes.len(),
-                        notes[0]
-                    ));
+            let mut shown = false;
+            while let Some(e) = rx.next().await {
+                if !shown {
+                    app.refresh_queue_bar().await;
+                    shown = true;
                 }
+                app.show_event(e);
+            }
+            match job.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => app.say(&format!("The queue stopped: {e}")),
                 Err(_) => {
                     app.say("The operation crashed; nothing was removed before a verified copy")
                 }
             }
-            app.reload_all();
+            app.pause.store(false, Ordering::Relaxed);
+            app.running.set(false);
+            if app.again.take() {
+                app.start_worker();
+            } else {
+                app.refresh_queue_bar().await;
+            }
         });
+    }
+
+    fn show_event(&self, e: ops::Event) {
+        match e {
+            ops::Event::Step {
+                kind,
+                n,
+                total,
+                src,
+            } => {
+                let verb = match kind {
+                    Kind::Copy => "Copying",
+                    Kind::Move => "Moving",
+                    Kind::Trash => "Trashing",
+                    Kind::Delete => "Deleting",
+                };
+                let name = src.file_name().unwrap_or_default().to_string_lossy();
+                self.say(&format!("{verb} {n} of {total}: {name}"));
+            }
+            ops::Event::JobEnd {
+                done,
+                skipped,
+                failed,
+                cancelled,
+                notes,
+                ..
+            } => {
+                let mut m = format!(
+                    "{}: {done} done",
+                    if cancelled { "Cancelled" } else { "Finished" }
+                );
+                for (n, what) in [(skipped, "skipped"), (failed, "failed")] {
+                    if n > 0 {
+                        m += &format!(", {n} {what}");
+                    }
+                }
+                if let Some(first) = notes.first() {
+                    eprintln!("{}", notes.join("\n"));
+                    m += &format!(". {first}");
+                }
+                self.say(&m);
+                self.reload_all();
+            }
+        }
     }
 
     fn fill_sidebar(self: &Rc<Self>, list: &gtk::ListBox, targets: &Rc<RefCell<Vec<Target>>>) {
@@ -708,6 +819,13 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             std::process::exit(1);
         }
     };
+    let (side, queue) = match (journal.sibling(), ops::Queue::open(&journal)) {
+        (Ok(s), Ok(q)) => (s, q),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("cannot open the queue: {e}");
+            std::process::exit(1);
+        }
+    };
     let tabs = gtk::Notebook::builder()
         .scrollable(true)
         .vexpand(true)
@@ -721,6 +839,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         .build();
     let stop = gtk::Button::with_label("Cancel");
     stop.set_visible(false);
+    let hold = gtk::Button::with_label("Pause");
+    hold.set_visible(false);
+    let retry = gtk::Button::with_label("Retry failed");
+    retry.set_visible(false);
     let sidebar = gtk::ListBox::new();
     sidebar.set_tooltip_text(Some("Places"));
     let win = gtk::ApplicationWindow::builder()
@@ -744,16 +866,37 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         in_second: Cell::new(false),
         status: status.clone(),
         stop: stop.clone(),
-        ops: Arc::new(Mutex::new(journal)),
+        hold: hold.clone(),
+        retry: retry.clone(),
+        pause: journal.pause_flag(),
+        worker: Arc::new(Mutex::new(journal)),
+        side: Arc::new(Mutex::new(side)),
+        queue: Arc::new(Mutex::new(queue)),
+        running: Cell::new(false),
+        again: Cell::new(false),
         clip: RefCell::new(None),
-        cancel: RefCell::new(Arc::new(AtomicBool::new(false))),
+        cancel: Arc::default(),
     });
     if !notes.is_empty() {
         eprintln!("{}", notes.join("\n"));
         state.say(&format!("Recovered after an interrupted run: {}", notes[0]));
     }
     let a = state.clone();
-    stop.connect_clicked(move |_| a.cancel.borrow().store(true, Ordering::Relaxed));
+    stop.connect_clicked(move |_| a.cancel_or_dismiss());
+    let a = state.clone();
+    hold.connect_clicked(move |_| a.hold_or_resume());
+    let a = state.clone();
+    retry.connect_clicked(move |_| a.with_queue(|q| q.retry()));
+    let a = state.clone();
+    glib::spawn_future_local(async move {
+        let st = a.refresh_queue_bar().await;
+        if st.unfinished > 0 {
+            a.say(&format!(
+                "{} item(s) were not finished last time. Resume or cancel?",
+                st.unfinished
+            ));
+        }
+    });
 
     let targets = Rc::new(RefCell::new(Vec::new()));
     state.fill_sidebar(&sidebar, &targets);
@@ -786,7 +929,9 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         .build();
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bottom.append(&status);
-    bottom.append(&stop);
+    for b in [&retry, &hold, &stop] {
+        bottom.append(b);
+    }
     let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main.append(&state.work);
     main.append(&bottom);

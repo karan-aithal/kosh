@@ -17,7 +17,10 @@
 use rusqlite::{params, Connection};
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self as rfs, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat, Timespec, Timestamps},
+    fs::{
+        self as rfs, AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, Stat, Timespec,
+        Timestamps,
+    },
     io::Errno,
 };
 use std::{
@@ -26,10 +29,15 @@ use std::{
     io::{self, Read, Write},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
+mod queue;
 mod trash;
+pub use queue::{run, Event, Kind, Queue, Status};
 pub use trash::TrashCfg;
 
 /// What to do when the destination name is taken.
@@ -39,7 +47,8 @@ pub enum Policy {
     KeepBoth,
     /// The old file goes to the trash, never straight to oblivion.
     Replace,
-    /// Folder onto folder: combine them. Files inside that collide are kept both.
+    /// Folder onto folder: combine them. Files inside that collide are kept both,
+    /// unless the contents are identical: then there is nothing to do.
     Merge,
 }
 
@@ -54,8 +63,12 @@ pub struct Report {
 pub struct Ops {
     db: Connection,
     cfg: TrashCfg,
-    /// Actions started between `begin_batch` and `end_batch` undo together.
-    batch: Option<i64>,
+    /// The queue job and item being worked on. Actions of one job undo together.
+    job: Option<(i64, i64)>,
+    /// While true, a running copy waits. Cancel still works.
+    pause: Arc<AtomicBool>,
+    /// Shared while we run. Whoever gets it exclusively is alone and may repair.
+    _lock: Option<File>,
 }
 
 pub(crate) fn io_err(m: impl Into<String>) -> io::Error {
@@ -230,11 +243,20 @@ struct Ctx<'a> {
     n: u32,
     policy: Policy,
     cancel: &'a AtomicBool,
+    pause: &'a AtomicBool,
+    /// We are filling a folder that is itself still in staging.
+    staged: bool,
     cfg: &'a TrashCfg,
     warnings: Vec<String>,
     undoable: bool,
     replaced: Option<PathBuf>,
     skipped: u32,
+}
+
+pub(crate) fn wait_while_paused(pause: &AtomicBool, cancel: &AtomicBool) {
+    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 fn random_hex() -> io::Result<String> {
@@ -244,7 +266,18 @@ fn random_hex() -> io::Result<String> {
 }
 
 impl Ctx<'_> {
+    /// Names can still clash inside a staged folder (a drive that ignores case):
+    /// both came from the source, so both are kept.
+    fn policy(&self) -> Policy {
+        if self.staged {
+            Policy::KeepBoth
+        } else {
+            self.policy
+        }
+    }
+
     fn check(&self) -> io::Result<()> {
+        wait_while_paused(self.pause, self.cancel);
         if self.cancel.load(Ordering::Relaxed) {
             Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
         } else {
@@ -411,7 +444,9 @@ fn write_stage(
         )?;
         let (s, d) = (File::from(s), File::from(d));
         let copied = copy_data(&s, &d, now.st_size as u64, ctx)?;
-        if copied != rfs::fstat(&s)?.st_size as u64 || copied != rfs::fstat(&d)?.st_size as u64 {
+        let after = rfs::fstat(&s)?;
+        let touched = (after.st_mtime, after.st_mtime_nsec) != (now.st_mtime, now.st_mtime_nsec);
+        if touched || copied != after.st_size as u64 || copied != rfs::fstat(&d)?.st_size as u64 {
             return Err(msg(format!("{} changed while copying", shown.display())));
         }
         copy_xattrs(&s, &d, shown, ctx);
@@ -459,33 +494,61 @@ fn place(
     }
 }
 
-fn place_file(
+/// Same bytes (or same link target)? Then a merge has nothing to do for this file.
+fn identical(a: At, st: &Stat, b: At) -> bool {
+    let Ok(other) = lstat(b.dir, b.name) else {
+        return false;
+    };
+    if kind(&other) != kind(st) || other.st_size != st.st_size {
+        return false;
+    }
+    if kind(st) == FileType::Symlink {
+        let link = |x: At| rfs::readlinkat(x.dir, x.name, Vec::new()).ok();
+        return link(a).is_some_and(|t| Some(t) == link(b));
+    }
+    let open = |x: At, want: &Stat| -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let f = File::from(rfs::openat(x.dir, x.name, flags, Mode::empty())?);
+        if ino(&rfs::fstat(&f)?) == ino(want) {
+            Ok(f)
+        } else {
+            Err(msg("changed"))
+        }
+    };
+    let same = || -> io::Result<bool> {
+        let (mut fa, mut fb) = (open(a, st)?, open(b, &other)?);
+        let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+        loop {
+            let n = fa.read(&mut ba)?;
+            if n == 0 {
+                return Ok(fb.read(&mut bb)? == 0);
+            }
+            fb.read_exact(&mut bb[..n])?;
+            if ba[..n] != bb[..n] {
+                return Ok(false);
+            }
+        }
+    };
+    same().unwrap_or(false)
+}
+
+/// Renames a finished staging entry into place, applying the policy if the name is taken.
+fn settle(
     ctx: &mut Ctx,
-    src: At,
-    st: &Stat,
+    from: At,
     dst: At,
     shown: &Path,
     depth: u32,
 ) -> io::Result<Option<OsString>> {
-    let policy = if ctx.policy == Policy::Merge {
-        Policy::KeepBoth
-    } else {
-        ctx.policy
-    };
-    if policy == Policy::Skip && present(dst.dir, dst.name) {
-        ctx.skipped += 1;
-        return Ok(None);
-    }
-    let (stage, entry) = write_stage(ctx, src.dir, src.name, st, shown)?;
     let mut target = dst.name.to_owned();
     let mut k = 1;
     let r = loop {
-        match rename_noreplace(&stage, &entry, dst.dir, &target) {
+        match rename_noreplace(from.dir, from.name, dst.dir, &target) {
             Ok(()) => {
                 sync(dst.dir);
-                break Ok(Some(target));
+                return Ok(Some(target));
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match policy {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match ctx.policy() {
                 Policy::Skip => {
                     ctx.skipped += 1;
                     break Ok(None);
@@ -504,10 +567,31 @@ fn place_file(
             Err(e) => break Err(e),
         }
     };
-    if !matches!(r, Ok(Some(_))) {
-        let _ = rfs::unlinkat(&stage, &entry, AtFlags::empty());
-    }
+    let _ = remove_at(from.dir, from.name);
     r
+}
+
+fn place_file(
+    ctx: &mut Ctx,
+    src: At,
+    st: &Stat,
+    dst: At,
+    shown: &Path,
+    depth: u32,
+) -> io::Result<Option<OsString>> {
+    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
+        ctx.skipped += 1;
+        return Ok(None);
+    }
+    if ctx.policy() == Policy::Merge && identical(src, st, dst) {
+        return Ok(Some(dst.name.to_owned()));
+    }
+    let (stage, entry) = write_stage(ctx, src.dir, src.name, st, shown)?;
+    let from = At {
+        dir: &stage,
+        name: &entry,
+    };
+    settle(ctx, from, dst, shown, depth)
 }
 
 fn place_dir(
@@ -523,61 +607,57 @@ fn place_dir(
     if ino(&rfs::fstat(&src_fd)?) != ino(st) {
         return Err(msg(format!("{} changed while copying", shown.display())));
     }
-    let mut target = dst.name.to_owned();
-    let mut k = 1;
-    let (created, dst_fd) = loop {
-        match rfs::mkdirat(dst.dir, &target, Mode::from_raw_mode(0o700)) {
-            Ok(()) => break (true, open_dir_at(dst.dir, &target)?),
-            Err(Errno::EXIST) => match ctx.policy {
-                // Only a real folder is merged into; a symlink in its place is a conflict.
-                Policy::Merge
-                    if lstat(dst.dir, &target).is_ok_and(|s| kind(&s) == FileType::Directory) =>
-                {
-                    ctx.undoable = false;
-                    break (false, open_dir_at(dst.dir, &target)?);
-                }
-                Policy::Skip => {
-                    ctx.skipped += 1;
-                    return Ok(None);
-                }
-                Policy::KeepBoth | Policy::Merge => {
-                    target = keep_name(dst.name, k);
-                    k += 1;
-                }
-                Policy::Replace => {
-                    let p = shown.with_file_name(&target);
-                    ctx.trash_old(dst.dir, &target, &p, depth)?;
-                }
-            },
-            Err(e) => return Err(e.into()),
-        }
-    };
-    let shown = shown.with_file_name(&target);
-    for (n, _) in names_in(&src_fd)? {
-        let child = At {
-            dir: &src_fd,
-            name: &n,
-        };
-        place(
-            ctx,
-            child,
-            At {
-                dir: &dst_fd,
-                name: &n,
-            },
-            &shown.join(&n),
-            depth + 1,
-        )?;
+    // Only a real folder is merged into; a symlink in its place is a conflict.
+    if ctx.policy() == Policy::Merge
+        && lstat(dst.dir, dst.name).is_ok_and(|s| kind(&s) == FileType::Directory)
+    {
+        ctx.undoable = false;
+        let dst_fd = open_dir_at(dst.dir, dst.name)?;
+        place_children(ctx, &src_fd, &dst_fd, shown, depth)?;
+        sync(&dst_fd);
+        return Ok(Some(dst.name.to_owned()));
     }
-    if created {
-        // Metadata last: a read-only source folder must not block its own contents.
-        rfs::fchmod(&dst_fd, Mode::from_raw_mode(st.st_mode & 0o7777))?;
-        copy_xattrs(&src_fd, &dst_fd, &shown, ctx);
-        rfs::futimens(&dst_fd, &times(st))?;
+    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
+        ctx.skipped += 1;
+        return Ok(None);
     }
+    // A new folder is filled in staging and appears complete or not at all, so
+    // a cancel or crash never leaves a half-copied folder that looks finished.
+    let (stage, entry) = ctx.stage_file()?;
+    rfs::mkdirat(&stage, &entry, Mode::from_raw_mode(0o700))?;
+    let dst_fd = open_dir_at(&stage, &entry)?;
+    let outer = std::mem::replace(&mut ctx.staged, true);
+    let filled = place_children(ctx, &src_fd, &dst_fd, shown, depth);
+    ctx.staged = outer;
+    filled?;
     sync(&dst_fd);
-    sync(dst.dir);
-    Ok(Some(target))
+    let from = At {
+        dir: &stage,
+        name: &entry,
+    };
+    let done = settle(ctx, from, dst, shown, depth)?;
+    if done.is_some() {
+        // Metadata last: a read-only folder can be neither filled nor moved.
+        rfs::fchmod(&dst_fd, Mode::from_raw_mode(st.st_mode & 0o7777))?;
+        copy_xattrs(&src_fd, &dst_fd, shown, ctx);
+        rfs::futimens(&dst_fd, &times(st))?;
+        sync(&dst_fd);
+    }
+    Ok(done)
+}
+
+fn place_children(
+    ctx: &mut Ctx,
+    src: &OwnedFd,
+    dst: &OwnedFd,
+    shown: &Path,
+    depth: u32,
+) -> io::Result<()> {
+    for (n, _) in names_in(src)? {
+        let (from, to) = (At { dir: src, name: &n }, At { dir: dst, name: &n });
+        place(ctx, from, to, &shown.join(&n), depth + 1)?;
+    }
+    Ok(())
 }
 
 /// Moves one item: a rename when possible, else copy, verify, then delete.
@@ -649,6 +729,8 @@ fn path(b: Vec<u8>) -> PathBuf {
 impl Ops {
     /// Opens the journal and repairs after a crash. The returned notes are for the user.
     pub fn open(db_path: &Path, cfg: TrashCfg) -> io::Result<(Ops, Vec<String>)> {
+        let lock = File::create(db_path.with_extension("lock"))?;
+        let alone = rfs::flock(&lock, FlockOperation::NonBlockingLockExclusive).is_ok();
         let conn = db(Connection::open(db_path))?;
         db(conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -657,13 +739,42 @@ impl Ops {
                stage BLOB, sig TEXT, state TEXT NOT NULL);",
         ))?;
         let _ = conn.execute("ALTER TABLE journal ADD COLUMN grp INTEGER", []); // older journals
+        let _ = conn.execute("ALTER TABLE journal ADD COLUMN item INTEGER", []);
+        db(queue::create_tables(&conn))?;
         let mut ops = Ops {
             db: conn,
             cfg,
-            batch: None,
+            job: None,
+            pause: Arc::default(),
+            _lock: None,
         };
-        let notes = ops.recover()?;
+        let mut notes = Vec::new();
+        // A second window must not "repair" what the first is still doing.
+        if alone {
+            notes = ops.recover()?;
+            db(queue::restore(&ops.db))?;
+        }
+        rfs::flock(&lock, FlockOperation::LockShared)?;
+        ops._lock = Some(lock);
         Ok((ops, notes))
+    }
+
+    /// A second handle on the same journal, so a rename or an undo does not wait
+    /// for a long copy. Only valid while the first one lives (it holds the lock).
+    pub fn sibling(&self) -> io::Result<Ops> {
+        let conn = db(Connection::open(self.db.path().unwrap_or_default()))?;
+        db(conn.execute_batch("PRAGMA synchronous=FULL;"))?;
+        Ok(Ops {
+            db: conn,
+            cfg: self.cfg.clone(),
+            job: None,
+            pause: Arc::default(),
+            _lock: None,
+        })
+    }
+
+    pub fn pause_flag(&self) -> Arc<AtomicBool> {
+        self.pause.clone()
     }
 
     fn recover(&mut self) -> io::Result<Vec<String>> {
@@ -727,11 +838,19 @@ impl Ops {
 
     fn begin(&self, kind: &str, a: &Path, b: &Path, stage_dir: &Path) -> io::Result<i64> {
         db(self.db.execute(
-            "INSERT INTO journal(kind,a,b,stage,state,grp) VALUES(?1,?2,?3,?4,'intent',?5)",
-            params![kind, blob(a), blob(b), blob(stage_dir), self.batch],
+            "INSERT INTO journal(kind,a,b,stage,state,grp,item) VALUES(?1,?2,?3,?4,'intent',?5,?6)",
+            params![
+                kind,
+                blob(a),
+                blob(b),
+                blob(stage_dir),
+                // Negative, so a job never shares a group with a single action.
+                self.job.map(|j| -j.0),
+                self.job.map(|j| j.1)
+            ],
         ))?;
         let id = self.db.last_insert_rowid();
-        if self.batch.is_none() {
+        if self.job.is_none() {
             db(self
                 .db
                 .execute("UPDATE journal SET grp=id WHERE id=?1", [id]))?;
@@ -773,6 +892,8 @@ impl Ops {
             n: 0,
             policy,
             cancel,
+            pause: &self.pause,
+            staged: false,
             cfg: &self.cfg,
             warnings: Vec::new(),
             undoable: true,
@@ -939,20 +1060,6 @@ impl Ops {
                 Err(e)
             }
         }
-    }
-
-    /// Everything done until `end_batch` is undone by one undo.
-    pub fn begin_batch(&mut self) {
-        let next: i64 = self
-            .db
-            .query_row("SELECT COALESCE(MAX(id),0)+1000000 FROM journal", [], |r| {
-                r.get(0)
-            })
-            .unwrap_or(1_000_000);
-        self.batch = Some(next);
-    }
-    pub fn end_batch(&mut self) {
-        self.batch = None;
     }
 
     /// Undoes the latest action (or the whole latest batch). Refuses, with a

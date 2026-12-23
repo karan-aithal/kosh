@@ -147,6 +147,7 @@ impl Pane {
         let scroll = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
+            .focusable(true)
             .build();
 
         let back_btn = gtk::Button::from_icon_name("go-previous-symbolic");
@@ -230,8 +231,17 @@ impl Pane {
         let p = pane.clone();
         search.connect_stop_search(move |_| {
             p.0.search_bar.set_search_mode(false);
-            p.0.view.grab_focus();
+            p.focus_list();
         });
+        // A click below the rows must reach the list too, so paste works there.
+        let click = gtk::GestureClick::new();
+        let p = pane.clone();
+        click.connect_released(move |_, _, _, _| {
+            if !has_focus_inside(&p.0.scroll) {
+                p.focus_list();
+            }
+        });
+        pane.0.scroll.add_controller(click);
         let p = pane.clone();
         addr.connect_activate(move |e| {
             let t = e.text().to_string();
@@ -262,6 +272,15 @@ impl Pane {
 
     pub fn path(&self) -> PathBuf {
         self.0.state.borrow().path.clone()
+    }
+    /// An empty list cannot take focus, so its frame does; file keys work in both.
+    fn focus_list(&self) {
+        // The rows live in an inner list (the last child); focus on the outer view
+        // would leave Ctrl+A and the arrow keys dead.
+        let rows = self.0.view.last_child();
+        if self.0.model.n_items() == 0 || !rows.is_some_and(|r| r.grab_focus()) {
+            self.0.scroll.grab_focus();
+        }
     }
     pub fn focus_address(&self) {
         self.0.addr.grab_focus();
@@ -400,6 +419,9 @@ impl Pane {
         self.0.live.set(false);
         *self.0.watch.borrow_mut() = None;
         self.0.model.replace(l);
+        if record && has_focus_inside(&self.0.root) {
+            self.focus_list(); // so Ctrl+V works right after going somewhere
+        }
         self.update_buttons();
         if let Some(f) = &*self.0.on_change.borrow() {
             f(self);
@@ -473,9 +495,12 @@ impl Pane {
         let watch = match listing::watch(&to, move |b| tx.unbounded_send(b).is_ok()) {
             Ok(w) => Some(w),
             Err(e) => {
-                self.message(&format!(
-                    "Live updates unavailable ({e}); press F5 to refresh"
-                ));
+                // Once per visit: a reload after a job must not hide the job's result.
+                if record {
+                    self.message(&format!(
+                        "Live updates unavailable ({e}); press F5 to refresh"
+                    ));
+                }
                 None
             }
         };
@@ -539,6 +564,10 @@ impl Pane {
             Err(_) => self.message("Reading the folder failed unexpectedly"),
         }
     }
+}
+
+fn has_focus_inside(w: &impl IsA<gtk::Widget>) -> bool {
+    w.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
 }
 
 /// Resolves after the next frame has been laid out and painted.

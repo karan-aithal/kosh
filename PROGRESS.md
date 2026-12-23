@@ -39,7 +39,6 @@ Done and tested:
 Not done yet (Phase 1 gate cannot pass without these):
 - inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
 - Grid view, columns view, per-folder remembered view/sort, sort by column.
-- Durable queue: pause/resume/retry and queue surviving restart (journal recovers interrupted ops but pending items are lost). One conflict choice applies to the whole batch, not per kind.
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
 - Clipboard is internal to the app (no copy/paste with other programs).
@@ -84,10 +83,38 @@ Not done: second pane is not saved in the session file; no Tab key to switch pan
 
 ## Ctrl+K folder jump (Phase 1)
 
-Done: Ctrl+K opens a small window with a search box and up to 12 folders. Letters narrow the list, Up/Down move, Enter or a click goes there in the active pane, Esc closes. Empty box lists the most used folders. History is the file `jump` in the app data folder (NUL-separated: path, visit count, last visit in seconds; any file name is safe; written by write-then-rename). A folder opened again within 30 s (reload, refresh) does not count as a new visit. Folders that no longer exist are dropped when they would have been listed. At most 2000 folders kept (lowest score dropped).
+Done: Ctrl+K opens a small window with a search box and up to 12 folders. Letters narrow the list, Up/Down move, Enter or a click goes there in the active pane, Esc closes. Empty box lists the most used folders. History is the file `jump` in the app data folder (NUL-separated: path, visit count, last visit in seconds; any file name is safe; written by write-then-rename). A folder opened again within 30 s (reload, refresh) does not count as a new visit. A folder that no longer exists is dropped when you pick it (kept if its parent is gone too: an unplugged drive). At most 2000 folders kept (lowest score dropped).
 
 Ranking: visits times a recency weight (last hour x4, last day x2, last week x0.5, older x0.25), times match quality (name starts with the text, name contains it, path contains it, letters in order, then edit distance of 1 or more for text of 4+ letters, where swapped neighbours count as one edit).
 
 Checked: unit test `jump::tests` (ranking by use and age, swapped letters "docuemnts", missing letter "phtos", no match, save/load round trip with a newline in a name, forget). Xvfb run on the release build: visited three folders, Ctrl+K, typed "phtos", Enter opened Photos; history file had the three records. Clippy clean.
 
 Not done: no timing measured (the list is small; each key press scans all rows and folds each path, fine for 2000 rows, not measured); history only records folders opened in this app; typo matching looks at the folder name only (not "docs proj" style multi-word queries); no way to clear history from the UI; popup position not checked under a real window manager.
+
+Bug fixed after the first commit: listing a remembered folder that no longer existed crashed the app (reproduced, then fixed and rerun). The list no longer touches the disk while typing.
+
+## Durable queue (Phase 1)
+
+Done:
+- `ops::Queue` (`crates/ops/src/queue.rs`): jobs and items in the journal database. All copy, move, trash and delete work goes through it, one job at a time. Pause, resume, cancel, retry failed, dismiss. Unfinished work survives a crash or closing the window and waits for "Resume N unfinished"; it never starts by itself.
+- After a crash the journal row of the cut-short item tells whether it finished. One undo reverts a whole job, also when it ran in several parts.
+- A new folder is now built in the hidden staging folder and renamed into place when complete. Before, a cancelled or killed folder copy left a half-filled folder that a later "skip" would have taken for finished.
+- Merge skips files whose contents are identical (compared byte by byte) instead of adding "(copy)", so a merge can be repeated safely.
+- A copy is refused if the source's modification time changed during it (before: only its size was checked).
+- Conflicts are asked per kind: one answer for files, one for folders. The check runs off the UI thread.
+- Rename, new folder and undo use a second journal connection and are written not to wait for a running copy (tested at the library level only).
+- Lock file: a second window no longer runs crash repair on the first window's work.
+- Focus: keys such as Ctrl+V did nothing in an empty folder, and Ctrl+A did nothing after clicking blank space. Both fixed.
+
+Checked:
+- `tests/queue.rs`, 6 tests: undo as one, retry, cancel leaves nothing, pause holds, merge, second window, and 48 SIGKILLs over 12 rounds (37 mid-operation in the last run) after which both trees matched exactly with no duplicates and no half folder ever visible.
+- `tests/crash.rs` still 30 kills (23 mid-operation in the last run); now split over 5 workers, 26 s instead of about 100 s. 12 ops and 7 symlink tests pass. Clippy clean.
+- Xvfb, release build: 3,001 items with a file and a folder conflict, paused at 449, `kill -9`, restart, resume: all files correct, no duplicates. Unreadable file: reported, retried after chmod, undone. Cancel during a 1,500-file folder: nothing left.
+- 500,000 files, 5 runs, X11: first painted 42.4-46.0 ms (budget 50), full load 424-432 ms, jump p95 10.3-10.5 ms, RSS 139-143/176-180 MB. The app window is closer to its 50 ms and 150 MB budgets than is comfortable.
+
+Limits:
+- A restart begins the item that was cut short from its start (a large folder counts as one item). Pause while the app stays open loses nothing.
+- Killed in the instant between the final rename and its journal entry: a "keep both" copy may be made twice, and that one item cannot be undone.
+- No byte progress, speed or time left; no list of queued jobs, only the current one; jobs do not run in parallel.
+- Power loss was not tested, only SIGKILL. Moves between drives were not killed mid-way inside the queue test.
+- Two windows sharing the queue: tested in one process only.
