@@ -65,10 +65,15 @@ const ICONS: [&str; 4] = [
     "filemanager-dev-maze",
 ];
 /// Key, label, default.
-const FLAGS: [(&str, &str, bool); 3] = [
+const FLAGS: [(&str, &str, bool); 4] = [
     ("folders_first", "Folders before files", true),
     ("show_hidden", "Show hidden files", false),
     ("confirm_trash", "Ask before moving to the trash", false),
+    (
+        "results_as_tree",
+        "Show what a search finds as a tree",
+        false,
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +119,10 @@ impl Prefs {
     }
     pub fn confirm_trash(&self) -> bool {
         self.flags[2]
+    }
+
+    pub fn results_as_tree(&self) -> bool {
+        self.flags[3]
     }
 
     /// The settings, and what was wrong with single lines. `Err` if the file makes no sense.
@@ -324,6 +333,9 @@ impl App {
         for p in self.all_panes() {
             if old.show_hidden() != new.show_hidden() {
                 p.show_hidden(new.show_hidden());
+            }
+            if old.results_as_tree() != new.results_as_tree() {
+                p.show_tree(new.results_as_tree());
             }
             p.folders_first(new.folders_first());
             p.default_view(new.view());

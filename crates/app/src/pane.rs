@@ -215,6 +215,8 @@ pub struct Inner {
     addr: gtk::Entry,
     typing: std::cell::OnceCell<Rc<Address>>,
     find: std::cell::OnceCell<Rc<Find>>,
+    /// What a search finds is to be a tree. Read by its thread.
+    as_tree: Arc<AtomicBool>,
     lines: std::cell::OnceCell<Rc<Lines>>,
     search_bar: gtk::SearchBar,
     back_btn: gtk::Button,
@@ -390,6 +392,7 @@ impl Pane {
                 titles.set_visible(v == View::List);
             }
         }
+        self.arrange();
         self.fit();
         if had {
             self.focus_list();
@@ -749,7 +752,8 @@ impl Pane {
     /// "214 items, Free space: 33 GB", or what is selected.
     fn summary(&self) -> String {
         let l = self.0.model.list();
-        let n = l.len();
+        // Folders that only hold what was found do not count.
+        let n = l.finds();
         let sel = self.0.sel.selection();
         let mut out = match (n, self.0.state.borrow().query.is_empty()) {
             (1, true) => "1 item".to_owned(),
@@ -757,18 +761,23 @@ impl Pane {
             (_, false) => format!("{n} of {} items", l.total()),
         };
         if let Some((it, first)) = gtk::BitsetIter::init_first(&sel) {
-            let (mut bytes, mut files) = (0, 0);
+            let (mut bytes, mut files, mut picked, mut name) = (0, 0, 0, first);
             for i in std::iter::once(first).chain(it) {
                 let row = l.row(i as usize);
+                if row.added {
+                    continue;
+                }
+                (picked, name) = (picked + 1, i);
                 if !row.is_dir {
                     bytes += row.size;
                     files += 1;
                 }
             }
-            out = match sel.size() {
+            out = match picked {
+                0 => out,
                 1 => format!(
                     "“{}” selected",
-                    String::from_utf8_lossy(l.name(first as usize))
+                    String::from_utf8_lossy(l.name(name as usize))
                 ),
                 k => format!("{k} of {n} items selected"),
             };
@@ -990,7 +999,7 @@ impl Pane {
 
     /// Opens the selected folder here, or the selected files with their programs.
     pub fn open_selected(&self) {
-        crate::open::open(self, self.selected());
+        crate::open::open(self, self.aimed());
     }
     pub fn message(&self, m: &str) {
         if let Some(f) = &*self.0.on_message.borrow() {
@@ -1013,10 +1022,23 @@ impl Pane {
             .join(OsStr::from_bytes(l.name(i)))
     }
 
+    /// The selection for looking at and going to: also a folder that only holds what was found.
+    pub fn aimed(&self) -> Vec<PathBuf> {
+        let (all, sel) = (self.selected(), self.0.sel.selection());
+        match (all.is_empty(), sel.size()) {
+            (true, 1) => vec![self.path_at(sel.nth(0) as usize)],
+            _ => all,
+        }
+    }
+
+    /// The selection for everything that changes files. A folder that was not found itself is
+    /// left out: it can hold much that the search does not show.
     pub fn selected(&self) -> Vec<PathBuf> {
         let b = self.0.sel.selection();
-        let mut all: Vec<_> = (0..b.size())
-            .map(|k| self.path_at(b.nth(k as u32) as usize))
+        let picked = (0..b.size()).map(|k| b.nth(k as u32) as usize);
+        let mut all: Vec<_> = picked
+            .filter(|i| !self.0.model.list().row(*i).added)
+            .map(|i| self.path_at(i))
             .collect();
         if self.has_results() {
             // What is inside another selected folder goes with that folder, not twice.
@@ -1175,6 +1197,9 @@ impl Pane {
         let shown = {
             let mut st = self.0.state.borrow_mut();
             new_order = std::mem::replace(&mut st.order, order) != order;
+            if again {
+                l.close_as(&self.0.model.list());
+            }
             l.set_order(order);
             l.set_view(st.hidden, &st.query);
             let mut at = st.at;
@@ -1315,6 +1340,7 @@ impl Pane {
         });
         {
             let st = self.0.state.borrow();
+            all.close_as(&model.list());
             all.set_order(st.order);
             all.set_view(st.hidden, &st.query);
         }
@@ -1376,11 +1402,15 @@ impl Pane {
             self.show_progress(generation, looked.clone());
         }
         let (p, q) = (to.clone(), wanted.clone());
+        let as_tree = self.0.as_tree.clone();
         let worker = gio::spawn_blocking(move || {
             if let Some(q) = q {
                 let r = search::find(&p, &q, &cancel, &looked, |mut l| {
                     if mixed {
                         l.mix_folders();
+                    }
+                    if as_tree.load(Ordering::Relaxed) {
+                        l.set_tree(true);
                     }
                     btx.unbounded_send(l).is_ok()
                 });
@@ -1449,6 +1479,7 @@ impl Pane {
         if let Some(f) = self.0.find.get() {
             f.ended(report);
         }
+        self.arrange();
         match r {
             Ok(Ok(true)) => {
                 if !installed {

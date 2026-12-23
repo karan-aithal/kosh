@@ -21,14 +21,12 @@ pub(super) fn text_column(
     let model = model.downgrade();
     f.connect_bind(move |_, it| {
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();
-        let (Some(m), Some(row), Some(label)) = (
-            model.upgrade(),
-            it.item().and_downcast::<RowObject>(),
-            it.child().and_downcast::<gtk::Label>(),
-        ) else {
+        let (Some(m), Some(label)) = (model.upgrade(), it.child().and_downcast::<gtk::Label>())
+        else {
             return;
         };
-        label.set_text(&text(&m.list(), row.index()));
+        // Not the index in the row object: it is that of the time the row was made.
+        label.set_text(&text(&m.list(), it.position() as usize));
     });
     let c = gtk::ColumnViewColumn::new(Some(title), Some(f));
     c.set_fixed_width(width);
@@ -42,6 +40,7 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
     let m = model.clone();
     f.connect_setup(move |_, it| {
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        b.append(&arrow(&m));
         b.append(&look::icon(""));
         b.append(
             &gtk::Label::builder()
@@ -55,6 +54,13 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .css_classes(["small"])
+                .visible(false)
+                .build(),
+        );
+        // How many finds a folder of the tree holds.
+        b.append(
+            &gtk::Label::builder()
+                .css_classes(["small", "holds"])
                 .visible(false)
                 .build(),
         );
@@ -86,7 +92,10 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
             img.set_icon_name(Some(icon));
             img.set_css_classes(&["kind", icon]);
             // set_text, never set_markup: file names are untrusted.
-            let (dir, name) = split(l.name(i));
+            let (mut dir, mut name) = split(l.name(i));
+            if let Some(branch) = l.branch(i) {
+                (dir, name) = (&[], &l.name(i)[branch.from..]);
+            }
             label.set_text(&String::from_utf8_lossy(name));
             if let Some(at) = label.next_sibling().and_downcast::<gtk::Label>() {
                 at.set_text(&String::from_utf8_lossy(dir));
@@ -99,10 +108,54 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
     f
 }
 
+/// Opens and closes a folder of the tree. The keys for it are Left and Right.
+fn arrow(model: &glib::WeakRef<FileModel>) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name("fm-chevron-right-symbolic")
+        .css_classes(["flat", "arrow"])
+        .valign(gtk::Align::Center)
+        .can_focus(false)
+        .visible(false)
+        .build();
+    let model = model.clone();
+    b.connect_clicked(move |b| {
+        let at = b.parent().and_then(|c| c.widget_name().parse().ok());
+        if let (Some(m), Some(i)) = (model.upgrade(), at) {
+            m.toggle(i);
+        }
+    });
+    b
+}
+
+/// Indents a name cell as deep as it is in the tree, and sets its arrow and its number.
+fn show_branch(cell: &gtk::Widget, branch: Option<listing::Branch>) {
+    let Some(arrow) = cell.first_child().and_downcast::<gtk::Button>() else {
+        return;
+    };
+    let holds = branch.map_or(0, |b| b.below);
+    cell.set_margin_start(branch.map_or(0, |b| 20 * b.depth.min(20) as i32));
+    arrow.set_visible(branch.is_some());
+    // Unseen it still takes its room, so that names line up.
+    arrow.set_opacity(if holds > 0 { 1.0 } else { 0.0 });
+    arrow.set_sensitive(holds > 0);
+    if branch.is_some_and(|b| b.open) {
+        arrow.add_css_class("open");
+    } else {
+        arrow.remove_css_class("open");
+    }
+    if let Some(number) = cell.last_child().and_downcast::<gtk::Label>() {
+        number.set_visible(holds > 0);
+        number.set_text(&crate::find::number(holds as u64));
+    }
+}
+
 /// The box, picture and name of a bound cell.
 pub(super) fn parts(it: &gtk::ListItem) -> Option<(gtk::Widget, gtk::Image, gtk::Label)> {
     let b = it.child()?;
-    let img = b.first_child()?;
+    let mut img = b.first_child()?;
+    if !img.is::<gtk::Image>() {
+        img = img.next_sibling()?; // after the arrow
+    }
     let label = img.next_sibling()?;
     Some((b, img.downcast().ok()?, label.downcast().ok()?))
 }
@@ -182,6 +235,13 @@ pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListIt
 pub(super) fn row_words(l: &listing::Listing, i: usize) -> String {
     let (row, name) = (l.row(i), String::from_utf8_lossy(l.name(i)));
     let mut s = format!("{name}, {}", listing::kind(l.name(i), row.is_dir).0);
+    if let Some(b) = l.branch(i).filter(|b| b.below > 0) {
+        let state = if b.open { "open" } else { "closed" };
+        s += &format!(", {state}, {} found in it", b.below);
+    }
+    if row.added {
+        return s + &format!(", {} of {}", i + 1, l.len());
+    }
     if !row.is_dir {
         s += &format!(", {}", glib::format_size(row.size));
     }
@@ -205,6 +265,9 @@ pub(super) fn row_words(l: &listing::Listing, i: usize) -> String {
 pub(super) fn mark_row(cell: &gtk::Widget, model: &FileModel, i: u32) {
     cell.set_widget_name(&i.to_string());
     let l = model.list();
+    if (i as usize) < l.len() {
+        show_branch(cell, l.branch(i as usize));
+    }
     if let Some(row) = row_of(cell).filter(|_| (i as usize) < l.len()) {
         look::spoken(&row, &row_words(&l, i as usize));
     }

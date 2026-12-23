@@ -154,6 +154,7 @@ impl Pane {
             sel,
             addr: addr.clone(),
             typing: std::cell::OnceCell::new(),
+            as_tree: Arc::default(),
             find: std::cell::OnceCell::new(),
             lines: std::cell::OnceCell::new(),
             search_bar,
@@ -265,7 +266,15 @@ impl Pane {
             use gtk::gdk::{Key, ModifierType as Mods};
             let held = Mods::CONTROL_MASK | Mods::ALT_MASK | Mods::SHIFT_MASK | Mods::SUPER_MASK;
             let p = weak.upgrade().map(Pane);
-            let p = p.filter(|p| p.0.shown_as.get() == View::Columns && !mods.intersects(held));
+            let p = p.filter(|_| !mods.intersects(held));
+            let right = matches!(key, Key::Right | Key::KP_Right);
+            if right || matches!(key, Key::Left | Key::KP_Left) {
+                if let Some(p) = p.as_ref().filter(|p| p.0.model.list().is_tree()) {
+                    p.step_tree(right);
+                    return glib::Propagation::Stop;
+                }
+            }
+            let p = p.filter(|p| p.0.shown_as.get() == View::Columns);
             match (key, p) {
                 (Key::Left | Key::KP_Left, Some(p)) => p.up(),
                 (Key::Right | Key::KP_Right, Some(p)) => {
@@ -345,7 +354,8 @@ impl Pane {
         let activate = move |pos: u32| {
             // GTK names one row, but Enter means all that are selected. A double click has
             // already reduced the selection to its row.
-            let items = if p.0.sel.is_selected(pos) {
+            let added = p.0.model.list().row(pos as usize).added;
+            let items = if p.0.sel.is_selected(pos) && !added {
                 p.selected()
             } else {
                 vec![p.path_at(pos as usize)]
@@ -417,6 +427,9 @@ fn list(model: &FileModel, sel: &gtk::MultiSelection) -> (gtk::ColumnView, Rc<Ce
         listing::kind(l.name(i), l.row(i).is_dir).0.into()
     }));
     view.append_column(&text_column("Modified", 160, model, |l, i| {
+        if l.row(i).added {
+            return String::new();
+        }
         glib::DateTime::from_unix_local(l.row(i).mtime)
             .and_then(|d| d.format("%Y-%m-%d %H:%M"))
             .map(Into::into)

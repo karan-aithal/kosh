@@ -175,7 +175,7 @@ fn title(s: &str) -> gtk::Label {
 /// The selection, or this folder when nothing is selected.
 pub fn open(app: &Rc<App>) {
     let Some(pane) = app.current() else { return };
-    let mut items = pane.selected();
+    let mut items = pane.aimed();
     if items.is_empty() {
         items.push(pane.path());
     }

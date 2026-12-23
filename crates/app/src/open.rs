@@ -170,7 +170,7 @@ const TERMINALS: [&str; 10] = [
 /// Opens the terminal program in the one selected folder, or else in this one.
 pub fn terminal(app: &Rc<App>) {
     let Some(pane) = app.current() else { return };
-    let items = pane.selected();
+    let items = pane.aimed();
     glib::spawn_future_local(async move {
         let mut dir = pane.path();
         if let [one] = items.as_slice() {

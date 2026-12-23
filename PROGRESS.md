@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** the rest of P2-06, results as a tree; then P2-08, the separate worker.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-08, the separate worker process for reading risky files, in its sandbox.
 
 | Task | State |
 |---|---|
@@ -34,7 +34,7 @@
 | P2-03 | done, see "Go to file (P2-03)" at the end |
 | P2-04 | done, see "Search filters (P2-04)" at the end |
 | P2-05 | done, see "Search inside files (P2-05)" at the end |
-| P2-06 | in part: flat list, and the matching lines of the selected file with the matches marked. Tree is missing |
+| P2-06 | done, see "Results as a tree (P2-06)" at the end. "By file" is not a view of its own: the flat list is one row per file, with the lines of the selected one below |
 | P2-07 | done for names and contents |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -406,3 +406,11 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Memory: the names are freed on closing, and `look::return_memory` (`malloc_trim`) hands freed memory back to the system; second `unsafe` place of the project. In a try on `/usr`, use after closing was 221 MB before, then 289, 326 and 330 MB; why it does not return to the start is not known. Look at this with the memory measurements at the end; the name search did not rise over six times.
 - Fixed on the way: a date test failed on machines without a list of time zones, such as the one of the GitHub checks.
 - Tested: table test of the ranking, and by hand in a hidden window with a small folder and `/usr`. Not tested: speed, other drives, screen reader, two panes, names that are not text in the window.
+
+## Results as a tree (P2-06)
+- "Flat" and "Tree" in the search bar, for this tab; the setting "Show what a search finds as a tree" (`results_as_tree`, off) decides how tabs start. The grid is always flat.
+- `crates/listing/src/tree.rs`: the folders are added to the `Listing` as rows (`Row.added`), on the search thread or another background thread. So the same list shows them, and sorting, filter and columns work; each folder is sorted by itself. Folders with only one folder in them share a row ("web/src/parts"). The number is how many finds are anywhere below.
+- The arrow, or Left and Right, close and open. Closed folders stay closed after F5.
+- A folder that was not found itself never counts for actions that change files: `Pane::selected` leaves it out, because it can hold much that the search does not show. Opening, new tab, copy path, terminal and properties use `Pane::aimed`, which includes it.
+- Fixed on the way: the cells for size, type and date used the row number from when the row object was made. After rows came or went above, this was another file's, or past the end, which ended the program. They use the position now, as the name did.
+- Tested: one test of the tree, and by hand in a hidden window: both kinds of search, 100,000 hits in `/usr`, sorting, grid, columns, right-click menu, trashing all hits and undo. Not tested: speed, screen reader, drag and drop with folder rows, two panes.

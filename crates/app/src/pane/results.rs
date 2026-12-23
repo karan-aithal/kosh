@@ -49,6 +49,12 @@ impl Pane {
                 p.state.borrow().cancel.store(true, Ordering::Relaxed);
             }
         });
+        let weak = Rc::downgrade(&self.0);
+        find.tree.connect_toggled(move |_| {
+            if let Some(p) = weak.upgrade() {
+                Pane(p).arrange();
+            }
+        });
         let _ = self.0.find.set(find);
         let weak = Rc::downgrade(&self.0);
         let lines = Lines::new(move || {
@@ -60,6 +66,83 @@ impl Pane {
             .root
             .insert_child_after(&lines.root, Some(&self.0.frame));
         let _ = self.0.lines.set(lines);
+    }
+
+    /// Shows what searches find as a tree, or as a flat list.
+    pub fn show_tree(&self, on: bool) {
+        if let Some(f) = self.0.find.get() {
+            f.show_tree(on);
+        }
+    }
+
+    /// Makes the rows a tree or a flat list, whichever is wanted now. Tiles are always flat.
+    pub(super) fn arrange(&self) {
+        let grid = self.0.shown_as.get() == View::Grid;
+        let on = self.0.find.get().is_some_and(|f| {
+            f.tree_possible(!grid);
+            f.tree.is_active() && !grid
+        });
+        self.0.as_tree.store(on, Ordering::Relaxed);
+        let mut l = {
+            let l = self.0.model.list();
+            if !self.has_results() || l.is_tree() == on {
+                return;
+            }
+            l.clone()
+        };
+        let (p, total) = (self.clone(), l.total());
+        let generation = self.0.state.borrow().generation;
+        glib::spawn_future_local(async move {
+            let work = gio::spawn_blocking(move || {
+                l.set_tree(on);
+                l
+            });
+            let Ok(mut l) = work.await else { return };
+            // When more was found meanwhile, `load` arranges it at its end.
+            if p.0.state.borrow().generation != generation
+                || p.0.as_tree.load(Ordering::Relaxed) != on
+                || p.0.model.list().total() != total
+            {
+                return;
+            }
+            {
+                let st = p.0.state.borrow();
+                l.set_order(st.order);
+                l.set_view(st.hidden, &st.query);
+            }
+            p.keep_selection(|m| m.replace(l));
+        });
+    }
+
+    /// Right opens a folder of the tree, then goes into it. Left closes it, or goes to the one
+    /// around it.
+    pub(super) fn step_tree(&self, right: bool) {
+        let at = self.rows().and_then(|r| r.focus_child());
+        let Some(i) = at.and_then(|r| cell_of(&r)).map(|c| c.1) else {
+            return;
+        };
+        let to = {
+            let l = self.0.model.list();
+            let Some(b) = l.branch(i as usize).filter(|_| (i as usize) < l.len()) else {
+                return;
+            };
+            match right {
+                _ if b.open != right && b.below > 0 => None,
+                true if b.open => Some(i + 1),
+                true => return,
+                false => match l.holder(i as usize) {
+                    Some(up) => Some(up as u32),
+                    None => return,
+                },
+            }
+        };
+        match to {
+            None => self.0.model.toggle(i),
+            Some(to) => {
+                self.0.sel.select_item(to, true);
+                self.reveal(Some(to), None);
+            }
+        }
     }
 
     /// Below what was found inside files: the lines of the selected one.
@@ -74,7 +157,9 @@ impl Pane {
             return lines.forget();
         };
         let sel = self.0.sel.selection();
-        let one = (sel.size() == 1).then(|| self.path_at(sel.nth(0) as usize));
+        let one = (sel.size() == 1).then(|| sel.nth(0) as usize);
+        let one = one.filter(|i| !self.0.model.list().row(*i).is_dir);
+        let one = one.map(|i| self.path_at(i));
         lines.show(one, &q);
     }
 
@@ -162,7 +247,7 @@ impl Pane {
 
     /// Leaves the results for the folder of the selected one.
     pub fn show_in_folder(&self) {
-        match self.selected().as_slice() {
+        match self.aimed().as_slice() {
             [one] => self.go_to_item(one),
             _ => self.message("Select exactly one item"),
         }

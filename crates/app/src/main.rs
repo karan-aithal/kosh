@@ -320,7 +320,7 @@ impl App {
 
     fn open_in_tabs(self: &Rc<Self>) {
         let Some(p) = self.current() else { return };
-        let items = p.selected();
+        let items = p.aimed();
         let app = self.clone();
         glib::spawn_future_local(async move {
             let dirs = gio::spawn_blocking(move || {
@@ -342,7 +342,7 @@ impl App {
 
     fn copy_path(self: &Rc<Self>) {
         let Some(p) = self.current() else { return };
-        let mut items = p.selected();
+        let mut items = p.aimed();
         if items.is_empty() {
             items.push(p.path());
         }
@@ -357,21 +357,29 @@ impl App {
     /// The right-click menu, at the pointer or at the top of the list.
     fn popup_menu(&self, pane: &Pane, at: Option<(f64, f64)>) {
         let any = !pane.selected().is_empty();
+        // A folder that only holds what a search found: nothing that changes files.
+        let holder = !any && !pane.aimed().is_empty();
         let menu = gio::Menu::new();
         let groups: [&[&str]; 5] = [
-            if any && pane.has_results() {
+            if holder {
+                &["open", "open-tab", "reveal"]
+            } else if any && pane.has_results() {
                 &["open", "open-with", "open-tab", "reveal"]
             } else if any {
                 &["open", "open-with", "open-tab"]
             } else {
                 &[]
             },
-            if any {
+            if holder {
+                &["copy-path", "terminal"]
+            } else if any {
                 &["cut", "copy", "paste", "copy-path"]
             } else {
                 &["paste", "copy-path"]
             },
-            if any {
+            if holder {
+                &[]
+            } else if any {
                 &["rename", "duplicate", "link", "new-folder", "new-file"]
             } else {
                 &[
@@ -516,6 +524,7 @@ impl App {
         let p = *self.prefs.borrow();
         pane.show_hidden(p.show_hidden());
         pane.folders_first(p.folders_first());
+        pane.show_tree(p.results_as_tree());
         let app = Rc::downgrade(self);
         *pane.0.on_message.borrow_mut() = Some(Box::new({
             let app = app.clone();

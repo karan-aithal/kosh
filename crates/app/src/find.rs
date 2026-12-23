@@ -15,6 +15,9 @@ pub struct Find {
     line: gtk::Label,
     skipped: gtk::Button,
     chips: gtk::Box,
+    /// What is found is shown as a tree, not as a flat list.
+    pub tree: gtk::ToggleButton,
+    shape: gtk::Box,
     here: gtk::ToggleButton,
     inside: gtk::ToggleButton,
     regex: gtk::CheckButton,
@@ -135,6 +138,9 @@ impl Find {
         second.append(&line);
         second.append(&skipped);
         second.append(&stop);
+        let (shape, _, tree) = pair("Flat", "Tree");
+        choose(&tree, false);
+        second.append(&shape);
         let bar = gtk::Box::new(gtk::Orientation::Vertical, 4);
         bar.add_css_class("find");
         bar.append(&first);
@@ -167,6 +173,8 @@ impl Find {
             line,
             skipped,
             chips,
+            tree,
+            shape,
             here,
             inside,
             regex,
@@ -284,6 +292,16 @@ impl Find {
         if self.inside.is_active() != on {
             choose(&self.inside, on);
         }
+    }
+
+    pub fn show_tree(&self, on: bool) {
+        choose(&self.tree, on);
+    }
+
+    pub fn tree_possible(&self, yes: bool) {
+        self.shape.set_sensitive(yes);
+        let why = (!yes).then_some("The grid shows no tree");
+        self.shape.set_tooltip_text(why);
     }
 
     fn show_mode(&self) {

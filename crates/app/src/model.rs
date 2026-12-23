@@ -1,14 +1,13 @@
 //! A `gio::ListModel` over a `listing::Listing`. Row objects are created on demand
-//! and hold only an index, so half a million files cost no half a million objects.
+//! and hold nothing, so half a million files cost no half a million objects. Which file one stands
+//! for is told by the position of its list item: that is right also after rows came or went.
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Ref, RefCell};
 
 mod imp {
     use super::*;
     #[derive(Default)]
-    pub struct RowObject {
-        pub index: Cell<u32>,
-    }
+    pub struct RowObject;
     #[glib::object_subclass]
     impl ObjectSubclass for RowObject {
         const NAME: &'static str = "FmRow";
@@ -35,11 +34,7 @@ mod imp {
             self.list.borrow().len() as u32
         }
         fn item(&self, i: u32) -> Option<glib::Object> {
-            (i < self.n_items()).then(|| {
-                let o: super::RowObject = glib::Object::new();
-                o.imp().index.set(i);
-                o.upcast()
-            })
+            (i < self.n_items()).then(|| super::RowObject::new().upcast())
         }
     }
 }
@@ -49,9 +44,6 @@ glib::wrapper! { pub struct FileModel(ObjectSubclass<imp::FileModel>) @implement
 impl RowObject {
     pub fn new() -> Self {
         glib::Object::new()
-    }
-    pub fn index(&self) -> usize {
-        self.imp().index.get() as usize
     }
 }
 
@@ -87,6 +79,15 @@ impl FileModel {
             }
             _ => self.items_changed(0, old, self.n_items()),
         }
+    }
+    /// Opens or closes a folder of a tree. Its own row stays, so it keeps focus and selection.
+    pub fn toggle(&self, i: u32) {
+        let old = self.n_items();
+        if !self.imp().list.borrow_mut().toggle(i as usize) {
+            return;
+        }
+        let new = self.n_items();
+        self.items_changed(i + 1, old.saturating_sub(new), new.saturating_sub(old));
     }
     pub fn set_order(&self, order: listing::Order) {
         let n = self.n_items();

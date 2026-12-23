@@ -14,6 +14,8 @@ pub struct Row {
     name_at: u32,
     name_len: u16,
     pub is_dir: bool,
+    /// Not found by the search: a folder shown because it holds something that was.
+    pub added: bool,
     pub size: u64,
     pub mtime: i64,
 }
@@ -86,10 +88,12 @@ impl Order {
 mod jump;
 mod kind;
 mod natural;
+mod tree;
 mod watch;
 pub use jump::Jump;
 pub use kind::{kind, kinds};
 pub use natural::cmp as natural_cmp;
+pub use tree::Branch;
 pub use watch::{watch, Watch};
 
 #[derive(Clone, Default, Debug)]
@@ -105,6 +109,8 @@ pub struct Listing {
     mixed: bool,
     show_hidden: bool,
     words: Vec<String>,
+    /// Then `visible` follows the tree.
+    tree: Option<tree::Tree>,
 }
 
 /// Lowercase and drop accents, so "Café" matches "cafe".
@@ -136,6 +142,7 @@ impl Listing {
             name_at,
             name_len,
             is_dir,
+            added: false,
             size,
             mtime,
         });
@@ -143,7 +150,10 @@ impl Listing {
     }
     /// All rows, also those hidden or filtered out.
     pub fn total(&self) -> usize {
-        self.rows.len()
+        match self.tree {
+            Some(_) => self.rows.iter().filter(|r| !r.added).count(),
+            None => self.rows.len(),
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -209,6 +219,9 @@ impl Listing {
     }
 
     fn rebuild_view(&mut self) {
+        if let Some(t) = self.tree.take() {
+            return self.rebuild_tree(t);
+        }
         let by_name = self.order == Order::default();
         if self.show_hidden && self.words.is_empty() && by_name {
             self.visible = None;
@@ -256,6 +269,9 @@ impl Listing {
     /// the display must be told, in order. Cost is one memmove, not a re-read.
     pub fn apply(&mut self, d: &Delta) -> Vec<Change> {
         let mut out = Vec::new();
+        if self.tree.is_some() {
+            return out; // results of a search, which are not followed
+        }
         match d {
             Delta::Reload => {}
             Delta::Remove(name) => {
@@ -310,6 +326,7 @@ impl Listing {
                                 name_at: at,
                                 name_len: name.len() as u16,
                                 is_dir: *is_dir,
+                                added: false,
                                 size: *size,
                                 mtime: *mtime,
                             },
@@ -345,6 +362,7 @@ impl Listing {
     fn vis_pos(&self, i: usize) -> Option<usize> {
         match &self.visible {
             None => Some(i),
+            Some(v) if self.tree.is_some() => v.iter().position(|x| *x as usize == i),
             Some(v) => {
                 let p = self.place_in(v, i as u32);
                 (v.get(p) == Some(&(i as u32))).then_some(p)
@@ -463,6 +481,7 @@ fn read_up_to(path: &Path, cancel: &AtomicBool, limit: usize) -> io::Result<Opti
             name_at: at,
             name_len: name.len() as u16,
             is_dir: entry.file_type() == FileType::Directory,
+            added: false,
             size: 0,
             mtime: 0,
         });
@@ -538,6 +557,7 @@ mod tests {
                 name_at: l.names.len() as u32,
                 name_len: name.len() as u16 - 1,
                 is_dir: false,
+                added: false,
                 size: x >> 34,
                 mtime: (x >> 33) as i64,
             });
