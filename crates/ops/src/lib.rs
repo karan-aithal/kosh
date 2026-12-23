@@ -38,10 +38,12 @@ use std::{
 mod folders;
 mod perms;
 mod queue;
+mod store;
 mod trash;
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
+use store::Store;
 pub use trash::{trashed, TrashCfg, Trashed};
 
 /// What to do when the destination name is taken.
@@ -83,6 +85,9 @@ pub struct Past {
 
 pub struct Ops {
     db: Connection,
+    store: Store,
+    /// Why the database cannot be written. Then no action on files is possible.
+    problem: Option<String>,
     cfg: TrashCfg,
     /// The queue job and item being worked on. Actions of one job undo together.
     job: Option<(i64, i64)>,
@@ -740,7 +745,12 @@ fn move_item(ctx: &mut Ctx, src: At, dst: At, shown: &Path) -> io::Result<Option
 // ---- journal ---------------------------------------------------------------
 
 fn db<T>(r: rusqlite::Result<T>) -> io::Result<T> {
-    r.map_err(other)
+    r.map_err(|e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::ReadOnly) => {
+            io_err("File actions are off, because the program can't use its own database. Nothing was changed.")
+        }
+        _ => other(e),
+    })
 }
 fn blob(p: &Path) -> &[u8] {
     p.as_os_str().as_bytes()
@@ -751,60 +761,73 @@ fn path(b: Vec<u8>) -> PathBuf {
 
 impl Ops {
     /// Opens the journal and repairs after a crash. The returned notes are for the user.
+    /// If the database cannot be used, `problem` says why and only looking around is possible.
     pub fn open(db_path: &Path, cfg: TrashCfg) -> io::Result<(Ops, Vec<String>)> {
+        let shown = db_path.display();
+        let (store, problem) = match Ops::open_usable(db_path, &cfg) {
+            Ok(Some(done)) => return Ok(done),
+            Ok(None) => (
+                Store::Newer(db_path.to_owned()),
+                format!("The database {shown} was made by a newer version of this program."),
+            ),
+            Err(e) => (
+                Store::Unusable,
+                format!("The database {shown} can't be used: {e}."),
+            ),
+        };
+        let mut ops = Ops::with(store, cfg)?;
+        ops.problem = Some(format!(
+            "{problem} You can look around, but actions on files are off."
+        ));
+        Ok((ops, Vec::new()))
+    }
+
+    /// Nothing if the database was made by a newer version.
+    fn open_usable(db_path: &Path, cfg: &TrashCfg) -> io::Result<Option<(Ops, Vec<String>)>> {
         let lock = File::create(db_path.with_extension("lock"))?;
         let alone = rfs::flock(&lock, FlockOperation::NonBlockingLockExclusive).is_ok();
-        let conn = db(Connection::open(db_path))?;
-        db(conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-             CREATE TABLE IF NOT EXISTS journal(
-               id INTEGER PRIMARY KEY, kind TEXT NOT NULL, a BLOB, b BLOB, extra BLOB,
-               stage BLOB, sig TEXT, state TEXT NOT NULL);",
-        ))?;
-        let _ = conn.execute("ALTER TABLE journal ADD COLUMN grp INTEGER", []); // older journals
-        let _ = conn.execute("ALTER TABLE journal ADD COLUMN item INTEGER", []);
-        // When it was done, where undo put the item, and the order of the undoing.
-        for c in ["at INTEGER", "back BLOB", "turn INTEGER"] {
-            let _ = conn.execute(&format!("ALTER TABLE journal ADD COLUMN {c}"), []);
+        if !alone {
+            // Another window may be starting, and upgrading or repairing.
+            rfs::flock(&lock, FlockOperation::LockShared)?;
         }
-        db(conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS journal_grp ON journal(grp);
-             CREATE INDEX IF NOT EXISTS journal_turn ON journal(turn) WHERE turn IS NOT NULL;",
-        ))?;
-        db(queue::create_tables(&conn))?;
-        db(folders::create_table(&conn))?;
-        let mut ops = Ops {
-            db: conn,
-            cfg,
-            job: None,
-            refused: Vec::new(),
-            pause: Arc::default(),
-            _lock: None,
-        };
+        if !store::upgrade(db_path, alone)? {
+            return Ok(None);
+        }
+        let mut ops = Ops::with(Store::Usable(db_path.to_owned()), cfg.clone())?;
         let mut notes = Vec::new();
         // A second window must not "repair" what the first is still doing.
         if alone {
             notes = ops.recover()?;
             db(queue::restore(&ops.db))?;
+            rfs::flock(&lock, FlockOperation::LockShared)?;
         }
-        rfs::flock(&lock, FlockOperation::LockShared)?;
         ops._lock = Some(lock);
-        Ok((ops, notes))
+        Ok(Some((ops, notes)))
     }
 
-    /// A second handle on the same journal, so a rename or an undo does not wait
-    /// for a long copy. Only valid while the first one lives (it holds the lock).
-    pub fn sibling(&self) -> io::Result<Ops> {
-        let conn = db(Connection::open(self.db.path().unwrap_or_default()))?;
-        db(conn.execute_batch("PRAGMA synchronous=FULL;"))?;
+    fn with(store: Store, cfg: TrashCfg) -> io::Result<Ops> {
         Ok(Ops {
-            db: conn,
-            cfg: self.cfg.clone(),
+            db: store.connect("FULL")?,
+            store,
+            problem: None,
+            cfg,
             job: None,
             refused: Vec::new(),
             pause: Arc::default(),
             _lock: None,
         })
+    }
+
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// A second handle on the same journal, so a rename or an undo does not wait
+    /// for a long copy. Only valid while the first one lives (it holds the lock).
+    pub fn sibling(&self) -> io::Result<Ops> {
+        let mut other = Ops::with(self.store.clone(), self.cfg.clone())?;
+        other.problem.clone_from(&self.problem);
+        Ok(other)
     }
 
     pub fn pause_flag(&self) -> Arc<AtomicBool> {
@@ -1317,6 +1340,10 @@ impl Ops {
 
     /// The latest actions, newest first.
     pub fn history(&self, limit: u32) -> io::Result<Vec<Past>> {
+        // A newer version may have written it in a shape this one cannot read.
+        if let Some(p) = &self.problem {
+            return Err(io_err(p));
+        }
         // ponytail: reads the whole journal, which is never shortened; fine up to about a
         // million items, then drop old rows at the start.
         let mut q = db(self.db.prepare(

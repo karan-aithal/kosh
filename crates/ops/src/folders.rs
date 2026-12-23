@@ -11,22 +11,11 @@ pub struct Folders {
     db: Connection,
 }
 
-pub(crate) fn create_table(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS folders(path BLOB PRIMARY KEY, sort TEXT NOT NULL);",
-    )?;
-    // Added later, so an older database does not have it yet.
-    match c.prepare("SELECT view FROM folders") {
-        Ok(_) => Ok(()),
-        Err(_) => c.execute_batch("ALTER TABLE folders ADD COLUMN view TEXT NOT NULL DEFAULT '';"),
-    }
-}
-
 impl Folders {
     pub fn open(ops: &Ops) -> io::Result<Folders> {
-        let c = db(Connection::open(ops.db.path().unwrap_or_default()))?;
-        db(c.execute_batch("PRAGMA synchronous=NORMAL;"))?;
-        Ok(Folders { db: c })
+        Ok(Folders {
+            db: ops.store.connect("NORMAL")?,
+        })
     }
 
     /// Every folder with a sort order or a view of its own: path, order, view.

@@ -102,20 +102,6 @@ struct Item {
     policy: Policy,
 }
 
-pub(crate) fn create_tables(c: &Connection) -> rusqlite::Result<()> {
-    // AUTOINCREMENT: ids are never reused, so an old journal row cannot match a new item.
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS jobs(
-           id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, dst BLOB NOT NULL,
-           state TEXT NOT NULL, owner INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS items(
-           id INTEGER PRIMARY KEY AUTOINCREMENT, job INTEGER NOT NULL, src BLOB NOT NULL,
-           policy TEXT NOT NULL, state TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS items_job ON items(job, state);
-         CREATE INDEX IF NOT EXISTS journal_item ON journal(item);",
-    )
-}
-
 /// On start: nothing left over runs until the user asks for it.
 pub(crate) fn restore(c: &Connection) -> rusqlite::Result<()> {
     c.execute("UPDATE jobs SET state='paused' WHERE state='queued'", [])?;
@@ -124,9 +110,8 @@ pub(crate) fn restore(c: &Connection) -> rusqlite::Result<()> {
 
 impl Queue {
     pub fn open(ops: &Ops) -> io::Result<Queue> {
-        let c = db(Connection::open(ops.db.path().unwrap_or_default()))?;
         // NORMAL is enough: a lost last write here only makes us look in the journal.
-        db(c.execute_batch("PRAGMA synchronous=NORMAL;"))?;
+        let c = ops.store.connect("NORMAL")?;
         Ok(Queue {
             db: c,
             me: std::process::id(),

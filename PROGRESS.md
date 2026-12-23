@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open part of P1-12, then the phase 1 gate.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the phase 1 gate.
 
 | Task | State |
 |---|---|
@@ -18,7 +18,7 @@
 | P1-09 | done except that plugging and ejecting a real USB stick was not tried |
 | P1-10 | done |
 | P1-11 | done, see "Grid, columns, pictures" below; pictures only from the desktop's own cache until the worker exists (phase 2) |
-| P1-12 | own small tables, not `schema.sql`; no migrations yet |
+| P1-12 | done with our own tables instead of `schema.sql`; see "Database (P1-12)" at the end |
 | P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
 | P1-16 | done, see "New things and the trash" below |
 | P1-17 | done, see "New things and the trash" below |
@@ -328,5 +328,14 @@ New window:
 
 ## GitHub
 
-- First run of the checks, 2026-12-23: build, clippy, all tests (with the 3 live-update tests that cannot start on the owner's computer) and the window under Xvfb passed. `cargo deny` failed because our crates counted as published ones; they now say `publish = false`. Not yet run again.
+- First run of the checks, 2026-12-23: build, clippy, all tests (with the 3 live-update tests that cannot start on the owner's computer) and the window under Xvfb passed. `cargo deny` failed because our crates counted as published ones; they now say `publish = false`. Second run (6ec1e8e): everything passed.
 - `LICENSE`: text of the GPL, version 3.
+
+## Database (P1-12)
+
+- `crates/ops/src/store.rs`: `PRAGMA user_version` and numbered steps. Version 1 is today's shape and starts from any of the older ones. To change the shape, add a step; never change one that was published. Tables of later phases come with those phases, not from `schema.sql`.
+- Before an upgrade a whole copy is written next to it (`journal.v0.bak`, with `VACUUM INTO`), then all steps run in one transaction. Without the copy there is no upgrade.
+- Made by a newer version: opened read-only, never written. Damaged, or the upgrade failed: left as it is. In both cases the window opens with a message, browsing works, and every action that goes through the journal or the queue is refused before a file is touched. Before, the program ended without a word.
+- No upgrade while a window of an older version is open.
+- Tests in `crates/ops/tests/store.rs`. In a hidden window, 2026-12-23: a copy of the owner's database, a newer one and a damaged one.
+- Not covered: changing permissions in Properties does not use the database and still works then. Not tried: full or read-only disk, a home folder whose name is not valid text (no copy possible, so file actions would be off after an older version). Backups are never deleted. The screenshots of these cases were checked by text recognition only, not looked at.

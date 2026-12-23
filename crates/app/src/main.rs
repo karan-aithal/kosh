@@ -1402,6 +1402,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             std::process::exit(1);
         }
     };
+    let journal_problem = journal.problem().unwrap_or_default().to_owned();
+    if !journal_problem.is_empty() {
+        eprintln!("{journal_problem}");
+    }
     let handles = || {
         let queue = ops::Queue::open(&journal)?;
         io::Result::Ok((journal.sibling()?, queue, ops::Folders::open(&journal)?))
@@ -1728,10 +1732,13 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         });
     }
     let first = before.tabs[0].place.dir.clone();
-    let mut start_note = note.clone();
+    let mut start_note = [journal_problem.as_str(), note.as_str()].join("\n");
     if !notes.is_empty() {
         eprintln!("{}", notes.join("\n"));
-        start_note = format!("Recovered after an interrupted run: {}\n{note}", notes[0]);
+        start_note = format!(
+            "{journal_problem}\nRecovered after an interrupted run: {}\n{note}",
+            notes[0]
+        );
     }
     let bench_pane = bench.then(|| state.add_tab(0, &first, false));
     if !bench {
@@ -1740,8 +1747,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     state.sync();
     // Only now: opening a folder clears the message before it.
     state.tell_prefs(note);
-    if !notes.is_empty() {
-        state.say(start_note.trim_end());
+    if !notes.is_empty() || !journal_problem.is_empty() {
+        state.say(start_note.trim());
     }
     if !bench {
         state.save_session_often();
