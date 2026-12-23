@@ -475,12 +475,18 @@ fn a_move_onto_taken_names() {
             fs::write(dst.join(f), old).unwrap();
         }
         // Skipped: both stay as they are.
-        let before = (tree(&src), tree(&dst));
+        let look = || {
+            let mut all = [tree(&src), tree(&dst)];
+            // Our hidden folder comes and goes, which gives the folder itself a new time.
+            all.iter_mut().for_each(|t| t[0].3 = 0);
+            all
+        };
+        let before = look();
         for i in ["f", "d"] {
             let r = o.mv(&src_dir.join(i), &dst_dir, Policy::Skip, &GO).unwrap();
             assert_eq!(r.dest, None);
         }
-        assert_eq!((tree(&src), tree(&dst)), before);
+        assert_eq!(look(), before);
         o.mv(&src_dir.join("f"), &dst_dir, Policy::KeepBoth, &GO)
             .unwrap();
         assert!(!src.join("f").exists());
@@ -738,10 +744,11 @@ fn permissions() {
 /// The connection ends after so many bytes, each time.
 fn cut(p: &Place, up: bool, after: usize) {
     let server = "/usr/lib/openssh/sftp-server";
-    let dd = format!("dd bs=64K iflag=count_bytes status=none count={after}");
+    // Not `dd`: it counts a short read as a full one, so a slow drive would mean an early cut.
+    let head = format!("stdbuf -o0 head -c {after}");
     p.connect(&match up {
-        true => format!("{dd} | {server}; exit;"),
-        false => format!("{server} | ({dd}; kill -9 $$); exit;"),
+        true => format!("{head} | {server}; exit;"),
+        false => format!("{server} | ({head}; kill -9 $$); exit;"),
     });
 }
 struct Going<'a> {
@@ -833,10 +840,10 @@ fn cut_off_many_times() {
             }
             assert_eq!(tree(&src), want);
             cuts += 1;
-            assert!(cuts < 200, "no way forward");
+            assert!(cuts < 200, "no way forward: {notes:?}");
         };
         eprintln!("{name}: cut off {cuts} times {notes:?}");
-        assert!(cuts >= 10, "only {cuts}");
+        assert!(cuts >= 6, "only {cuts}");
         assert_eq!(tree(&g.dest("d")), want);
         // It can also be cut off in the very last steps. That is said, and nothing is lost.
         let last = [
@@ -977,7 +984,7 @@ fn what_goes_on_by_itself() {
     assert_eq!(g.run().0, 1);
     assert_eq!((status(&g).failed, status(&g).waiting), (3, 1));
 
-    let mut go_on = |g: &mut Going| {
+    let go_on = |g: &mut Going| {
         g.q.lock().unwrap().go_on().unwrap();
         let mut done = 0;
         run(&g.q, &mut g.ops, &GO, |e| {

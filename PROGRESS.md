@@ -559,6 +559,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - The database goes from version 1 to 2, once, with a copy of the old one kept beside it.
 - Known limits: the finished file is not compared as a whole (no checksum), only its size, the saved points and the last part before going on.
 - Tests, in the sandbox: a move cut off again and again in both directions, the original or the half file changed meanwhile, a crash, giving up. Three guards were switched off once to see the tests fail. In the window, against a real `sshd`: a file of 1.5 GB, cut off once and then the app killed, went on both times in the same half file and was identical at the end.
+- GitHub's check of 31a7a67 failed in `cut_off_many_times`. The cause was the test: its `dd` counted short reads as full ones, so on a slow drive it cut almost at once, and 200 tries were not enough. It counts bytes now. Run `far` on a real drive too, not only in memory (`--bind <empty folder> /tmp`).
 - To run `memory` and `documents` of `crates/worker` in the sandbox, also give it `--bind` for `target/release`: they put a link to the worker there.
 - Not tested: a slow or bad line, the server losing power, sleep and waking up, a server other than OpenSSH, giving up in the window.
 
