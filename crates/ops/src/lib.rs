@@ -30,11 +30,12 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
 };
 
+mod far;
 mod folders;
 mod perms;
 mod queue;
@@ -83,6 +84,13 @@ pub struct Past {
     pub to: PathBuf,
 }
 
+/// How far the current file is on its way to or from a server.
+#[derive(Default)]
+pub struct Bytes {
+    pub moved: AtomicU64,
+    pub size: AtomicU64,
+}
+
 pub struct Ops {
     db: Connection,
     store: Store,
@@ -95,6 +103,7 @@ pub struct Ops {
     refused: Vec<i64>,
     /// While true, a running copy waits. Cancel still works.
     pause: Arc<AtomicBool>,
+    bytes: Arc<Bytes>,
     /// Shared while we run. Whoever gets it exclusively is alone and may repair.
     _lock: Option<File>,
 }
@@ -311,6 +320,7 @@ struct Ctx<'a> {
     policy: Policy,
     cancel: &'a AtomicBool,
     pause: &'a AtomicBool,
+    bytes: &'a Bytes,
     /// We are filling a folder that is itself still in staging.
     staged: bool,
     cfg: &'a TrashCfg,
@@ -350,6 +360,14 @@ impl Ctx<'_> {
         } else {
             Ok(())
         }
+    }
+
+    fn starts(&self, size: u64) {
+        self.bytes.moved.store(0, Ordering::Relaxed);
+        self.bytes.size.store(size, Ordering::Relaxed);
+    }
+    fn moved(&self, n: usize) {
+        self.bytes.moved.fetch_add(n as u64, Ordering::Relaxed);
     }
 
     /// A fresh entry name inside the private staging folder. The folder has an
@@ -479,6 +497,23 @@ fn times(st: &Stat) -> Timestamps {
     }
 }
 
+/// Opens a regular file for reading, if it is still the one of `st`.
+fn open_same(dir: &OwnedFd, name: &OsStr, st: &Stat, shown: &Path) -> io::Result<(File, Stat)> {
+    // NONBLOCK so a FIFO swapped in cannot hang us; then prove it is the same regular file.
+    let s = rfs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let now = rfs::fstat(&s)?;
+    if kind(&now) != FileType::RegularFile || ino(&now) != ino(st) {
+        let what = remote::shown(shown);
+        return Err(msg(format!("{what} changed while copying")));
+    }
+    Ok((File::from(s), now))
+}
+
 /// Writes a complete, synced copy of `src_dir/name` into the staging folder.
 /// Returns the staging entry (folder fd and name).
 fn write_stage(
@@ -494,24 +529,14 @@ fn write_stage(
             let target = rfs::readlinkat(src_dir, name, Vec::new())?;
             return Ok(rfs::symlinkat(target.as_c_str(), &stage, &entry)?);
         }
-        // NONBLOCK so a FIFO swapped in cannot hang us; then prove it is the same regular file.
-        let s = rfs::openat(
-            src_dir,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        let now = rfs::fstat(&s)?;
-        if kind(&now) != FileType::RegularFile || ino(&now) != ino(st) {
-            return Err(msg(format!("{} changed while copying", shown.display())));
-        }
+        let (s, now) = open_same(src_dir, name, st, shown)?;
         let d = rfs::openat(
             &stage,
             &entry,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
         )?;
-        let (s, d) = (File::from(s), File::from(d));
+        let d = File::from(d);
         let copied = copy_data(&s, &d, now.st_size as u64, ctx)?;
         let after = rfs::fstat(&s)?;
         let touched = (after.st_mtime, after.st_mtime_nsec) != (now.st_mtime, now.st_mtime_nsec);
@@ -814,6 +839,9 @@ fn path(b: Vec<u8>) -> PathBuf {
 /// Removes what action `id` left half done in a folder: only entries with our prefix that are real
 /// folders of this user. False if the folder cannot be looked at, or something stayed.
 fn remove_staging(dir: &Path, id: i64) -> bool {
+    if far::is_far(dir) {
+        return far::remove_stage(dir); // there the whole path is known
+    }
     let prefix = format!(".fm-tmp-{id}-");
     let Ok(dir) = open_dir_path(dir) else {
         return false;
@@ -887,6 +915,7 @@ impl Ops {
             job: None,
             refused: Vec::new(),
             pause: Arc::default(),
+            bytes: Arc::default(),
             _lock: None,
         })
     }
@@ -905,6 +934,10 @@ impl Ops {
 
     pub fn pause_flag(&self) -> Arc<AtomicBool> {
         self.pause.clone()
+    }
+
+    pub fn bytes(&self) -> Arc<Bytes> {
+        self.bytes.clone()
     }
 
     fn recover(&mut self) -> io::Result<Vec<String>> {
@@ -947,10 +980,12 @@ impl Ops {
                     b.display()
                 ));
             } else if state == "intent" && !matches!(kind.as_str(), "mkdir" | "new file" | "link") {
-                notes.push(format!(
-                    "An interrupted {kind} of {} was cleaned up.",
-                    a.display()
-                ));
+                let how = match clean || !far::is_far(&b) {
+                    true => "was cleaned up",
+                    false => "left a hidden folder on the server. It goes away when you connect",
+                };
+                let what = remote::shown(&a);
+                notes.push(format!("An interrupted {kind} of {what} {how}."));
             }
             let next = match state.as_str() {
                 "undoing" => "done",
@@ -1050,6 +1085,7 @@ impl Ops {
             policy,
             cancel,
             pause: &self.pause,
+            bytes: &self.bytes,
             staged: false,
             cfg: &self.cfg,
             warnings: Vec::new(),
@@ -1087,6 +1123,9 @@ impl Ops {
         policy: Policy,
         cancel: &AtomicBool,
     ) -> io::Result<Report> {
+        if far::is_far(src) || far::is_far(dst_dir) {
+            return self.transfer_far(kind, src, dst_dir, policy, cancel);
+        }
         let (src_dir, name) = open_parent(src)?;
         let dst_fd = open_dir_path(dst_dir)?;
         let st = lstat(&src_dir, &name)?;
@@ -1120,13 +1159,24 @@ impl Ops {
         } else {
             move_item(&mut ctx, s, d, &target)
         };
-        let clean = ctx.cleanup();
+        self.conclude(ctx, r, dst_dir, &target)
+    }
+
+    /// Cleans up after a transfer to a local folder, and writes down how it went.
+    fn conclude(
+        &self,
+        mut ctx: Ctx,
+        r: io::Result<Option<OsString>>,
+        dst_dir: &Path,
+        target: &Path,
+    ) -> io::Result<Report> {
+        let (id, clean) = (ctx.id, ctx.cleanup());
         let (undoable, replaced, warnings) = (ctx.undoable, ctx.replaced.take(), ctx.warnings);
         match r {
             Ok(Some(final_name)) => {
                 let dest = dst_dir.join(&final_name);
                 let sig = if undoable {
-                    tree_sig(&dst_fd, &final_name).ok()
+                    tree_sig(&ctx.root, &final_name).ok()
                 } else {
                     None
                 };
@@ -1137,7 +1187,7 @@ impl Ops {
                 })
             }
             Ok(None) => {
-                self.finish(id, &target, None, None)?;
+                self.finish(id, target, None, None)?;
                 self.state(id, "skipped");
                 Ok(Report {
                     dest: None,
@@ -1621,7 +1671,7 @@ impl Row {
             "restore" => ("restore", &self.b),
             k => (k, &self.a),
         };
-        format!("{word} {}", p.display())
+        format!("{word} {}", remote::shown(p))
     }
 }
 

@@ -1,0 +1,471 @@
+//! Copying to and from a server. The rules are those for local files: everything is written into
+//! a new folder of our own beside its place, checked, and only then renamed to where it belongs,
+//! never over something else. A server has no trash, so what is replaced there is gone.
+//!
+//! Names and link targets that a server sends are not trusted: `remote` lets only plain names
+//! through, and here everything local goes through folder descriptors, never through a link.
+use crate::*;
+use remote::{Attrs, Kind as Sort, Sftp};
+use std::os::unix::fs::FileExt;
+
+/// Starts the name of our folder on a server. The rest is random: ids of the journal could be
+/// the same on two computers.
+const STAGE: &str = ".fm-tmp-";
+
+pub(crate) fn is_far(p: &Path) -> bool {
+    remote::split(p).is_some()
+}
+
+/// Removes our folder from a server. False if that has to wait.
+pub(crate) fn remove_stage(stage: &Path) -> bool {
+    let ours = |n: &OsStr| n.as_bytes().starts_with(STAGE.as_bytes());
+    if !stage.file_name().is_some_and(ours) {
+        return false;
+    }
+    let never = AtomicBool::new(false);
+    let removed = remote::for_copying(stage).and_then(|(files, p)| files.remove(&p, &never));
+    removed.map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true)
+}
+
+fn not_regular(ctx: &mut Ctx, shown: &Path) {
+    let what = remote::shown(shown);
+    ctx.warnings
+        .push(format!("{what}: not a regular file, skipped"));
+    ctx.skipped += 1;
+}
+
+fn changed(shown: &Path) -> io::Error {
+    msg(format!("{} changed while copying", remote::shown(shown)))
+}
+
+/// Reads a local file into `buf`, which must still be that long.
+fn give(from: &File, at: u64, buf: &mut [u8], shown: &Path) -> io::Result<()> {
+    from.read_exact_at(buf, at).map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof => changed(shown),
+        _ => e,
+    })
+}
+
+/// The same bytes, or links to the same place? Reads the server's file if the sizes are equal.
+fn same(
+    ctx: &Ctx,
+    near: At,
+    files: &Sftp,
+    far: &Path,
+    a: &Attrs,
+    shown: &Path,
+) -> io::Result<bool> {
+    let Ok(st) = lstat(near.dir, near.name) else {
+        return Ok(false);
+    };
+    match (kind(&st), a.kind()) {
+        (FileType::Symlink, Sort::Link) => {
+            let to = rfs::readlinkat(near.dir, near.name, Vec::new())?;
+            Ok(files.read_link(far, ctx.cancel)?.as_bytes() == to.to_bytes())
+        }
+        (FileType::RegularFile, Sort::File) if st.st_size as u64 == a.size => {
+            let f = open_same(near.dir, near.name, &st, shown)?.0;
+            let (mut equal, mut buf) = (true, vec![]);
+            let r = files.fetch(far, a, ctx.cancel, |at, data| {
+                ctx.check()?;
+                buf.resize(data.len(), 0);
+                give(&f, at, &mut buf, shown)?;
+                equal = buf == data;
+                match equal {
+                    true => Ok(()),
+                    false => Err(msg("")), // enough seen
+                }
+            });
+            match r {
+                _ if !equal => Ok(false),
+                r => r.map(|()| true),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
+// ---- from a server ---------------------------------------------------------
+
+/// As `place`, with the source on a server.
+fn down(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &Path,
+    a: &Attrs,
+    dst: At,
+    shown: &Path,
+    depth: u32,
+) -> io::Result<Option<OsString>> {
+    ctx.check()?;
+    if a.kind() == Sort::Other {
+        not_regular(ctx, shown);
+        return Ok(None);
+    }
+    if ctx.policy() == Policy::Merge {
+        if a.kind() == Sort::Folder {
+            if lstat(dst.dir, dst.name).is_ok_and(|s| kind_is_dir(&s)) {
+                ctx.undoable = false;
+                let into = open_dir_at(dst.dir, dst.name)?;
+                down_children(ctx, files, from, &into, shown, depth)?;
+                sync(&into);
+                return Ok(Some(dst.name.to_owned()));
+            }
+        } else if same(ctx, dst, files, from, a, shown)? {
+            return Ok(Some(dst.name.to_owned()));
+        }
+    }
+    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
+        ctx.skipped += 1;
+        return Ok(None);
+    }
+    let (stage, entry) = ctx.stage_file()?;
+    let made = match a.kind() {
+        Sort::Folder => {
+            // The rights of others are limited by the system, as for every new folder.
+            let mode = a.mode.unwrap_or(0o755) & 0o777 | 0o700;
+            rfs::mkdirat(&stage, &entry, Mode::from_raw_mode(mode))?;
+            let into = open_dir_at(&stage, &entry)?;
+            let outer = std::mem::replace(&mut ctx.staged, true);
+            let filled = down_children(ctx, files, from, &into, shown, depth);
+            ctx.staged = outer;
+            filled.map(|()| into)
+        }
+        Sort::Link => files.read_link(from, ctx.cancel).and_then(|to| {
+            rfs::symlinkat(&*to, &stage, &entry)?;
+            stage.try_clone()
+        }),
+        _ => down_file(ctx, files, from, a, &stage, &entry).map(OwnedFd::from),
+    };
+    let made = match made {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = remove_at(&stage, &entry);
+            return Err(e);
+        }
+    };
+    let from = At {
+        dir: &stage,
+        name: &entry,
+    };
+    let placed = settle(ctx, from, dst, shown, depth)?;
+    if placed.is_some() && a.kind() == Sort::Folder {
+        rfs::futimens(&made, &mtime(a))?; // last: filling it changed it
+        sync(&made);
+    }
+    Ok(placed)
+}
+
+fn mtime(a: &Attrs) -> Timestamps {
+    let t = Timespec {
+        tv_sec: a.mtime as _,
+        tv_nsec: 0,
+    };
+    Timestamps {
+        last_access: t,
+        last_modification: t,
+    }
+}
+
+fn down_file(
+    ctx: &Ctx,
+    files: &Sftp,
+    from: &Path,
+    a: &Attrs,
+    stage: &OwnedFd,
+    entry: &OsStr,
+) -> io::Result<File> {
+    let how = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::from_raw_mode(a.mode.unwrap_or(0o644) & 0o777);
+    let to = File::from(rfs::openat(stage, entry, how, mode)?);
+    ctx.starts(a.size);
+    files.fetch(from, a, ctx.cancel, |at, data| {
+        ctx.check()?;
+        to.write_all_at(data, at)?;
+        ctx.moved(data.len());
+        Ok(())
+    })?;
+    if to.metadata()?.len() != a.size {
+        return Err(msg("not all of it arrived"));
+    }
+    rfs::futimens(&to, &mtime(a))?;
+    to.sync_all()?;
+    Ok(to)
+}
+
+fn down_children(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &Path,
+    into: &OwnedFd,
+    shown: &Path,
+    depth: u32,
+) -> io::Result<()> {
+    for (n, a) in files.list(from, ctx.cancel)? {
+        let to = At {
+            dir: into,
+            name: &n,
+        };
+        down(
+            ctx,
+            files,
+            &from.join(&n),
+            &a,
+            to,
+            &shown.join(&n),
+            depth + 1,
+        )?;
+    }
+    Ok(())
+}
+
+// ---- to a server -----------------------------------------------------------
+
+/// Where uploads are put together.
+struct Yard<'a> {
+    files: &'a Sftp,
+    stage: PathBuf,
+    made: bool,
+}
+
+/// As `place`, with the destination `into` on a server.
+fn up(
+    ctx: &mut Ctx,
+    yard: &mut Yard,
+    src: At,
+    into: &Path,
+    shown: &Path,
+) -> io::Result<Option<OsString>> {
+    ctx.check()?;
+    let files = yard.files;
+    let st = lstat(src.dir, src.name)?;
+    let sort = kind(&st);
+    let folder = sort == FileType::Directory;
+    if !folder && !matches!(sort, FileType::RegularFile | FileType::Symlink) {
+        not_regular(ctx, shown);
+        return Ok(None);
+    }
+    let to = into.join(src.name);
+    if !ctx.staged && matches!(ctx.policy, Policy::Skip | Policy::Merge) {
+        let old = match files.stat(&to, ctx.cancel) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            r => Some(r?),
+        };
+        match old {
+            Some(_) if ctx.policy == Policy::Skip => {
+                ctx.skipped += 1;
+                return Ok(None);
+            }
+            Some(a) if folder && a.kind() == Sort::Folder => {
+                let from = open_checked(src, &st, shown)?;
+                up_children(ctx, yard, &from, &to, shown)?;
+                return Ok(Some(src.name.to_owned()));
+            }
+            Some(a) if !folder && same(ctx, src, files, &to, &a, shown)? => {
+                return Ok(Some(src.name.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    if !yard.made {
+        // Set first: if the answer gets lost, the folder may be there all the same.
+        yard.made = true;
+        files.make_dir(&yard.stage, 0o700, ctx.cancel)?;
+    }
+    // In a folder that is itself still being filled, straight to its place: that saves two
+    // answers of the server for each file. A name it takes for another one is an error.
+    // ponytail: one file after the other, each waits twice; several at once if small files
+    // to distant servers turn out too slow.
+    let staged = ctx.staged;
+    let entry = if staged {
+        to
+    } else {
+        ctx.n += 1;
+        yard.stage.join(ctx.n.to_string())
+    };
+    let like = Attrs {
+        size: st.st_size as u64,
+        mode: Some(st.st_mode),
+        mtime: st.st_mtime as i64,
+    };
+    match sort {
+        FileType::Symlink => {
+            let to = rfs::readlinkat(src.dir, src.name, Vec::new())?;
+            files.make_link(OsStr::from_bytes(to.to_bytes()), &entry, ctx.cancel)?;
+        }
+        FileType::Directory => {
+            let from = open_checked(src, &st, shown)?;
+            files.make_dir(&entry, st.st_mode | 0o700, ctx.cancel)?;
+            let outer = std::mem::replace(&mut ctx.staged, true);
+            let filled = up_children(ctx, yard, &from, &entry, shown);
+            ctx.staged = outer;
+            filled?;
+            // Not worth failing for. Some servers do not let it be set.
+            let _ = files.set_time(&entry, like.mtime, ctx.cancel);
+        }
+        _ => {
+            let (from, now) = open_same(src.dir, src.name, &st, shown)?;
+            ctx.starts(like.size);
+            let timed = files.send(&entry, &like, ctx.cancel, |at, buf| {
+                ctx.check()?;
+                give(&from, at, buf, shown)?;
+                ctx.moved(buf.len());
+                Ok(())
+            })?;
+            let after = rfs::fstat(&from)?;
+            let looks = |s: &Stat| (s.st_size, s.st_mtime, s.st_mtime_nsec);
+            if looks(&after) != looks(&now) || looks(&now) != looks(&st) {
+                return Err(changed(shown));
+            }
+            if !timed {
+                let what = remote::shown(shown);
+                ctx.warnings
+                    .push(format!("{what}: the server did not keep its time"));
+            }
+        }
+    }
+    if staged {
+        return Ok(Some(src.name.to_owned()));
+    }
+    let (mut name, mut k) = (src.name.to_owned(), 1);
+    loop {
+        ctx.check()?;
+        let to = into.join(&name);
+        if files.rename(&entry, &to, ctx.cancel)? {
+            return Ok(Some(name));
+        }
+        match ctx.policy {
+            Policy::Skip => {
+                ctx.skipped += 1;
+                return Ok(None);
+            }
+            Policy::KeepBoth | Policy::Merge => {
+                name = keep_name(src.name, k);
+                k += 1;
+            }
+            Policy::Replace if folder => {
+                return Err(msg(
+                    "a folder on a server is not replaced, because it could not be brought back",
+                ));
+            }
+            Policy::Replace => {
+                files.replace(&entry, &to, ctx.cancel)?;
+                return Ok(Some(name));
+            }
+        }
+    }
+}
+
+/// The folder we are about to read must be the one we looked at.
+fn open_checked(src: At, st: &Stat, shown: &Path) -> io::Result<OwnedFd> {
+    let fd = open_dir_at(src.dir, src.name)?;
+    match ino(&rfs::fstat(&fd)?) == ino(st) {
+        true => Ok(fd),
+        false => Err(changed(shown)),
+    }
+}
+
+fn up_children(
+    ctx: &mut Ctx,
+    yard: &mut Yard,
+    from: &OwnedFd,
+    into: &Path,
+    shown: &Path,
+) -> io::Result<()> {
+    for (n, _) in names_in(from)? {
+        let src = At {
+            dir: from,
+            name: &n,
+        };
+        up(ctx, yard, src, into, &shown.join(&n))?;
+    }
+    Ok(())
+}
+
+impl Ops {
+    /// As `transfer`, when one side is on a server.
+    pub(crate) fn transfer_far(
+        &mut self,
+        kind: &str,
+        src: &Path,
+        dst_dir: &Path,
+        policy: Policy,
+        cancel: &AtomicBool,
+    ) -> io::Result<Report> {
+        if kind != "copy" {
+            return Err(msg("moving to and from servers isn't built yet"));
+        }
+        match (is_far(src), is_far(dst_dir)) {
+            (true, true) => Err(msg("copying from server to server isn't built yet")),
+            (true, false) => self.download(src, dst_dir, policy, cancel),
+            _ => self.upload(src, dst_dir, policy, cancel),
+        }
+    }
+
+    fn download(
+        &mut self,
+        src: &Path,
+        dst_dir: &Path,
+        policy: Policy,
+        cancel: &AtomicBool,
+    ) -> io::Result<Report> {
+        let (files, from) = remote::for_copying(src)?;
+        let name = from.file_name().ok_or_else(|| msg("no file name"))?;
+        let dst_fd = open_dir_path(dst_dir)?;
+        let a = files.stat(&from, cancel)?;
+        let target = dst_dir.join(name);
+        let id = self.begin("copy", src, &target, dst_dir)?;
+        let mut ctx = self.ctx(id, &dst_fd, policy, cancel)?;
+        let dst = At { dir: &dst_fd, name };
+        let r = down(&mut ctx, &files, &from, &a, dst, &target, 0);
+        self.conclude(ctx, r, dst_dir, &target)
+    }
+
+    fn upload(
+        &mut self,
+        src: &Path,
+        dst_dir: &Path,
+        policy: Policy,
+        cancel: &AtomicBool,
+    ) -> io::Result<Report> {
+        let (files, into) = remote::for_copying(dst_dir)?;
+        let (src_dir, name) = open_parent(src)?;
+        lstat(&src_dir, &name)?;
+        let target = dst_dir.join(&name);
+        let stage = format!("{STAGE}{}", random_hex()?);
+        let id = self.begin("copy", src, &target, &dst_dir.join(&stage))?;
+        // Its folder is never used: nothing is staged on this side.
+        let mut ctx = self.ctx(id, &src_dir, policy, cancel)?;
+        let mut yard = Yard {
+            files: &files,
+            stage: into.join(&stage),
+            made: false,
+        };
+        let from = At {
+            dir: &src_dir,
+            name: &name,
+        };
+        let r = up(&mut ctx, &mut yard, from, &into, &target);
+        let clean = !yard.made || remove_stage(&dst_dir.join(&stage));
+        let mut warnings = ctx.warnings;
+        match r {
+            Ok(placed) => {
+                if !clean {
+                    warnings.push(format!(
+                        "The folder {stage} could not be removed from the server"
+                    ));
+                }
+                let dest = placed.map(|n| dst_dir.join(n));
+                self.finish(id, dest.as_deref().unwrap_or(&target), None, None)?;
+                if dest.is_none() {
+                    self.state(id, "skipped");
+                }
+                Ok(Report { dest, warnings })
+            }
+            Err(e) => {
+                self.state(id, if clean { "failed" } else { "litter" });
+                Err(e)
+            }
+        }
+    }
+}

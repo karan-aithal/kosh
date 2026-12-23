@@ -1,0 +1,345 @@
+//! The contents of files, and what is needed to put them in place on a server.
+//!
+//! Nothing here replaces a file, except `replace`. Setting `stop` ends each call with an error
+//! of the kind `Interrupted`.
+use super::*;
+use std::{collections::VecDeque, ffi::OsString, os::unix::ffi::OsStringExt};
+
+/// What every server takes in one request.
+pub(super) const CHUNK: usize = 32 << 10;
+/// Below the 256 KB that a packet of OpenSSH may have, with room for the rest of it.
+const MOST_CHUNK: u64 = 255 << 10;
+/// Bytes under way at once. More than the 2 MB that `ssh` itself lets through.
+const UNDER_WAY: usize = 4 << 20;
+/// Folders in folders. A made-up tree could go on for ever.
+const DEEPEST: usize = 1000;
+
+const FSYNC: &[u8] = b"fsync@openssh.com";
+const REPLACE: &[u8] = b"posix-rename@openssh.com";
+const LIMITS: &[u8] = b"limits@openssh.com";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Folder,
+    Link,
+    /// A device, a pipe or a socket.
+    Other,
+}
+
+impl Attrs {
+    pub fn kind(&self) -> Kind {
+        match self.mode.map(|m| m & 0o170_000) {
+            None | Some(0 | 0o100_000) => Kind::File,
+            Some(0o040_000) => Kind::Folder,
+            Some(0o120_000) => Kind::Link,
+            _ => Kind::Other,
+        }
+    }
+}
+
+fn changed() -> io::Error {
+    io::Error::other("it changed on the server while it was copied")
+}
+
+fn answer(from: &Receiver<Answer>, stop: &AtomicBool) -> io::Result<Answer> {
+    wait(from, stop)?.ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+}
+
+/// Waits for a plain "done".
+fn done(from: &Receiver<Answer>, stop: &AtomicBool) -> io::Result<()> {
+    let a = answer(from, stop)?;
+    match a.kind == kind::STATUS && status(&a.body)? {
+        true => Ok(()),
+        false => Err(odd()),
+    }
+}
+
+fn attrs(from: &Receiver<Answer>, stop: &AtomicBool) -> io::Result<Attrs> {
+    Parts(&answer(from, stop)?.expect(kind::ATTRS)?).attrs()
+}
+
+fn bytes(p: &Path) -> &[u8] {
+    p.as_os_str().as_bytes()
+}
+
+/// Seconds as the protocol has them: up to the year 2106.
+fn seconds(t: i64) -> u32 {
+    t.clamp(0, u32::MAX.into()) as u32
+}
+
+impl Sftp {
+    /// The session for copying, opened when it is first needed.
+    pub(super) fn second(&self) -> io::Result<Arc<Sftp>> {
+        let mut second = lock(&self.second);
+        if let Some(s) = second.as_ref().filter(|s| lock(&s.waiting).is_some()) {
+            return Ok(s.clone());
+        }
+        let mut s = Sftp::begin(self.start.clone())?;
+        if s.has(LIMITS) {
+            let a = s.ask(kind::EXTENDED, &[LIMITS])?;
+            let a = answer(&a, &AtomicBool::new(false))?.expect(kind::EXTENDED_REPLY)?;
+            let mut p = Parts(&a);
+            let mut size =
+                || -> io::Result<u64> { Ok(u64::from(p.u32()?) << 32 | u64::from(p.u32()?)) };
+            let (_packet, read, write) = (size()?, size()?, size()?);
+            // 0 stands for "not said".
+            let fit = |n: u64| {
+                if n == 0 {
+                    CHUNK
+                } else {
+                    n.min(MOST_CHUNK) as usize
+                }
+            };
+            s.chunk = (fit(read), fit(write));
+        }
+        let s = Arc::new(s);
+        *second = Some(s.clone());
+        Ok(s)
+    }
+
+    fn has(&self, extra: &[u8]) -> bool {
+        self.extras.iter().any(|e| e == extra)
+    }
+
+    /// One request that is answered with "done".
+    fn act(&self, kind: u8, body: Body, stop: &AtomicBool) -> io::Result<()> {
+        done(&self.ask_with(kind, body)?, stop)
+    }
+
+    /// About the item itself, not what a link leads to.
+    pub fn stat(&self, path: &Path, stop: &AtomicBool) -> io::Result<Attrs> {
+        attrs(&self.ask(kind::LSTAT, &[bytes(path)])?, stop)
+    }
+
+    pub fn exists(&self, path: &Path, stop: &AtomicBool) -> io::Result<bool> {
+        match self.stat(path, stop) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// What is in a folder. Only names that can be names.
+    pub fn list(&self, path: &Path, stop: &AtomicBool) -> io::Result<Vec<(OsString, Attrs)>> {
+        if path.components().count() > DEEPEST {
+            return Err(io::Error::other("the folders are nested too deeply"));
+        }
+        let all = self.entries(path, stop, |_| {})?;
+        let all = all.ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "cancelled"))?;
+        let named = |e: Entry| (OsString::from_vec(e.name), e.attrs);
+        Ok(all.into_iter().map(named).collect())
+    }
+
+    /// Where a link leads. It can be any text, also one that does harm if followed.
+    pub fn read_link(&self, path: &Path, stop: &AtomicBool) -> io::Result<OsString> {
+        let a = answer(&self.ask(kind::READLINK, &[bytes(path)])?, stop)?.expect(kind::NAME)?;
+        let mut p = Parts(&a);
+        p.u32()?;
+        match p.text()? {
+            b"" => Err(odd()),
+            t if t.contains(&0) => Err(odd()),
+            t => Ok(OsString::from_vec(t.to_vec())),
+        }
+    }
+
+    /// Reads a whole file that looked like `was`. The parts go to `take` with their places, not
+    /// always in order. An error unless exactly that file arrived.
+    pub fn fetch(
+        &self,
+        path: &Path,
+        was: &Attrs,
+        stop: &AtomicBool,
+        mut take: impl FnMut(u64, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        const READ: u32 = 1;
+        let how = Body::default().text(bytes(path)).u32(READ).u32(0);
+        let opened = answer(&self.ask_with(kind::OPEN, how)?, stop)?.expect(kind::HANDLE)?;
+        let handle = Parts(&opened).text()?;
+        let read = |at: u64, n: usize| {
+            let what = Body::default().text(handle).u64(at).u32(n as u32);
+            Ok::<_, io::Error>((at, n, self.ask_with(kind::READ, what)?))
+        };
+        let r = (|| {
+            let before = self.ask(kind::FSTAT, &[handle])?;
+            let (mut asked, mut next, mut after) = (VecDeque::new(), 0, None);
+            let most = UNDER_WAY / self.chunk.0;
+            loop {
+                while after.is_none() && asked.len() < most {
+                    if next < was.size {
+                        let n = (was.size - next).min(self.chunk.0 as u64);
+                        asked.push_back(read(next, n as usize)?);
+                        next += n;
+                    } else {
+                        // Nothing may come after the end.
+                        asked.push_back(read(next, 1)?);
+                        after = Some(self.ask(kind::FSTAT, &[handle])?);
+                    }
+                }
+                let Some((at, n, a)) = asked.pop_front() else {
+                    break;
+                };
+                let a = answer(&a, stop)?;
+                if a.kind == kind::STATUS {
+                    match status(&a.body)? {
+                        false if at == was.size => continue,
+                        false => return Err(changed()),
+                        true => return Err(odd()),
+                    }
+                }
+                let a = a.expect(kind::DATA)?;
+                let data = Parts(&a).text()?;
+                if data.is_empty() || data.len() > n {
+                    return Err(odd());
+                }
+                if at == was.size {
+                    return Err(changed());
+                }
+                take(at, data)?;
+                if data.len() < n {
+                    asked.push_front(read(at + data.len() as u64, n - data.len())?);
+                }
+            }
+            for a in [Some(before), after].into_iter().flatten() {
+                let now = attrs(&a, stop)?;
+                if (now.size, now.mtime) != (was.size, was.mtime) || now.kind() != Kind::File {
+                    return Err(changed());
+                }
+            }
+            Ok(())
+        })();
+        let _ = self.ask(kind::CLOSE, &[handle]);
+        r
+    }
+
+    /// Writes a new file of `size` bytes, which `give` fills in, and has the server save it for
+    /// good if it can. False if the server did not take the time of the file.
+    pub fn send(
+        &self,
+        path: &Path,
+        like: &Attrs,
+        stop: &AtomicBool,
+        mut give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        const NEW: u32 = 0x02 | 0x08 | 0x20; // write, create, and only if there is none
+        let mode = like.mode.unwrap_or(0o644) & 0o777;
+        let how = Body::default().text(bytes(path)).u32(NEW).u32(4).u32(mode);
+        let opened = answer(&self.ask_with(kind::OPEN, how)?, stop)?.expect(kind::HANDLE)?;
+        let handle = Parts(&opened).text()?;
+        let saved = |a: &Receiver<Answer>| {
+            done(a, stop).map_err(|e| match e.kind() {
+                io::ErrorKind::Other => {
+                    io::Error::other(format!("couldn't save it, the drive may be full; {e}"))
+                }
+                _ => e,
+            })
+        };
+        let mut open = true;
+        let r = (|| {
+            let (mut asked, mut at) = (VecDeque::new(), 0);
+            let most = UNDER_WAY / self.chunk.1;
+            let mut buf = vec![0; self.chunk.1];
+            while at < like.size {
+                let n = (like.size - at).min(buf.len() as u64) as usize;
+                give(at, &mut buf[..n])?;
+                let what = Body::default().text(handle).u64(at).text(&buf[..n]);
+                asked.push_back(self.ask_with(kind::WRITE, what)?);
+                at += n as u64;
+                if asked.len() >= most {
+                    asked.pop_front().map_or(Ok(()), |a| saved(&a))?;
+                }
+            }
+            if self.has(FSYNC) {
+                asked.push_back(self.ask(kind::EXTENDED, &[FSYNC, handle])?);
+            }
+            let t = seconds(like.mtime);
+            let what = Body::default().text(handle).u32(8).u32(t).u32(t);
+            let timed = self.ask_with(kind::FSETSTAT, what)?;
+            let now = self.ask(kind::FSTAT, &[handle])?;
+            open = false;
+            let closed = self.ask(kind::CLOSE, &[handle])?;
+            asked.iter().try_for_each(saved)?;
+            let timed = match done(&timed, stop) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                r => r.is_ok(),
+            };
+            let now = attrs(&now, stop)?;
+            saved(&closed)?; // some servers write only now
+            match now.size == like.size {
+                true => Ok(timed),
+                false => Err(io::Error::other("not all of it arrived on the server")),
+            }
+        })();
+        if open {
+            let _ = self.ask(kind::CLOSE, &[handle]);
+        }
+        r
+    }
+
+    pub fn make_dir(&self, path: &Path, mode: u32, stop: &AtomicBool) -> io::Result<()> {
+        let how = Body::default().text(bytes(path)).u32(4).u32(mode & 0o777);
+        self.act(kind::MKDIR, how, stop)
+    }
+
+    pub fn make_link(&self, to: &OsStr, path: &Path, stop: &AtomicBool) -> io::Result<()> {
+        // In this order. The standard has it the other way round, OpenSSH and all who follow
+        // it do not.
+        let how = Body::default().text(to.as_bytes()).text(bytes(path));
+        self.act(kind::SYMLINK, how, stop)
+    }
+
+    pub fn set_time(&self, path: &Path, mtime: i64, stop: &AtomicBool) -> io::Result<()> {
+        let t = seconds(mtime);
+        let how = Body::default().text(bytes(path)).u32(8).u32(t).u32(t);
+        self.act(kind::SETSTAT, how, stop)
+    }
+
+    /// Fails if `to` is taken. `Ok(false)` says that this was the reason.
+    pub fn rename(&self, from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<bool> {
+        // ponytail: the standard says the server refuses a taken name, and OpenSSH does. For one
+        // that does not, only this look before protects the file there.
+        if self.exists(to, stop)? {
+            return Ok(false);
+        }
+        let how = Body::default().text(bytes(from)).text(bytes(to));
+        match self.act(kind::RENAME, how, stop) {
+            Ok(()) => Ok(true),
+            Err(_) if self.exists(to, stop)? && self.exists(from, stop)? => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Puts a file in the place of another, which is gone for good. In one step, so there is
+    /// always one of the two.
+    pub fn replace(&self, from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<()> {
+        if !self.has(REPLACE) {
+            let why = "this server can't replace a file safely; delete the old one first";
+            return Err(io::Error::other(why));
+        }
+        let how = Body::default()
+            .text(REPLACE)
+            .text(bytes(from))
+            .text(bytes(to));
+        self.act(kind::EXTENDED, how, stop)
+    }
+
+    /// Deletes for good, with everything inside. Links are not followed.
+    pub fn remove(&self, path: &Path, stop: &AtomicBool) -> io::Result<()> {
+        if self.stat(path, stop)?.kind() != Kind::Folder {
+            return self.act(kind::REMOVE, Body::default().text(bytes(path)), stop);
+        }
+        let (folders, files): (Vec<_>, Vec<_>) = self
+            .list(path, stop)?
+            .into_iter()
+            .partition(|(_, a)| a.kind() == Kind::Folder);
+        for some in files.chunks(AT_ONCE) {
+            let one = |(n, _): &(OsString, Attrs)| self.ask(kind::REMOVE, &[bytes(&path.join(n))]);
+            let asked: Vec<_> = some.iter().map(one).collect::<io::Result<_>>()?;
+            asked.iter().try_for_each(|a| done(a, stop))?;
+        }
+        for (n, _) in folders {
+            self.remove(&path.join(n), stop)?;
+        }
+        self.act(kind::RMDIR, Body::default().text(bytes(path)), stop)
+    }
+}

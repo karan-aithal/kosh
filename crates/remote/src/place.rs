@@ -48,7 +48,12 @@ pub fn shown(p: &Path) -> String {
 pub fn typed(text: &str) -> Option<PathBuf> {
     let rest = text.trim_start().strip_prefix("ssh://")?;
     let (server, path) = rest.split_once('/').unwrap_or((rest, ""));
-    Some(at(&Address::shown(server)?, Path::new(path)))
+    on(server, Path::new(path))
+}
+
+/// The path here for a path on the server with this name. `None` if it can't be a name.
+pub fn on(server: &str, path: &Path) -> Option<PathBuf> {
+    Some(at(&Address::shown(server)?, path))
 }
 
 /// The folder above. A server ends at its own root.

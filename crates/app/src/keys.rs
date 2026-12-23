@@ -24,7 +24,16 @@ pub struct Action {
 impl Action {
     /// It works with files of the open folder, more than looking at their names.
     pub fn needs_files(&self) -> bool {
-        let looks = ["undo", "redo", "copy-path", "open-tab", "reveal", "menu"];
+        let looks = [
+            "undo",
+            "redo",
+            "copy",
+            "paste",
+            "copy-path",
+            "open-tab",
+            "reveal",
+            "menu",
+        ];
         let works = ["search", "search-inside", "save-search", "goto"];
         self.on_files && !looks.contains(&self.id) || works.contains(&self.id)
     }

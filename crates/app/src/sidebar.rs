@@ -284,7 +284,7 @@ impl Sidebar {
     pub fn folder_at(&self, y: f64) -> Option<PathBuf> {
         let row = self.list.row_at_y(y as i32)?;
         match self.targets.borrow().get(row.index() as usize) {
-            Some(Target::Path(p)) if remote::split(p).is_none() => Some(p.clone()),
+            Some(Target::Path(p)) => Some(p.clone()),
             _ => None,
         }
     }
@@ -406,7 +406,7 @@ pub fn shelf() -> gtk::Box {
     );
     let (h, sh) = (held.clone(), show.clone());
     drop.connect_drop(move |_, v, _, _| {
-        for f in share::local_files(v) {
+        for f in share::files_of(v) {
             let mut all = h.borrow_mut();
             if !all.contains(&f) {
                 all.push(f);

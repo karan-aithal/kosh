@@ -90,6 +90,9 @@ struct App {
     prefs_dirty: Cell<bool>,
     queue: Arc<Mutex<ops::Queue>>,
     pause: Arc<AtomicBool>,
+    bytes: Arc<ops::Bytes>,
+    /// Items done and items in all, of the running job.
+    step: Cell<(i64, i64)>,
     running: Cell<bool>,
     /// A job was added while the worker was busy: look once more before resting.
     again: Cell<bool>,
@@ -829,8 +832,7 @@ impl App {
             .chain([&dst])
             .any(|p| remote::split(p).is_some())
         {
-            self.say("Copying to and from servers isn't built yet");
-            return false;
+            return self.send_far(kind, items, dst).await;
         }
         // What is in the way: nothing, a file, or a folder a folder could merge with.
         let to = dst.clone();
@@ -856,7 +858,7 @@ impl App {
                 .filter(|f| f.0 == Some(folders) && !beside(&f.1))
                 .count();
             if n > 0 {
-                match self.ask_conflict(n, folders).await {
+                match self.ask_conflict(n, folders, false).await {
                     Some(p) => choice[usize::from(folders)] = p,
                     None => return false,
                 }
@@ -877,8 +879,69 @@ impl App {
         true
     }
 
+    /// As `send`, when one side is on a server.
+    async fn send_far(self: &Rc<Self>, kind: Kind, items: Vec<PathBuf>, dst: PathBuf) -> bool {
+        let far = |p: &Path| remote::split(p).is_some();
+        let to_server = far(&dst);
+        let not_yet = if kind == Kind::Move {
+            "Moving to and from servers isn't built yet. Copy instead"
+        } else if to_server && items.iter().any(|i| far(i)) {
+            "Copying from one server to another place on a server isn't built yet"
+        } else {
+            ""
+        };
+        if !not_yet.is_empty() {
+            self.say(not_yet);
+            return false;
+        }
+        let to = dst.clone();
+        let look = gio::spawn_blocking(move || -> io::Result<Vec<_>> {
+            // What each is: nothing, something, or a folder.
+            let sort = |all: &[PathBuf]| -> io::Result<Vec<Option<bool>>> {
+                if all.first().is_some_and(|p| far(p)) {
+                    return remote::there(all);
+                }
+                let near = |p: &PathBuf| p.symlink_metadata().ok().map(|m| m.is_dir());
+                Ok(all.iter().map(near).collect())
+            };
+            // Both can come together, from the drop stack.
+            let (a, mut b): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| far(i));
+            let mut found = [sort(&a)?, sort(&b)?].concat();
+            let mut all = a;
+            all.append(&mut b);
+            let name = |i: &PathBuf| to.join(i.file_name().unwrap_or_default());
+            let old = sort(&all.iter().map(name).collect::<Vec<_>>())?;
+            for (new, old) in found.iter_mut().zip(old) {
+                *new = old.map(|old| old && *new == Some(true));
+            }
+            Ok(found.into_iter().zip(all).collect())
+        });
+        let found = match look.await {
+            Ok(Ok(f)) => f,
+            Ok(Err(e)) => {
+                self.say(&format!("Nothing was copied: {}", ops::why(&e)));
+                return false;
+            }
+            Err(_) => return false,
+        };
+        let mut choice = [ops::Policy::Skip; 2]; // for files, for folders
+        for folders in [false, true] {
+            let n = found.iter().filter(|f| f.0 == Some(folders)).count();
+            if n > 0 {
+                match self.ask_conflict(n, folders, to_server).await {
+                    Some(p) => choice[usize::from(folders)] = p,
+                    None => return false,
+                }
+            }
+        }
+        let policy = |c: Option<bool>| c.map_or(ops::Policy::Skip, |f| choice[usize::from(f)]);
+        let items = found.into_iter().map(|(c, i)| (i, policy(c))).collect();
+        self.enqueue(kind, items, dst);
+        true
+    }
+
     /// One answer per kind of conflict. `None` means the whole paste is cancelled.
-    async fn ask_conflict(&self, n: usize, folders: bool) -> Option<ops::Policy> {
+    async fn ask_conflict(&self, n: usize, folders: bool, far: bool) -> Option<ops::Policy> {
         let what = if folders { "folder" } else { "file" };
         let d = gtk::MessageDialog::builder()
             .transient_for(&self.win)
@@ -886,7 +949,12 @@ impl App {
             .message_type(gtk::MessageType::Question)
             .text(format!("{n} {what}(s) already exist here"))
             .secondary_text(format!(
-                "The choice applies to every {what} in this paste. A replaced item goes to the trash."
+                "The choice applies to every {what} in this paste. {}",
+                match (far, folders) {
+                    (false, _) => "A replaced item goes to the trash.",
+                    (true, false) => "A server has no trash: a replaced file is gone for good.",
+                    (true, true) => "Merging keeps what is there.",
+                }
             ))
             .build();
         let choices = [
@@ -897,7 +965,13 @@ impl App {
         ];
         d.add_button("Cancel", gtk::ResponseType::Cancel);
         for (i, (t, p)) in choices.iter().enumerate() {
-            if folders || *p != ops::Policy::Merge {
+            // A folder on a server could not be brought back.
+            let fits = match p {
+                ops::Policy::Merge => folders,
+                ops::Policy::Replace => !(far && folders),
+                _ => true,
+            };
+            if fits {
                 d.add_button(t, gtk::ResponseType::Other(i as u16));
             }
         }
@@ -1201,12 +1275,8 @@ impl App {
     }
 
     fn enqueue(self: &Rc<Self>, kind: Kind, items: Vec<(PathBuf, ops::Policy)>, dst: PathBuf) {
-        if items
-            .iter()
-            .map(|i| &i.0)
-            .chain([&dst])
-            .any(|p| remote::split(p).is_some())
-        {
+        let far = |p: &PathBuf| remote::split(p).is_some();
+        if kind != Kind::Copy && items.iter().map(|i| &i.0).chain([&dst]).any(far) {
             return self.say("Changing files of a server isn't built yet");
         }
         if self.running.get() {
@@ -1308,6 +1378,16 @@ impl App {
                 a.card.root.set_visible(true);
             }
         });
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+            let Some(a) = app.upgrade().filter(|a| a.running.get()) else {
+                return glib::ControlFlow::Break;
+            };
+            if a.bytes.size.load(Ordering::Relaxed) > 0 {
+                a.show_progress();
+            }
+            glib::ControlFlow::Continue
+        });
         let app = self.clone();
         glib::spawn_future_local(async move {
             let mut shown = false;
@@ -1335,6 +1415,31 @@ impl App {
         });
     }
 
+    /// Half a copy may be on a drive or a server from when it was last cut off.
+    fn sweep(&self) {
+        let quick = self.quick.clone();
+        gio::spawn_blocking(move || {
+            let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = ops.sweep() {
+                eprintln!("cannot look for half copies: {e}");
+            }
+        });
+    }
+
+    fn show_progress(&self) {
+        let (n, total) = self.step.get();
+        let mut text = format!("{n} of {total} done");
+        // Only known while a file is on its way to or from a server.
+        let size = self.bytes.size.load(Ordering::Relaxed);
+        if size > 0 {
+            let moved = self.bytes.moved.load(Ordering::Relaxed).min(size);
+            let (moved, size) = (glib::format_size(moved), glib::format_size(size));
+            text += &format!(", this file: {moved} of {size}");
+        }
+        self.card.bar.set_fraction(n as f64 / total.max(1) as f64);
+        self.card.detail.set_text(&text);
+    }
+
     fn show_event(self: &Rc<Self>, e: ops::Event) {
         match e {
             ops::Event::Step {
@@ -1355,13 +1460,11 @@ impl App {
                 let c = &self.card;
                 c.title.set_text(&format!("{verb} “{name}”"));
                 let from = src.parent().unwrap_or(Path::new("/"));
-                c.from.set_text(&format!("From: {}", from.display()));
+                c.from.set_text(&format!("From: {}", remote::shown(from)));
                 let held = self.pause.load(Ordering::Relaxed);
                 c.state.set_text(if held { "Paused" } else { "Running" });
-                c.bar
-                    .set_fraction((n - 1).max(0) as f64 / total.max(1) as f64);
-                c.detail
-                    .set_text(&format!("{} of {total} done", (n - 1).max(0)));
+                self.step.set(((n - 1).max(0), total));
+                self.show_progress();
             }
             ops::Event::JobEnd {
                 kind,
@@ -1585,6 +1688,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         hold: hold.clone(),
         retry: retry.clone(),
         pause: journal.pause_flag(),
+        bytes: journal.bytes(),
+        step: Cell::default(),
         worker: Arc::new(Mutex::new(journal)),
         quick: Arc::new(Mutex::new(quick)),
         orders: pane::Orders::new(folders),
@@ -1842,17 +1947,10 @@ fn watch_drives(state: &Rc<App>) {
             }
         };
         let g = go.clone();
-        let quick = state.quick.clone();
+        let a = Rc::downgrade(state);
         mon.connect_mount_added(move |_, _| {
             g();
-            let quick = quick.clone();
-            gio::spawn_blocking(move || {
-                // Half a copy may be on it from when it was unplugged.
-                let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = ops.sweep() {
-                    eprintln!("cannot look for half copies: {e}");
-                }
-            });
+            a.upgrade().iter().for_each(|a| a.sweep());
         });
         let g = go.clone();
         mon.connect_mount_removed(move |_, _| g());

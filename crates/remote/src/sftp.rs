@@ -19,6 +19,9 @@ use std::{
     },
     time::Duration,
 };
+pub use transfer::Kind;
+
+mod transfer;
 
 /// Requests under way at once, so a distant server is not waited for after each.
 const AT_ONCE: usize = 32;
@@ -31,15 +34,31 @@ const KEPT: usize = 16;
 mod kind {
     pub const INIT: u8 = 1;
     pub const VERSION: u8 = 2;
+    pub const OPEN: u8 = 3;
     pub const CLOSE: u8 = 4;
+    pub const READ: u8 = 5;
+    pub const WRITE: u8 = 6;
+    pub const LSTAT: u8 = 7;
+    pub const FSTAT: u8 = 8;
+    pub const SETSTAT: u8 = 9;
+    pub const FSETSTAT: u8 = 10;
     pub const OPENDIR: u8 = 11;
     pub const READDIR: u8 = 12;
+    pub const REMOVE: u8 = 13;
+    pub const MKDIR: u8 = 14;
+    pub const RMDIR: u8 = 15;
     pub const REALPATH: u8 = 16;
     pub const STAT: u8 = 17;
+    pub const RENAME: u8 = 18;
+    pub const READLINK: u8 = 19;
+    pub const SYMLINK: u8 = 20;
     pub const STATUS: u8 = 101;
     pub const HANDLE: u8 = 102;
+    pub const DATA: u8 = 103;
     pub const NAME: u8 = 104;
     pub const ATTRS: u8 = 105;
+    pub const EXTENDED: u8 = 200;
+    pub const EXTENDED_REPLY: u8 = 201;
 }
 
 struct Answer {
@@ -49,6 +68,8 @@ struct Answer {
 
 /// `None` once the server has gone.
 type Waiting = Mutex<Option<HashMap<u32, Sender<Answer>>>>;
+/// Starts one more session with the same server.
+type Start = Arc<dyn Fn() -> Command + Send + Sync>;
 
 pub struct Sftp {
     child: Child,
@@ -58,6 +79,13 @@ pub struct Sftp {
     /// Where the user starts on this server.
     pub home: PathBuf,
     kept: Mutex<Vec<(PathBuf, Listing)>>,
+    /// Additions to the protocol that the server has.
+    extras: Vec<Vec<u8>>,
+    /// The most bytes to read and to write with one request.
+    chunk: (usize, usize),
+    start: Start,
+    /// A session of its own for copying, so that browsing does not wait behind it.
+    second: Mutex<Option<Arc<Sftp>>>,
 }
 
 impl Drop for Sftp {
@@ -121,11 +149,12 @@ impl<'a> Parts<'a> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Attrs {
-    size: u64,
-    mode: Option<u32>,
-    mtime: i64,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Attrs {
+    pub size: u64,
+    /// With the kind of file, as in `st_mode`. Some servers do not say.
+    pub mode: Option<u32>,
+    pub mtime: i64,
 }
 
 impl Attrs {
@@ -134,18 +163,47 @@ impl Attrs {
     }
 }
 
-fn packet(kind: u8, id: u32, texts: &[&[u8]]) -> io::Result<Vec<u8>> {
-    let mut p = vec![0; 4];
-    p.push(kind);
-    p.extend(id.to_be_bytes());
-    for t in texts {
-        let n = u32::try_from(t.len()).map_err(io::Error::other)?;
-        p.extend(n.to_be_bytes());
-        p.extend_from_slice(t);
+/// What follows the number of a request.
+#[derive(Default)]
+struct Body(Vec<u8>);
+
+impl Body {
+    fn text(mut self, t: impl AsRef<[u8]>) -> Self {
+        let t = t.as_ref();
+        self.0.extend((t.len() as u32).to_be_bytes());
+        self.0.extend_from_slice(t);
+        self
     }
-    let n = u32::try_from(p.len() - 4).map_err(io::Error::other)?;
-    p[..4].copy_from_slice(&n.to_be_bytes());
-    Ok(p)
+    fn u32(mut self, n: u32) -> Self {
+        self.0.extend(n.to_be_bytes());
+        self
+    }
+    fn u64(mut self, n: u64) -> Self {
+        self.0.extend(n.to_be_bytes());
+        self
+    }
+}
+
+/// Everything but the body: its length, the kind and the number.
+fn head(kind: u8, id: u32, body: &[u8]) -> io::Result<[u8; 9]> {
+    let n = u32::try_from(body.len() + 5).map_err(io::Error::other)?;
+    let mut h = [0; 9];
+    h[..4].copy_from_slice(&n.to_be_bytes());
+    h[4] = kind;
+    h[5..].copy_from_slice(&id.to_be_bytes());
+    Ok(h)
+}
+
+/// The names of the additions, from the first answer.
+fn extras(first: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let mut p = Parts(first);
+    p.u32()?;
+    let mut all = vec![];
+    while !p.0.is_empty() {
+        all.push(p.text()?.to_vec());
+        p.text()?;
+    }
+    Ok(all)
 }
 
 fn read_packet(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
@@ -183,8 +241,11 @@ fn status(body: &[u8]) -> io::Result<bool> {
     Err(match code {
         0 => return Ok(true),
         1 => return Ok(false),
-        2 => io::ErrorKind::NotFound.into(),
-        3 => io::ErrorKind::PermissionDenied.into(),
+        2 => io::Error::new(io::ErrorKind::NotFound, "it is not there any more"),
+        3 => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "you don't have permission on the server",
+        ),
         _ => {
             let said: String = crate::question::plain(&said).chars().take(200).collect();
             io::Error::other(format!("the server says: {said}"))
@@ -265,19 +326,26 @@ fn rows(all: &[Entry]) -> Listing {
 impl Sftp {
     /// Joins the connection behind this socket. May take a while.
     pub fn open(socket: &Path) -> io::Result<Sftp> {
-        let mut c = Command::new("ssh");
+        let socket = socket.to_owned();
         // Only ever through the socket: by itself `ssh` would make a new connection if that one
         // has gone, and ask again.
-        c.args([
-            "-F",
-            "none",
-            "-o",
-            "ControlMaster=no",
-            "-o",
-            "BatchMode=yes",
-        ]);
-        c.args(["-o", "ProxyCommand=false", "-T", "-S"]).arg(socket);
-        c.args(["-s", "--", "server", "sftp"]).env("LC_ALL", "C");
+        Sftp::over(move || {
+            let mut c = Command::new("ssh");
+            c.args(["-F", "none", "-o", "ControlMaster=no"]);
+            c.args(["-o", "BatchMode=yes", "-o", "ProxyCommand=false"]);
+            c.args(["-T", "-S"]).arg(&socket);
+            c.args(["-s", "--", "server", "sftp"]).env("LC_ALL", "C");
+            c
+        })
+    }
+
+    /// Speaks with a program that answers as an SFTP server on its output.
+    pub fn over(start: impl Fn() -> Command + Send + Sync + 'static) -> io::Result<Sftp> {
+        Sftp::begin(Arc::new(start))
+    }
+
+    fn begin(start: Start) -> io::Result<Sftp> {
+        let mut c = start();
         c.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = c.stderr(Stdio::null()).spawn()?;
         let (Some(to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
@@ -290,23 +358,25 @@ impl Sftp {
             next: AtomicU32::new(0),
             home: "/".into(),
             kept: Mutex::default(),
+            extras: vec![],
+            chunk: (transfer::CHUNK, transfer::CHUNK),
+            start,
+            second: Mutex::default(),
         };
         // Here the number is the version, not that of a question.
-        lock(&s.to).write_all(&packet(kind::INIT, 3, &[])?)?;
+        lock(&s.to).write_all(&head(kind::INIT, 3, &[])?)?;
         let (tx, first) = channel();
         let waiting = s.waiting.clone();
         std::thread::Builder::new()
             .name("sftp".into())
             .spawn(move || {
-                let ok = matches!(read_packet(&mut from), Ok((kind::VERSION, _)));
-                let _ = tx.send(ok);
-                if ok {
+                if let Ok((kind::VERSION, body)) = read_packet(&mut from) {
+                    let _ = tx.send(body);
                     sort_answers(from, &waiting);
                 }
             })?;
-        if first.recv_timeout(Duration::from_secs(20)) != Ok(true) {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
+        let first = first.recv_timeout(Duration::from_secs(20));
+        s.extras = extras(&first.map_err(|_| io::ErrorKind::Unsupported)?)?;
         let home = s.ask(kind::REALPATH, &[b"."])?;
         let never = AtomicBool::new(false);
         let home = wait(&home, &never)?.ok_or_else(gone)?.expect(kind::NAME)?;
@@ -320,14 +390,20 @@ impl Sftp {
     }
 
     fn ask(&self, kind: u8, texts: &[&[u8]]) -> io::Result<Receiver<Answer>> {
+        self.ask_with(kind, texts.iter().fold(Body::default(), |b, t| b.text(t)))
+    }
+
+    fn ask_with(&self, kind: u8, body: Body) -> io::Result<Receiver<Answer>> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let packet = packet(kind, id, texts)?;
+        let head = head(kind, id, &body.0)?;
         let (tx, rx) = channel();
         lock(&self.waiting)
             .as_mut()
             .ok_or_else(gone)?
             .insert(id, tx);
-        lock(&self.to).write_all(&packet).map_err(|_| gone())?;
+        let mut to = lock(&self.to);
+        let sent = to.write_all(&head).and_then(|()| to.write_all(&body.0));
+        sent.map_err(|_| gone())?;
         Ok(rx)
     }
 
@@ -437,7 +513,10 @@ pub fn is_open(server: &Address) -> bool {
 fn find(path: &Path) -> io::Result<(Arc<Sftp>, PathBuf)> {
     let (server, path) = place::split(path).ok_or(io::ErrorKind::InvalidInput)?;
     let all = lock(&OPEN);
-    let files = all.iter().find(|o| o.0 == server).ok_or_else(gone)?;
+    let files = all.iter().find(|o| o.0 == server).ok_or_else(|| {
+        let why = format!("not connected to {server}");
+        io::Error::new(io::ErrorKind::NotConnected, why)
+    })?;
     Ok((files.1.clone(), path))
 }
 
@@ -446,6 +525,34 @@ fn find(path: &Path) -> io::Result<(Arc<Sftp>, PathBuf)> {
 pub fn read(path: &Path, stop: &AtomicBool, emit: impl FnMut(Listing) -> bool) -> io::Result<bool> {
     let (files, path) = find(path)?;
     files.read(&path, stop, emit)
+}
+
+/// The files of the server of this path for copying, and the path there.
+pub fn for_copying(path: &Path) -> io::Result<(Arc<Sftp>, PathBuf)> {
+    let (files, path) = find(path)?;
+    // Some servers allow only one session.
+    Ok((files.second().unwrap_or(files), path))
+}
+
+/// Which of these are on their server, and whether they are folders themselves.
+pub fn there(paths: &[PathBuf]) -> io::Result<Vec<Option<bool>>> {
+    let mut found = vec![];
+    for some in paths.chunks(AT_ONCE) {
+        let mut asked = vec![];
+        for p in some {
+            let (files, path) = find(p)?;
+            asked.push(files.ask(kind::LSTAT, &[path.as_os_str().as_bytes()])?);
+        }
+        for a in asked {
+            let a = wait(&a, &AtomicBool::new(false))?.ok_or_else(gone)?;
+            found.push(match a.expect(kind::ATTRS) {
+                Ok(a) => Some(Parts(&a).attrs()?.is_dir()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            });
+        }
+    }
+    Ok(found)
 }
 
 /// Whether this is a folder on its server, or a link to one.

@@ -26,7 +26,7 @@ fn words(p: &Past) -> (String, String) {
         1 => name(if p.kind == "restore" { &p.to } else { &p.from }),
         n => format!("{n} items"),
     };
-    let folder = |p: &Path| p.parent().unwrap_or(p).to_string_lossy().into_owned();
+    let folder = |p: &Path| remote::shown(p.parent().unwrap_or(p));
     let (from, to) = (folder(&p.from), folder(&p.to));
     let (title, place) = match p.kind.as_str() {
         "copy" => (format!("Copied {what}"), format!("{from} to {to}")),

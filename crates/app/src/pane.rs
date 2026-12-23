@@ -831,9 +831,6 @@ impl Pane {
 
     /// The files a drag starting here should carry. Nothing on blank space.
     pub fn drag_files(&self, x: f64, y: f64) -> Vec<PathBuf> {
-        if self.is_remote() {
-            return vec![]; // ponytail: until files can be fetched, P3-08
-        }
         let Some((i, _)) = self.row_at(x, y) else {
             return vec![];
         };
@@ -853,7 +850,7 @@ impl Pane {
             old.remove_css_class("drop-here");
             self.0.dropping.set(None);
         }
-        let (x, y) = at.filter(|_| !self.is_remote())?;
+        let (x, y) = at?;
         let row = self.row_at(x, y);
         match row.filter(|(i, _)| self.0.model.list().row(*i as usize).is_dir) {
             Some((i, w)) => {

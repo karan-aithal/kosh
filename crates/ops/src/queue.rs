@@ -348,6 +348,7 @@ pub fn run(
                 src: it.src.clone(),
             });
             ops.job = Some((job.id, it.id));
+            ops.bytes.size.store(0, Ordering::Relaxed);
             let moved = |r: Report| (r.dest.is_some(), r.warnings);
             let r = match job.kind {
                 Kind::Copy => ops.copy(&it.src, &job.dst, it.policy, stop).map(moved),
@@ -370,7 +371,7 @@ pub fn run(
                 }
                 Err(_) if stop.load(Ordering::Relaxed) => "todo",
                 Err(e) => {
-                    notes.push(format!("{}: {}", it.src.display(), crate::why(&e)));
+                    notes.push(format!("{}: {}", remote::shown(&it.src), crate::why(&e)));
                     // Trying again would not help: the user has to decide.
                     if job.kind == Kind::Trash && e.kind() == io::ErrorKind::Unsupported {
                         no_trash.push(it.src);

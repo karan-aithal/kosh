@@ -5,7 +5,8 @@ use crate::App;
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
-    os::unix::fs::MetadataExt,
+    ffi::OsStr,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -15,15 +16,35 @@ const URIS: &str = "text/uri-list";
 /// More than half a million long paths. Beyond that something is wrong with the sender.
 const MOST: usize = 256 << 20;
 
+/// The address of a file. Those of servers are in the form that GNOME Files uses.
+fn uri(p: &Path) -> Option<String> {
+    let Some((server, path)) = remote::split(p) else {
+        return glib::filename_to_uri(p, None).ok().map(Into::into);
+    };
+    let server = glib::Uri::escape_string(&server.to_string(), Some("@:[]"), false);
+    let path = glib::Uri::escape_bytes(path.as_os_str().as_bytes(), Some("/"));
+    Some(format!("sftp://{server}{path}"))
+}
+
+/// Back from `uri`. `None` for an address that is not of a server.
+fn on_server(uri: &str) -> Option<PathBuf> {
+    let (server, path) = uri.strip_prefix("sftp://")?.split_once('/')?;
+    let server = glib::Uri::unescape_string(server, None::<&str>)?;
+    let path = glib::Uri::unescape_bytes(path, None::<&str>).ok()?;
+    if path.contains(&0) {
+        return None;
+    }
+    let path = Path::new(OsStr::from_bytes(&path));
+    remote::on(&server, path).filter(|_| path.file_name().is_some())
+}
+
 /// The same files in every form other programs may ask for.
 pub fn encode(paths: &[PathBuf], cut: bool) -> [(&'static str, Vec<u8>); 3] {
-    let uris: Vec<_> = paths
-        .iter()
-        .filter_map(|p| glib::filename_to_uri(p, None).ok())
-        .collect();
+    let uris: Vec<_> = paths.iter().filter_map(|p| uri(p)).collect();
     let gnome = format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n"));
     let list: String = uris.iter().map(|u| format!("{u}\r\n")).collect();
-    let text: Vec<_> = paths.iter().filter_map(|p| p.to_str()).collect();
+    let text = paths.iter().filter(|p| p.to_str().is_some());
+    let text: Vec<_> = text.map(|p| remote::shown(p)).collect();
     [
         (GNOME, gnome.into_bytes()),
         (URIS, list.into_bytes()),
@@ -41,11 +62,12 @@ pub fn provider(forms: [(&'static str, Vec<u8>); 3]) -> gdk::ContentProvider {
 pub struct Offer {
     pub cut: bool,
     pub files: Vec<PathBuf>,
-    /// Addresses that are not files on this computer, such as web links.
+    /// Addresses that are not files, such as web links.
     pub other: usize,
 }
 
-/// The text comes from another program: anything but a plain local file address is only counted.
+/// The text comes from another program: anything but the address of a file, here
+/// or on a server, is only counted.
 fn parse(text: &str, gnome: bool) -> Offer {
     let mut lines = text.lines().map(|l| l.trim_end_matches(['\r', '\0']));
     let mut out = Offer::default();
@@ -61,7 +83,10 @@ fn parse(text: &str, gnome: bool) -> Offer {
             Ok((p, host)) if p.is_absolute() && host.as_ref().is_none_or(|h| h == "localhost") => {
                 out.files.push(p)
             }
-            _ => out.other += 1,
+            _ => match on_server(l) {
+                Some(p) => out.files.push(p),
+                None => out.other += 1,
+            },
         }
     }
     out
@@ -132,16 +157,18 @@ pub fn drag_from(
     w.add_controller(src);
 }
 
-pub fn local_files(v: &glib::Value) -> Vec<PathBuf> {
+pub fn files_of(v: &glib::Value) -> Vec<PathBuf> {
     let Ok(list) = v.get::<gdk::FileList>() else {
         return vec![];
     };
-    let files = list.files();
-    let local = files.iter().filter(|f| f.is_native());
-    local.filter_map(|f| f.path()).collect()
+    let place = |f: &gio::File| match f.is_native() {
+        true => f.path(),
+        false => on_server(&f.uri()),
+    };
+    list.files().iter().filter_map(place).collect()
 }
 
-/// A plain drop moves on the same drive and copies to another. The desktop leaves only one
+/// A plain drop moves on the same drive and copies to another, or to and from a server. The desktop leaves only one
 /// action over when Ctrl (copy) or Shift (move) is held.
 fn choose(t: &gtk::DropTarget, same_drive: Option<bool>) -> gdk::DragAction {
     let (copy, mv) = (gdk::DragAction::COPY, gdk::DragAction::MOVE);
@@ -183,7 +210,7 @@ pub fn drop_into(
             k.set(None);
             if let Some(v) = t.value() {
                 *last.borrow_mut() = Some(dst.clone());
-                let (files, k, last) = (local_files(&v), k.clone(), last.clone());
+                let (files, k, last) = (files_of(&v), k.clone(), last.clone());
                 glib::spawn_future_local(async move {
                     let to = dst.clone();
                     let same = gio::spawn_blocking(move || same_drive(&files, &to)).await;
@@ -210,9 +237,9 @@ pub fn drop_into(
         let (Some(app), Some(dst)) = (app.upgrade(), dst) else {
             return false;
         };
-        let files = local_files(v);
+        let files = files_of(v);
         if files.is_empty() {
-            app.say("Only files on this computer can be dropped here");
+            app.say("Only files can be dropped here");
             return false;
         }
         if files.iter().any(|f| dst.starts_with(f)) {
@@ -223,4 +250,25 @@ pub fn drop_into(
         true
     });
     w.add_controller(t);
+}
+
+#[test]
+fn addresses_of_files() {
+    let web = remote::Address::parse("me@web:22").unwrap();
+    let odd = Path::new(OsStr::from_bytes(b"/a b/%41#?\n\xff"));
+    let files = vec![remote::at(&web, odd), "/tmp/a b".into()];
+    for (form, gnome) in [(0, true), (1, false)] {
+        let text = String::from_utf8(encode(&files, false)[form].1.clone()).unwrap();
+        assert!(
+            text.contains("sftp://me@web:22/a%20b/%2541%23%3F%0A%FF"),
+            "{text}"
+        );
+        assert_eq!(parse(&text, gnome).files, files);
+    }
+    let bad =
+        "sftp://web\nsftp:///etc/x\nsftp://-x/etc/y\nsftp://web/\nhttp://web/x\nsftp://web/a%00b\n";
+    let bad = parse(bad, false);
+    assert_eq!((bad.files.len(), bad.other), (0, 6));
+    let up = parse("sftp://web/../../etc/x\n", false).files;
+    assert_eq!(remote::shown(&up[0]), "ssh://web/etc/x");
 }

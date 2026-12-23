@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-08, copying to and from a server. P3-05 (saved answers) and P3-13 (connecting again by itself) are still open.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-10, rename, new folder, delete and permissions on a server. Still open before it: P3-05 (saved answers), P3-09 (going on after an interruption), P3-13 (connecting again by itself).
 
 | Task | State |
 |---|---|
@@ -45,6 +45,7 @@
 | P3-02 | done, see "Servers (P3-02)" at the end |
 | P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05 |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
+| P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -498,7 +499,21 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - A folder of a server is named `/dev/null/<server>/<path>` inside the app (`place.rs`). `/dev/null` is not a folder, so a local file call that gets such a name by mistake always fails and can never touch a local file. People see and type `ssh://server/path`.
 - Links are listed as links and followed only when opened, as with local folders.
 - The last 16 folders stay in memory and are shown at once while they are read again. If the connection is lost, the rows stay and a message says so.
-- Everything that is not built for servers says so and does nothing: opening files, copy, move, rename, new, trash, search, drag and drop.
+- Everything that is not built for servers says so and does nothing: opening files, move, rename, new, trash, search.
 - Known limits: no live updates (F5), no free space shown, dates and sizes as the server gives them.
 - Tests against real servers on 127.0.0.1: folders, odd names, links, no permission, a server without SFTP, 10,000 files with 150 ms each way (first rows after two round trips), and a made-up hostile server. Looked at in the window: list and columns, two panes, typed address, lost connection, restart with a server tab open.
 - Not tested: a server other than OpenSSH, a real distant server, a folder with hundreds of thousands of files on a server, a screen reader.
+
+## Copying to and from a server (P3-08)
+- `crates/ops/src/far.rs` has the rules, `crates/remote/src/sftp/transfer.rs` the requests. Same queue, journal and card as for local files. `ops` now depends on `remote`.
+- From a server: into our hidden folder beside the destination, size and time compared before and after, synced, renamed without replacing. Undo puts the copy into the trash.
+- To a server: the same, in a new folder `.fm-tmp-<random>` there. If the connection is lost the folder stays, the journal knows its exact name, and it is removed at the next connection. A folder with a similar name is never touched, it could be from another computer. An upload cannot be undone; undo says so.
+- A server has no trash. "Replace" says that the old file is gone for good, and does it in one step (`posix-rename@openssh.com`); without that addition it is refused. A folder on a server is never replaced, only merged or kept beside.
+- Copying has an SFTP session of its own on the same connection, so browsing does not wait for it. If the server allows only one, they share it. Up to 4 MB are under way at once, in parts as large as the server says it takes.
+- Rights: those of the original, limited as for any new file; never the bits that let a program run as another user. Time: whole seconds.
+- Files of a server are offered to other programs as `sftp://` addresses, and such addresses can be pasted here if that server is connected.
+- The transfer card shows the bytes of the current file for servers.
+- Not built, and said so: moving (P3-10 comes first, it has the deleting), from server to server (P3-14), going on in the middle of a file (P3-09: now it starts over).
+- Known limits: small files go one after the other, two waits each; links are copied as links; attributes and access lists are not copied; a server that breaks the standard and lets a rename replace a file is only guarded by a look just before.
+- Tests: `crates/ops/tests/far.rs`, against the real `sftp-server` without a network: a tree there and back, taken names both ways, refusals, a full server, a server that dies in the middle. In the window, against a real `sshd`: F7, copy and paste, dragging both ways, "Keep both", cancel, lost connection, connecting again, retry.
+- Not tested: speed against `scp`, a slow or bad line, a server other than OpenSSH, pause for longer than the server waits, dragging to and from GNOME Files, closing the window during a copy.

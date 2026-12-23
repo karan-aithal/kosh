@@ -282,6 +282,7 @@ pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
                             remote::set_open(name, Some(Arc::new(files)));
                             link.state.replace(State::Ready(home.clone()));
                             app.say(&format!("Connected to {name}"));
+                            app.sweep();
                             changed(&app);
                             arrive(&app, &link, &home);
                             app.all_panes().iter().for_each(|p| p.online(name));

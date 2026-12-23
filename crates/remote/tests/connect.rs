@@ -14,6 +14,13 @@ use std::{
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            for log in fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().path()) {
+                if log.extension().is_some_and(|e| e == "log") {
+                    println!("{log:?}:\n{}", fs::read_to_string(&log).unwrap());
+                }
+            }
+        }
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
@@ -66,26 +73,36 @@ impl Server {
         if rustix::process::getuid().is_root() {
             fs::create_dir_all("/run/sshd").unwrap();
         }
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Another server may take the port in the moment before ours does. Then this one ends.
+        loop {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            drop(l);
+            if let Some(s) = Server::on(d, name, more, port) {
+                return s;
+            }
+        }
+    }
+    /// `None` if the port is taken.
+    fn on(d: &Dir, name: &str, more: &str, port: u16) -> Option<Server> {
         let (t, conf) = (d.0.display(), d.at(&format!("{name}.conf")));
-        fs::write(&conf, format!("{more}\nPort {port}\nListenAddress 127.0.0.1\nHostKey {t}/{name}\nAuthorizedKeysFile {t}/user.pub\nStrictModes no\nPidFile none\nSubsystem sftp internal-sftp\n")).unwrap();
+        fs::write(&conf, format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {t}/{name}\nAuthorizedKeysFile {t}/user.pub\nStrictModes no\nPidFile none\nSubsystem sftp internal-sftp\n{more}\n")).unwrap();
         let mut c = Command::new("/usr/sbin/sshd");
         c.args(["-D", "-e", "-f"]).arg(conf).process_group(0);
-        let log = fs::File::create(d.at(&format!("{name}.log"))).unwrap();
-        let s = Server(
-            c.stderr(log).spawn().expect("openssh-server is needed"),
-            port,
-        );
+        let log = d.at(&format!("{name}.log"));
+        c.stderr(fs::File::create(&log).unwrap());
+        let mut s = Server(c.spawn().expect("openssh-server is needed"), port);
         let end = Instant::now() + Duration::from_secs(10);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        while !fs::read_to_string(&log).unwrap().contains("listening on") {
             assert!(Instant::now() < end, "sshd did not start");
-            std::thread::sleep(Duration::from_millis(20));
+            if s.0.try_wait().unwrap().is_some() {
+                let said = fs::read_to_string(&log).unwrap();
+                assert!(said.contains("in use"), "{said}");
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        s
+        Some(s)
     }
 }
 impl Drop for Server {
@@ -124,6 +141,7 @@ fn next(rx: &Receiver<Event>) -> Event {
         }
     }
 }
+#[track_caller]
 fn asked(rx: &Receiver<Event>) -> (Question, Reply) {
     match next(rx) {
         Event::Ask(_, q, r) => (q, r),
@@ -131,6 +149,7 @@ fn asked(rx: &Receiver<Event>) -> (Question, Reply) {
         _ => panic!("no question"),
     }
 }
+#[track_caller]
 fn ready(rx: &Receiver<Event>) -> PathBuf {
     match next(rx) {
         Event::Ready(p) => p,
@@ -139,6 +158,7 @@ fn ready(rx: &Receiver<Event>) -> PathBuf {
         Event::Over(_) => unreachable!(),
     }
 }
+#[track_caller]
 fn ended(rx: &Receiver<Event>) -> End {
     match next(rx) {
         Event::Ended(e) => e,
@@ -234,6 +254,22 @@ fn unknown_then_trusted_then_changed() {
     fs::write(d.at("known"), format!("{kind_and_name} {other}\n")).unwrap();
     let (_c, rx) = start("web", &config);
     assert_eq!(ended(&rx), End::Failed(Failure::ChangedKey));
+}
+
+/// Two tests once met on one port. It looks like this, and `Server::new` now prevents it.
+#[test]
+fn a_taken_port_is_noticed() {
+    let (a, b) = (Dir::new("port-a"), Dir::new("port-b"));
+    let s = Server::new(&a, "host", KEYS_ONLY);
+    b.key("host", "");
+    assert!(Server::on(&b, "host", KEYS_ONLY, s.1).is_none());
+    let (_c, rx) = start("web", &b.config(&format!("Host web\n Port {}", s.1)));
+    asked(&rx).1.answer("yes").unwrap();
+    let e = ended(&rx);
+    assert!(
+        matches!(&e, End::Failed(Failure::Refused(w)) if w == "publickey"),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -509,29 +545,8 @@ fn folders_of_a_server() {
 fn a_server_without_sftp() {
     let d = Dir::new("nosftp");
     let more = format!("{KEYS_ONLY}\nMatch all\nForceCommand /bin/false");
-    let s = Server::new(&d, "host", "");
-    let conf = fs::read_to_string(d.at("host.conf")).unwrap();
-    drop(s);
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let conf: String = conf
-        .lines()
-        .filter(|l| !l.starts_with("Port") && !l.is_empty())
-        .map(|l| format!("{l}\n"))
-        .collect();
-    fs::write(d.at("host.conf"), format!("Port {port}\n{conf}{more}\n")).unwrap();
-    let mut c = Command::new("/usr/sbin/sshd");
-    c.args(["-D", "-e", "-f"])
-        .arg(d.at("host.conf"))
-        .stderr(Stdio::null());
-    let _s = Server(c.spawn().unwrap(), port);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let config = d.config(&format!("Host web\n Port {port}"));
+    let s = Server::new(&d, "host", &more);
+    let config = d.config(&format!("Host web\n Port {}", s.1));
     let (_c, rx) = start("web", &config);
     asked(&rx).1.answer("yes").unwrap();
     asked(&rx).1.answer("test phrase").unwrap();
