@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/listing", "crates/organizer", "crates/app"]
+members = ["crates/ops", "crates/listing", "crates/organizer", "crates/app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -11,7 +11,7 @@ license = "GPL-3.0-or-later"
 unsafe_code = "deny"
 
 [workspace.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [profile.release]
 lto = "thin"
