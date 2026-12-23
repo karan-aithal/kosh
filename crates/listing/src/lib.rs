@@ -56,6 +56,7 @@ pub struct Order {
 }
 
 mod jump;
+mod natural;
 mod watch;
 pub use jump::Jump;
 pub use watch::{watch, Watch};
@@ -181,24 +182,29 @@ impl Listing {
         }
         let mine = std::mem::take(&mut self.rows);
         let mut out = Vec::with_capacity(mine.len() + theirs.len());
-        let (mut a, mut b) = (mine.into_iter().peekable(), theirs.into_iter().peekable());
+        // Look up each row of the short side in the long one and copy the stretches
+        // between: this runs on the UI thread, usually 512 rows against very many.
+        let incoming_is_short = theirs.len() < mine.len();
+        let (short, long) = if incoming_is_short {
+            (theirs, mine)
+        } else {
+            (mine, theirs)
+        };
         let names = &self.names;
-        while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
-            let ord = y
-                .is_dir
-                .cmp(&x.is_dir)
-                .then_with(|| name_of(names, x).cmp(name_of(names, y)));
-            match ord {
-                std::cmp::Ordering::Less => out.extend(a.next()),
-                std::cmp::Ordering::Greater => out.extend(b.next()),
-                std::cmp::Ordering::Equal => {
-                    a.next();
-                    out.extend(b.next());
+        let mut at = 0;
+        for r in short {
+            let p = at + long[at..].partition_point(|x| row_cmp(names, x, &r).is_lt());
+            out.extend_from_slice(&long[at..p]);
+            at = p;
+            match long.get(p) {
+                Some(x) if row_cmp(names, x, &r).is_eq() => {
+                    out.push(if incoming_is_short { r } else { *x });
+                    at += 1;
                 }
+                _ => out.push(r),
             }
         }
-        out.extend(a);
-        out.extend(b);
+        out.extend_from_slice(&long[at..]);
         self.rows = out;
         self.rebuild_view();
     }
@@ -212,12 +218,12 @@ impl Listing {
         self.vis_pos(i)
     }
 
-    /// Position of a name among the sorted rows (folders first, then by bytes).
+    /// Position of a name among the sorted rows (folders first, then natural order).
     fn find(&self, is_dir: bool, name: &[u8]) -> Result<usize, usize> {
         self.rows.binary_search_by(|r| {
             is_dir
                 .cmp(&r.is_dir)
-                .then_with(|| name_of(&self.names, r).cmp(name))
+                .then_with(|| natural::cmp(name_of(&self.names, r), name))
         })
     }
 
@@ -335,16 +341,26 @@ impl Listing {
         pos.map(Change::Removed)
     }
 
-    /// Folders first, then by name bytes. Swap in precomputed locale keys later.
+    /// Folders first, then by name in natural order.
     pub fn sort_by_name(&mut self) {
         self.visible = None;
         let names = &self.names;
-        self.rows.sort_unstable_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| name_of(names, a).cmp(name_of(names, b)))
-        });
+        if names.is_ascii() {
+            self.rows.sort_unstable_by(|a, b| row_cmp(names, a, b));
+        } else {
+            // Folding accents is slow, so do it once per name, not once per comparison.
+            self.rows.sort_by_cached_key(|r| {
+                let n = name_of(names, r);
+                (!r.is_dir, natural::key(n), n)
+            });
+        }
     }
+}
+
+fn row_cmp(names: &[u8], a: &Row, b: &Row) -> std::cmp::Ordering {
+    b.is_dir
+        .cmp(&a.is_dir)
+        .then_with(|| natural::cmp(name_of(names, a), name_of(names, b)))
 }
 
 fn name_of<'a>(names: &'a [u8], r: &Row) -> &'a [u8] {
@@ -515,6 +531,31 @@ mod tests {
             });
             l.names.extend_from_slice(name.as_bytes());
         }
+        // Shuffled, as a folder read from disk is.
+        l.rows.sort_unstable_by_key(|r| r.size);
+        for accents in [false, true] {
+            if accents {
+                l.names.extend_from_slice("é\0".as_bytes());
+            }
+            let mut c = Listing {
+                names: l.names.clone(),
+                rows: l.rows.clone(),
+                ..Listing::default()
+            };
+            let t = std::time::Instant::now();
+            c.sort_by_name();
+            eprintln!("full name sort, accents={accents}: {:?}", t.elapsed());
+            let first = Listing {
+                names: c.names.clone(),
+                rows: c.rows.iter().step_by(1000).copied().collect(),
+                ..Listing::default()
+            };
+            let t = std::time::Instant::now();
+            c.merge(first);
+            eprintln!("merge: {:?}", t.elapsed());
+            assert_eq!(c.rows.len(), 500_000);
+        }
+        l.sort_by_name();
         for by in [SortBy::Name, SortBy::Size, SortBy::Modified] {
             for descending in [false, true] {
                 let t = std::time::Instant::now();

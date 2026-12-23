@@ -60,6 +60,44 @@ fn apply_keeps_order_view_and_positions() {
     fs::remove_dir_all(d).unwrap();
 }
 
+/// A folder that arrives in two batches must end up like one read in one go,
+/// whichever batch is longer, and the later batch wins for a name in both.
+#[test]
+fn merge_equals_one_sort() {
+    let all: Vec<_> = (0..60)
+        .map(|i| {
+            up(
+                &format!("{}{}", ["f", "F", "é", ".x"][i % 4], i * 7 % 60),
+                i % 5 == 0,
+            )
+        })
+        .collect();
+    let build = |d: &[Delta]| {
+        let mut l = Listing::default();
+        l.set_view(true, "");
+        d.iter().for_each(|d| drop(l.apply(d)));
+        l
+    };
+    let want = names(&build(&all));
+    for cut in [0, 1, 7, 30, 53, 60] {
+        let mut l = build(&all[..cut]);
+        let mut late = all[cut..].to_vec();
+        if let (Some(Delta::Upsert { name, is_dir, .. }), true) = (all.first(), cut > 0) {
+            late.push(Delta::Upsert {
+                name: name.clone(),
+                is_dir: *is_dir,
+                size: 99,
+                mtime: 1,
+            });
+        }
+        l.merge(build(&late));
+        assert_eq!(names(&l), want, "cut {cut}");
+        if cut > 0 {
+            assert_eq!(l.row(l.position_of(b"f0").unwrap()).size, 99, "cut {cut}");
+        }
+    }
+}
+
 /// Random live changes under every order, with and without a filter: the result
 /// must equal a listing sorted from scratch, and the announced changes must
 /// turn the old display into the new one.
@@ -81,7 +119,8 @@ fn every_order_survives_live_changes() {
                 l.set_order(order);
                 for _ in 0..1500 {
                     let hidden = if rnd(5) == 0 { "." } else { "" };
-                    let name = format!("{hidden}n{}", rnd(40)).into_bytes();
+                    let n = ["n", "N", "n0", "ñ"][rnd(4) as usize];
+                    let name = format!("{hidden}{n}{}", rnd(20)).into_bytes();
                     let d = if rnd(3) == 0 {
                         Delta::Remove(name)
                     } else {
@@ -106,12 +145,21 @@ fn every_order_survives_live_changes() {
                     for (i, n) in now.iter().enumerate() {
                         assert_eq!(l.position_of(n.as_bytes()), Some(i));
                     }
-                    // The independent definition of the order.
+                    // The independent definition of the order: here every name is a
+                    // number behind some spelling of "n".
+                    let natural = |i: usize| {
+                        let s = String::from_utf8(l.name(i).to_vec()).unwrap();
+                        let n: u32 = s
+                            .trim_start_matches(|c: char| !c.is_ascii_digit())
+                            .parse()
+                            .unwrap();
+                        (!s.starts_with('.'), n, s)
+                    };
                     let mut want: Vec<_> = (0..l.len()).collect();
                     want.sort_by(|&a, &b| {
                         let (x, y) = (l.row(a), l.row(b));
                         let col = match by {
-                            SortBy::Name => l.name(a).cmp(l.name(b)),
+                            SortBy::Name => natural(a).cmp(&natural(b)),
                             SortBy::Size if x.is_dir => std::cmp::Ordering::Equal,
                             SortBy::Size => x.size.cmp(&y.size),
                             SortBy::Modified => x.mtime.cmp(&y.mtime),
@@ -119,7 +167,7 @@ fn every_order_survives_live_changes() {
                         let col = if descending { col.reverse() } else { col };
                         (y.is_dir.cmp(&x.is_dir))
                             .then(col)
-                            .then(l.name(a).cmp(l.name(b)))
+                            .then(natural(a).cmp(&natural(b)))
                     });
                     assert!(want.is_sorted(), "{order:?} not in order");
                 }

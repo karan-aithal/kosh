@@ -125,4 +125,12 @@ Done: clicking Name, Size or Modified sorts by it, clicking again reverses. Fold
 
 Checked: `every_order_survives_live_changes` (6 orders, with and without a filter, 18,000 random changes against an independently written order, positions and announced changes included). Xvfb: all header states, selection kept, Delete after sorting trashed the right file, order carried into the next folder. Sorting 500,000 made-up rows in memory: 13.5-16.2 ms by size or date, 2.2-6.3 ms by name; the redraw after it was not timed. Browsing speed, 500,000 files, 3 runs: first painted 41.9-44.3 ms, jump p95 10.3 ms, no regression.
 
-Not done: order is not remembered per folder or after a restart; headers cannot be reached by keyboard; names sort by bytes ("file10" before "file2", capitals first); a selection of more than 5,000 files is cleared when sorting; live re-sorting not seen in the running app here (inotify limit), only tested in the library.
+Not done: order is not remembered per folder or after a restart; headers cannot be reached by keyboard; a selection of more than 5,000 files is cleared when sorting; live re-sorting not seen in the running app here (inotify limit), only tested in the library.
+
+## Natural name order (Phase 1)
+
+Done: "file2" before "file10"; case and accents ignored; leading zeros ignored; numbers of any length. Names that differ only in those ways are ordered by their bytes, so lookups stay exact. This is now the base order (`crates/listing/src/natural.rs`), so streaming, live changes, ties in other columns and lookups all use it. Plain ASCII names are compared directly; if a folder has other names, keys are built once per name. `Listing::merge` looks up the short batch in the long one instead of comparing every row.
+
+Checked: a hand-written list; 200,000 random name pairs where the direct comparison must equal the key comparison; two-batch merge equals one sort; the live-change test with mixed case, zeros and accents in all 6 orders. Xvfb: ascending and descending. 500,000 files, 5 runs, X11: first painted 42.7-47.3 ms (budget 50), full load 578-599 ms (was 421-433; budget 1000), jump p95 10.3-10.4 ms, RSS 139-140/176-177 MB.
+
+Limits: not the system language's own alphabet order (for example Swedish puts "ä" after "z", here it sorts with "a"); punctuation sorts by character code; minus signs and decimals are not understood ("1.10" comes after "1.9").
