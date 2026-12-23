@@ -66,6 +66,7 @@ pub const ACTIONS: &[Action] = &[
     act("address", "Type an address", "<Control>l", false, |a| a.with_pane(|p| p.focus_address())),
     act("search", "Search for names here and below", "<Control>f", false, |a| a.with_pane(|p| p.open_search(false))),
     act("search-inside", "Search inside files here and below", "<Shift><Control>f", false, |a| a.with_pane(|p| p.open_search(true))),
+    act("save-search", "Save this search", "<Shift><Control>s", false, crate::saved::save),
     act("filter", "Filter this folder", "", false, |a| a.with_pane(|p| p.focus_filter())),
     act("hidden", "Show or hide hidden files", "<Control>h", false, |a| a.with_pane(|p| p.toggle_hidden())),
     act("view-list", "Show as a list", "<Control>1", false, |a| a.with_pane(|p| p.choose_view(View::List))),

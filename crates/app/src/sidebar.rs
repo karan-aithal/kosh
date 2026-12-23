@@ -1,5 +1,5 @@
 //! The list of places at the left: usual folders, bookmarks, and drives with free space and eject.
-use crate::{data_dir, look, share, App};
+use crate::{data_dir, look, saved, share, App};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -12,6 +12,7 @@ pub enum Target {
     Heading,
     Path(PathBuf),
     Volume(String, gio::Volume),
+    Search(Box<saved::Saved>),
     Trash,
 }
 
@@ -135,6 +136,29 @@ impl Sidebar {
         row
     }
 
+    fn search(&self, app: &Rc<App>, s: saved::Saved) {
+        let title = s.title.clone();
+        let place = match s.dir.file_name() {
+            Some(n) => format!("in {}", n.to_string_lossy()),
+            None => "in File System".into(),
+        };
+        let tip = format!("Searches again in {}", s.dir.display());
+        let (row, small) = self.row("fm-search-symbolic", &title, Target::Search(Box::new(s)));
+        speak(&row, &format!("Search again: {title}, {place}"));
+        row.set_tooltip_text(Some(&tip));
+        small.set_text(&place);
+        small.set_visible(true);
+        let b = look::button("fm-x-symbolic", &format!("Remove {title}"), "");
+        b.set_valign(gtk::Align::Center);
+        let app = Rc::downgrade(app);
+        b.connect_clicked(move |_| {
+            if let Some(a) = app.upgrade() {
+                saved::ask_remove(&a, &title);
+            }
+        });
+        row.append(&b);
+    }
+
     pub fn fill(&self, app: &Rc<App>) {
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
@@ -172,6 +196,16 @@ impl Sidebar {
                 .file_name()
                 .map_or("/".into(), |n| n.to_string_lossy().into_owned());
             self.row("fm-folder-symbolic", &name, Target::Path(b));
+        }
+        match saved::all(&saved::file()) {
+            Ok(all) if all.is_empty() => {}
+            Ok(all) => {
+                self.heading("Saved searches");
+                for s in all {
+                    self.search(app, s);
+                }
+            }
+            Err(e) => app.say(&format!("The saved searches can't be read: {e}")),
         }
         self.heading("Locations");
         self.drive("fm-server-symbolic", "File System", "/".into());
@@ -231,6 +265,10 @@ impl Sidebar {
         let to = match self.targets.borrow().get(row.index() as usize) {
             Some(Target::Path(p)) => Ok(p.clone()),
             Some(Target::Volume(n, v)) => Err((n.clone(), v.clone())),
+            Some(Target::Search(s)) => {
+                let s = s.clone();
+                return app.with_pane(|pane| pane.search_again(s.dir, s.query));
+            }
             Some(Target::Trash) => {
                 crate::trash::open(app);
                 return app.sync(); // the mark goes back to the folder being shown

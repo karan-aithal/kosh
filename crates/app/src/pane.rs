@@ -1418,6 +1418,12 @@ impl Pane {
             let q = match go {
                 Go::Here if to == st.path => st.search.clone(),
                 Go::To(i) => st.visited.get(i).and_then(|v| v.search.clone()),
+                // Taken out: going there once more means the folder itself.
+                Go::New => {
+                    let mut to_be = self.0.arrival.borrow_mut();
+                    let to_be = to_be.as_mut().filter(|a| a.dir == to);
+                    to_be.and_then(|a| a.search.take())
+                }
                 _ => None,
             };
             q.filter(search::Query::asks)

@@ -13,6 +13,7 @@ mod pane;
 mod picker;
 mod prefs;
 mod props;
+mod saved;
 mod session;
 mod share;
 mod sidebar;
@@ -949,8 +950,7 @@ impl App {
         d.present();
     }
 
-    /// Asks for a name and does `f` with it. The window stays open, with what was typed, until
-    /// it worked.
+    /// Asks for the name of a file and does `f` with it.
     fn ask_name(
         self: &Rc<Self>,
         title: &str,
@@ -959,6 +959,40 @@ impl App {
         f: impl Fn(&mut ops::Ops, &OsStr) -> io::Result<PathBuf> + Send + Sync + 'static,
     ) {
         let Some(pane) = self.current() else { return };
+        let (app, ops) = (self.clone(), self.quick.clone());
+        let e = self.ask(
+            title,
+            button,
+            initial,
+            name_problem,
+            move |name| {
+                let mut o = ops.lock().unwrap_or_else(|e| e.into_inner());
+                f(&mut o, OsStr::new(name))
+            },
+            move |p| {
+                app.reload_all();
+                pane.show_new(&p);
+            },
+        );
+        // For a new name, everything before the ending is what people want to replace.
+        let stem = initial
+            .rfind('.')
+            .filter(|&i| i > 0)
+            .map_or(-1, |i| initial[..i].chars().count() as i32);
+        e.select_region(0, stem);
+    }
+
+    /// Asks for a name, does `f` with it off the UI thread, and then `done`. The window stays
+    /// open, with what was typed, until it worked. `problem` is empty for a possible name.
+    fn ask<T: Send + 'static>(
+        self: &Rc<Self>,
+        title: &str,
+        button: &str,
+        initial: &str,
+        problem: fn(&str) -> &'static str,
+        f: impl Fn(&str) -> io::Result<T> + Send + Sync + 'static,
+        done: impl Fn(T) + 'static,
+    ) -> gtk::Entry {
         let d = gtk::Dialog::with_buttons(
             Some(title),
             Some(&self.win),
@@ -1002,8 +1036,8 @@ impl App {
             }
         };
         let s = show.clone();
-        e.connect_changed(move |e| s(name_problem(&e.text())));
-        let (app, f) = (self.clone(), Arc::new(f));
+        e.connect_changed(move |e| s(problem(&e.text())));
+        let (f, done) = (Arc::new(f), Rc::new(done));
         let entry = e.clone();
         d.connect_response(move |d, r| {
             if r != gtk::ResponseType::Accept {
@@ -1011,18 +1045,13 @@ impl App {
             }
             // Not twice while the first is under way.
             d.set_response_sensitive(gtk::ResponseType::Accept, false);
-            let (ops, f, name) = (app.quick.clone(), f.clone(), entry.text());
-            let (app, d, show, pane) = (app.clone(), d.clone(), show.clone(), pane.clone());
+            let (f, name) = (f.clone(), entry.text());
+            let (d, show, done) = (d.clone(), show.clone(), done.clone());
             glib::spawn_future_local(async move {
-                let r = gio::spawn_blocking(move || {
-                    let mut o = ops.lock().unwrap_or_else(|e| e.into_inner());
-                    f(&mut o, OsStr::new(name.as_str()))
-                });
-                match r.await {
-                    Ok(Ok(p)) => {
+                match gio::spawn_blocking(move || f(&name)).await {
+                    Ok(Ok(made)) => {
                         d.close();
-                        app.reload_all();
-                        pane.show_new(&p);
+                        done(made);
                     }
                     Ok(Err(e)) => show(&match e.kind() {
                         io::ErrorKind::AlreadyExists => "That name is already used here".into(),
@@ -1036,12 +1065,7 @@ impl App {
             });
         });
         d.present();
-        // For a new name, everything before the ending is what people want to replace.
-        let stem = initial
-            .rfind('.')
-            .filter(|&i| i > 0)
-            .map_or(-1, |i| initial[..i].chars().count() as i32);
-        e.select_region(0, stem);
+        e
     }
 
     fn rename_sel(self: &Rc<Self>) {

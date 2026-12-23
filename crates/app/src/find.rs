@@ -12,6 +12,7 @@ pub struct Find {
     /// Below the list, when something hidden was passed over.
     pub hidden: gtk::Box,
     pub stop: gtk::Button,
+    save: gtk::Button,
     line: gtk::Label,
     skipped: gtk::Button,
     chips: gtk::Box,
@@ -136,7 +137,15 @@ impl Find {
         stop.set_focus_on_click(false); // it vanishes, and the focus with it
         let second = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         second.append(&line);
+        let save = gtk::Button::builder()
+            .label("Save…")
+            .tooltip_text("Save this search, to open it from the sidebar")
+            .action_name("win.save-search")
+            .css_classes(["flat"])
+            .visible(false)
+            .build();
         second.append(&skipped);
+        second.append(&save);
         second.append(&stop);
         let (shape, _, tree) = pair("Flat", "Tree");
         choose(&tree, false);
@@ -170,6 +179,7 @@ impl Find {
             bar,
             hidden,
             stop,
+            save,
             line,
             skipped,
             chips,
@@ -381,6 +391,7 @@ impl Find {
     pub fn searching(&self, found: usize, looked: u64) {
         self.report.take();
         self.stop.set_visible(true);
+        self.save.set_visible(false);
         self.skipped.set_visible(false);
         self.entry.remove_css_class("error");
         let looked = number(looked);
@@ -418,6 +429,7 @@ impl Find {
             .set_label(&format!("{} not searched", number(n as u64)));
         self.hidden
             .set_visible(report.as_ref().is_some_and(|r| r.hidden > 0));
+        self.save.set_visible(report.is_some());
         *self.report.borrow_mut() = report;
     }
 

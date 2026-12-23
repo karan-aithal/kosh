@@ -184,6 +184,26 @@ impl Pane {
         find.entry.select_region(0, -1);
     }
 
+    /// The search that is open, and where, if it can be carried out.
+    pub fn asked(&self) -> Option<(PathBuf, search::Query)> {
+        let wrong = self.0.find.get().is_none_or(|f| f.is_wrong());
+        let q = self.0.state.borrow().search.clone();
+        let q = q.filter(|q| !wrong && q.asks())?;
+        Some((self.path(), q))
+    }
+
+    /// Goes to a folder and searches there.
+    pub fn search_again(&self, dir: PathBuf, q: search::Query) {
+        // For this tab only, or hidden files would be found and not shown.
+        self.0.state.borrow_mut().hidden = q.hidden;
+        *self.0.arrival.borrow_mut() = Some(Place {
+            dir: dir.clone(),
+            search: Some(q),
+            ..Place::default()
+        });
+        self.navigate(dir);
+    }
+
     pub(super) fn close_search(&self) {
         let had = {
             let mut st = self.0.state.borrow_mut();

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-11, saved searches.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-12, optional name index per drive.
 
 | Task | State |
 |---|---|
@@ -39,6 +39,7 @@
 | P2-08 | done, see "The worker (P2-08)" at the end |
 | P2-09 | done, see "PDF and Office files (P2-09)" at the end |
 | P2-10 | done, see "Kept text of documents (P2-10)" at the end |
+| P2-11 | done, see "Saved searches (P2-11)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -447,3 +448,10 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Known: the text is readable by the user's own programs, and stays after the document is deleted or its drive is unplugged, also for drives that are encrypted. The settings window says that it stays after deletion and unplugging, but not a word about encryption. On FAT, exFAT and some network drives numbers of files are handed out anew, which mostly costs a second reading.
 - Tried once: a search in 77 PDFs that were on this computer took 1.58 s the first time and 0.008 s the second, with the same counts (4.4 MB kept). The system had the files in memory both times.
 - Tested by `crates/worker/tests/memory.rs` (kept, changed with the old time, damaged copy, cleared, limit, off), and by hand in a hidden window. Not tested: a full drive, USB and network drives, two running copies of the program at the limit.
+
+## Saved searches (P2-11)
+- "Save…" beside the results, or Ctrl+Shift+S, keeps the open search with all its filters and its folder under a name. They stand in the sidebar under "Saved searches"; a click goes to the folder and searches again. Only the question is kept, never results, and nothing in the sidebar says how many there are. `crates/app/src/saved.rs`.
+- Kept in `~/.local/share/filemanager-dev/searches.toml`, not in a database as the skill suggests: a handful of entries. The folder is a `file://` address, so names that are not valid text survive. The file is read again before each change; what is not understood in it stays, and a damaged file is reported and never overwritten.
+- Dates such as "7 days" are kept as typed and count from the day it is opened. Hidden files are shown in the tab if the search was saved with them. Renaming is: open, save under the new name, remove the old one.
+- The dialog that asks for a name (`App::ask`) is now shared with rename, new folder and new file.
+- Tested by the test in `saved.rs`, and by hand in a hidden window: save, a name used twice, open, back, a folder that is gone, remove, a damaged file. Not tested: a folder on an unplugged drive, screen reader, two panes.
