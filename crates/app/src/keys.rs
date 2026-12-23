@@ -61,7 +61,7 @@ pub const ACTIONS: &[Action] = &[
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),
     act("new-tab", "New tab", "<Control>t", false, App::new_tab),
-    act("close-tab", "Close tab", "<Control>w", false, |a| a.close_page(a.tabs.current_page())),
+    act("close-tab", "Close tab", "<Control>w", false, |a| a.close_page(a.at.get(), a.half().book.current_page())),
     act("reopen-tab", "Reopen closed tab", "<Shift><Control>t", false, App::reopen_tab),
     act("next-tab", "Next tab", "<Control>Tab", false, |a| a.next_tab()),
     act("dual", "Show or hide the second pane", "F3", false, App::toggle_dual),

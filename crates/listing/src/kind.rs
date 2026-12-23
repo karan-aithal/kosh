@@ -2,27 +2,27 @@
 use std::{collections::HashMap, sync::OnceLock};
 
 /// Sorted by label, so the position is also the order when sorting by type.
-/// Label, icon name from the freedesktop icon set, extensions.
+/// Label, icon name in `crates/app/icons`, extensions.
 #[rustfmt::skip]
 const KINDS: &[(&str, &str, &str)] = &[
-    ("Archive", "package-x-generic", "zip tar gz tgz bz2 xz zst 7z rar deb rpm jar"),
-    ("Audio", "audio-x-generic", "mp3 flac ogg oga opus wav m4a aac wma mid"),
-    ("Code", "text-x-script", "rs c h cc cpp hpp py js mjs ts tsx jsx go java kt rb php sh bash zsh pl lua swift cs sql css scss vue zig hs ex dart r"),
-    ("Data", "text-x-generic", "json yaml yml toml xml csv tsv ini conf cfg env lock db sqlite sqlite3 parquet"),
-    ("Disk image", "media-optical", "iso img qcow2 vdi vmdk"),
-    ("Document", "x-office-document", "doc docx odt rtf epub pages tex"),
-    ("File", "text-x-generic", ""),
-    ("Font", "font-x-generic", "ttf otf woff woff2"),
-    ("Image", "image-x-generic", "jpg jpeg png gif webp svg bmp tif tiff heic heif avif ico raw cr2 nef arw dng psd xcf"),
-    ("PDF", "x-office-document", "pdf"),
-    ("Presentation", "x-office-presentation", "ppt pptx odp key"),
-    ("Program", "application-x-executable", "exe msi appimage bin so dll"),
-    ("Spreadsheet", "x-office-spreadsheet", "xls xlsx ods numbers"),
-    ("Text", "text-x-generic", "txt md markdown rst log diff patch"),
-    ("Video", "video-x-generic", "mp4 mkv webm avi mov m4v mpg mpeg wmv flv"),
-    ("Web page", "text-html", "html htm xhtml mhtml"),
+    ("Archive", "fm-archive-symbolic", "zip tar gz tgz bz2 xz zst 7z rar deb rpm jar"),
+    ("Audio", "fm-music-symbolic", "mp3 flac ogg oga opus wav m4a aac wma mid"),
+    ("Data", "fm-database-symbolic", "json yaml yml toml xml csv tsv ini conf cfg env lock db sqlite sqlite3 parquet"),
+    ("Disk image", "fm-disc-symbolic", "iso img qcow2 vdi vmdk"),
+    ("Document", "fm-file-text-symbolic", "doc docx odt rtf epub pages tex"),
+    ("File", "fm-file-symbolic", ""),
+    ("Font", "fm-type-symbolic", "ttf otf woff woff2"),
+    ("Image", "fm-image-symbolic", "jpg jpeg png gif webp svg bmp tif tiff heic heif avif ico raw cr2 nef arw dng psd xcf"),
+    ("PDF", "fm-file-text-symbolic", "pdf"),
+    ("Plain text", "fm-file-text-symbolic", "txt md markdown rst log diff patch"),
+    ("Presentation", "fm-presentation-symbolic", "ppt pptx odp key"),
+    ("Program", "fm-app-window-symbolic", "exe msi appimage bin so dll"),
+    ("Source code", "fm-file-code-symbolic", "rs c h cc cpp hpp py js mjs ts tsx jsx go java kt rb php sh bash zsh pl lua swift cs sql css scss vue zig hs ex dart r"),
+    ("Spreadsheet", "fm-sheet-symbolic", "xls xlsx ods numbers"),
+    ("Video", "fm-film-symbolic", "mp4 mkv webm avi mov m4v mpg mpeg wmv flv"),
+    ("Web page", "fm-globe-symbolic", "html htm xhtml mhtml"),
 ];
-const FILE: u8 = 6;
+const FILE: u8 = 5;
 
 /// Position in `KINDS`.
 pub(crate) fn rank(name: &[u8]) -> u8 {
@@ -48,7 +48,7 @@ pub(crate) fn rank(name: &[u8]) -> u8 {
 /// The words and the icon name for a row.
 pub fn kind(name: &[u8], is_dir: bool) -> (&'static str, &'static str) {
     if is_dir {
-        return ("Folder", "folder");
+        return ("Folder", "fm-folder-full-symbolic");
     }
     let k = KINDS[usize::from(rank(name))];
     (k.0, k.1)
@@ -61,7 +61,7 @@ fn kinds_by_extension() {
     for (name, want) in [
         ("a.JPG", "Image"),
         ("x.tar.gz", "Archive"),
-        ("main.rs", "Code"),
+        ("main.rs", "Source code"),
         (".zip", "File"),
         ("zip", "File"),
         ("a.", "File"),

@@ -1,6 +1,9 @@
 //! One folder view: its address bar (shown in the window header while the view is active),
 //! type-to-filter, history and the file list.
-use crate::model::{FileModel, RowObject};
+use crate::{
+    look,
+    model::{FileModel, RowObject},
+};
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 use listing::{Order, SortBy};
@@ -36,7 +39,7 @@ fn text_column(title: &str, width: i32, model: &FileModel, text: Text) -> gtk::C
     f.connect_setup(move |_, it| {
         let l = gtk::Label::builder()
             .xalign(if number { 1.0 } else { 0.0 })
-            .css_classes(["number"])
+            .css_classes(["number", "note"])
             .build();
         it.downcast_ref::<gtk::ListItem>()
             .unwrap()
@@ -62,8 +65,23 @@ fn text_column(title: &str, width: i32, model: &FileModel, text: Text) -> gtk::C
 fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
     let f = gtk::SignalListItemFactory::new();
     f.connect_setup(|_, it| {
-        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         b.append(&gtk::Image::new());
+        // Every other row is tinted. The position changes when rows come and go above.
+        if let Some(it) = it.downcast_ref::<gtk::ListItem>() {
+            it.connect_position_notify(|it| {
+                let row = it.child().and_then(|c| c.parent()?.parent());
+                if let Some(row) =
+                    row.filter(|r| r.has_css_class("odd") != (it.position() % 2 == 1))
+                {
+                    if row.has_css_class("odd") {
+                        row.remove_css_class("odd");
+                    } else {
+                        row.add_css_class("odd");
+                    }
+                }
+            });
+        }
         b.append(
             &gtk::Label::builder()
                 .xalign(0.0)
@@ -93,6 +111,7 @@ fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
         let l = m.list();
         let (_, icon) = listing::kind(l.name(row.index()), l.row(row.index()).is_dir);
         img.set_icon_name(Some(icon));
+        img.set_css_classes(&["kind", icon]);
         // set_text, never set_markup: file names are untrusted.
         label.set_text(&String::from_utf8_lossy(l.name(row.index())));
     });
@@ -170,12 +189,20 @@ pub struct Inner {
     /// Clickable parts of the path, or the entry to type one.
     place: gtk::Stack,
     crumbs: gtk::Box,
+    pub star: gtk::Button,
+    /// Counts, selected size and free space.
+    foot: gtk::Label,
+    /// Shown when changes made elsewhere will not appear by themselves.
+    not_live: gtk::Label,
+    free: Cell<Option<u64>>,
+    /// The selection as it was when the button went down: GTK reduces it to one row at once,
+    /// but dragging several files must take them all.
+    pressed: RefCell<Option<(u32, gtk::Bitset)>>,
+    dropping: glib::WeakRef<gtk::Widget>,
     state_box: gtk::Box,
     state_title: gtk::Label,
     state_button: gtk::Button,
     trouble: RefCell<Option<Trouble>>,
-    /// The selection or the number of rows changed; told once per idle moment.
-    pub on_count: OnChange,
     counting: Cell<bool>,
     /// This load has taken long enough to say so.
     slow: Cell<bool>,
@@ -218,7 +245,7 @@ impl Pane {
         view.append_column(&name_column(&model));
         view.append_column(&text_column("Size", 100, &model, |l, i| {
             if l.row(i).is_dir {
-                String::new()
+                "—".into()
             } else {
                 glib::format_size(l.row(i).size).into()
             }
@@ -259,17 +286,11 @@ impl Pane {
             .focusable(true)
             .build();
 
-        let back_btn = gtk::Button::from_icon_name("go-previous-symbolic");
-        let fwd_btn = gtk::Button::from_icon_name("go-next-symbolic");
-        let up_btn = gtk::Button::from_icon_name("go-up-symbolic");
-        for (b, t) in [
-            (&back_btn, "Back"),
-            (&fwd_btn, "Forward"),
-            (&up_btn, "Up one folder"),
-        ] {
-            b.set_tooltip_text(Some(t));
-            label(b, t);
-        }
+        let back_btn = look::button("fm-arrow-left-symbolic", "Back", "");
+        let fwd_btn = look::button("fm-arrow-right-symbolic", "Forward", "");
+        let up_btn = look::button("fm-arrow-up-symbolic", "Parent folder", "");
+        let star = look::button("fm-star-symbolic", "Bookmark this folder", "win.bookmark");
+        star.add_css_class("star");
         let addr = gtk::Entry::builder().hexpand(true).build();
         label(&addr, "Address");
         let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -278,7 +299,6 @@ impl Pane {
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
-            .css_classes(["crumbs"])
             .build();
         crumb_scroll.set_tooltip_text(Some("Click the empty part to type an address"));
         // Names matter most: a narrow view gives up the type first, then the date.
@@ -302,7 +322,11 @@ impl Pane {
             .hadjustment()
             .connect_changed(|a| a.set_value(a.upper()));
         let place = gtk::Stack::new();
-        place.add_named(&crumb_scroll, Some("crumbs"));
+        let path_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        path_box.add_css_class("crumbs");
+        path_box.append(&crumb_scroll);
+        path_box.append(&star);
+        place.add_named(&path_box, Some("crumbs"));
         place.add_named(&addr, Some("entry"));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bar.set_hexpand(true);
@@ -342,8 +366,23 @@ impl Pane {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("pane");
+        root.append(&toolbar());
         root.append(&search_bar);
         root.append(&over);
+        let foot = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        let not_live = gtk::Label::builder()
+            .label("Not updating by itself, F5 refreshes")
+            .visible(false)
+            .build();
+        let foot_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        foot_box.add_css_class("foot");
+        foot_box.append(&foot);
+        foot_box.append(&not_live);
+        root.append(&foot_box);
 
         let pane = Pane(Rc::new(Inner {
             root,
@@ -355,11 +394,16 @@ impl Pane {
                 .build(),
             place,
             crumbs,
+            star,
+            foot,
+            not_live,
+            free: Cell::new(None),
+            pressed: RefCell::default(),
+            dropping: glib::WeakRef::new(),
             state_box,
             state_title,
             state_button: state_button.clone(),
             trouble: RefCell::default(),
-            on_count: RefCell::new(None),
             counting: Cell::new(false),
             slow: Cell::new(false),
             view: view.clone(),
@@ -530,9 +574,7 @@ impl Pane {
             };
             p.0.counting.set(false);
             p.show_state();
-            if let Some(f) = &*p.0.on_count.borrow() {
-                f(&p);
-            };
+            p.0.foot.set_text(&p.summary());
         });
     }
 
@@ -548,19 +590,16 @@ impl Pane {
         self.0.model.replace(listing::Listing::default());
     }
 
-    /// "214 items, 3 selected (22 KB)".
-    pub fn summary(&self) -> String {
+    /// "214 items, Free space: 33 GB", or what is selected.
+    fn summary(&self) -> String {
         let l = self.0.model.list();
         let n = l.len();
+        let sel = self.0.sel.selection();
         let mut out = match (n, self.0.state.borrow().query.is_empty()) {
             (1, true) => "1 item".to_owned(),
             (_, true) => format!("{n} items"),
             (_, false) => format!("{n} of {} items", l.total()),
         };
-        if self.0.busy.get() && self.0.slow.get() {
-            out = format!("Loading… {out}");
-        }
-        let sel = self.0.sel.selection();
         if let Some((it, first)) = gtk::BitsetIter::init_first(&sel) {
             let (mut bytes, mut files) = (0, 0);
             for i in std::iter::once(first).chain(it) {
@@ -570,12 +609,105 @@ impl Pane {
                     files += 1;
                 }
             }
-            out += &format!(", {} selected", sel.size());
+            out = match sel.size() {
+                1 => format!(
+                    "“{}” selected",
+                    String::from_utf8_lossy(l.name(first as usize))
+                ),
+                k => format!("{k} of {n} items selected"),
+            };
             if files > 0 {
                 out += &format!(" ({})", glib::format_size(bytes));
             }
+        } else if self.0.busy.get() && self.0.slow.get() {
+            out = format!("Loading… {out}");
+        }
+        if let Some(free) = self.0.free.get() {
+            out += &format!(", Free space: {}", glib::format_size(free));
         }
         out
+    }
+
+    fn ask_free_space(&self) {
+        let (weak, path) = (Rc::downgrade(&self.0), self.path());
+        glib::spawn_future_local(async move {
+            let free = crate::sidebar::free_space(&path).await;
+            if let Some(p) = weak.upgrade().map(Pane).filter(|p| p.path() == path) {
+                p.0.free.set(free);
+                p.count_soon();
+            }
+        });
+    }
+
+    /// The row at a point of the list's frame, and its widget.
+    fn row_at(&self, x: f64, y: f64) -> Option<(u32, gtk::Widget)> {
+        let rows = self.0.view.last_child()?;
+        let (_, y) = self.0.scroll.translate_coordinates(&rows, x, y)?;
+        let mut child = rows.first_child();
+        let height = f64::from(child.as_ref()?.height());
+        if y < 0.0 || height == 0.0 {
+            return None;
+        }
+        let i = ((self.0.scroll.vadjustment().value() + y) / height) as u32;
+        while let Some(c) = child {
+            let (_, top) = c.translate_coordinates(&rows, 0.0, 0.0)?;
+            if c.is_mapped() && (top..top + height).contains(&y) {
+                return (i < self.0.model.n_items()).then_some((i, c));
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// Remembers the selection before GTK's own click handling changes it.
+    pub fn press(&self, x: f64, y: f64) {
+        let was = self.row_at(x, y).map(|(i, _)| i);
+        *self.0.pressed.borrow_mut() = was
+            .filter(|i| self.0.sel.is_selected(*i))
+            .map(|i| (i, self.0.sel.selection().copy()));
+    }
+
+    /// The files a drag starting here should carry. Nothing on blank space.
+    pub fn drag_files(&self, x: f64, y: f64) -> Vec<PathBuf> {
+        let Some((i, _)) = self.row_at(x, y) else {
+            return vec![];
+        };
+        let before = self.0.pressed.take().filter(|(at, _)| *at == i);
+        if let Some((_, all)) = before {
+            let mask = gtk::Bitset::new_range(0, self.0.model.n_items());
+            self.0.sel.set_selection(&all, &mask);
+        } else if !self.0.sel.is_selected(i) {
+            self.0.sel.select_item(i, true);
+        }
+        self.selected()
+    }
+
+    /// Where a drop at this point goes: the folder under it, or this folder. Marks that row.
+    pub fn drop_place(&self, at: Option<(f64, f64)>) -> Option<PathBuf> {
+        if let Some(old) = self.0.dropping.upgrade() {
+            old.remove_css_class("drop-here");
+            self.0.dropping.set(None);
+        }
+        let (x, y) = at?;
+        let row = self.row_at(x, y);
+        match row.filter(|(i, _)| self.0.model.list().row(*i as usize).is_dir) {
+            Some((i, w)) => {
+                w.add_css_class("drop-here");
+                self.0.dropping.set(Some(&w));
+                Some(self.path_at(i as usize))
+            }
+            None => Some(self.path()),
+        }
+    }
+
+    /// Sorts by a column; the one in use is turned around.
+    pub fn sort_by(&self, by: SortBy) {
+        let old = self.0.state.borrow().order;
+        self.set_order(Order {
+            by,
+            descending: old.by == by && !old.descending,
+        });
+        self.show_arrow(self.0.state.borrow().order);
     }
 
     /// Says why the list is empty and offers the way out.
@@ -651,12 +783,13 @@ impl Pane {
         for (i, to) in parts.iter().enumerate() {
             let name = match to.file_name() {
                 _ if *to == home => "Home".into(),
-                None => "System".into(),
+                None => "File System".into(),
                 Some(n) => n.to_string_lossy(),
             };
             if i > 0 {
-                let sep = gtk::Label::new(Some("›"));
-                sep.add_css_class("small");
+                let sep = gtk::Image::from_icon_name("fm-chevron-right-symbolic");
+                sep.add_css_class("sep");
+                sep.set_pixel_size(14);
                 self.0.crumbs.append(&sep);
             }
             let text = gtk::Label::builder()
@@ -664,7 +797,18 @@ impl Pane {
                 .max_width_chars(28)
                 .build();
             text.set_text(&name);
-            let b = gtk::Button::builder().child(&text).build();
+            let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let icon = match () {
+                _ if *to == home => Some("fm-house-symbolic"),
+                _ if to.parent().is_none() => Some("fm-hard-drive-symbolic"),
+                _ if i + 1 == parts.len() => Some("fm-folder-symbolic"),
+                _ => None,
+            };
+            if let Some(icon) = icon {
+                inside.append(&gtk::Image::from_icon_name(icon));
+            }
+            inside.append(&text);
+            let b = gtk::Button::builder().child(&inside).build();
             b.add_css_class("flat");
             if i + 1 == parts.len() {
                 b.add_css_class("here");
@@ -682,21 +826,14 @@ impl Pane {
     /// Selects the row under the pointer unless it is selected already, as a right click should.
     /// On blank space the selection is cleared.
     pub fn select_at(&self, x: f64, y: f64) {
-        let Some(rows) = self.0.view.last_child() else {
-            return;
-        };
-        let Some((_, y)) = self.0.scroll.translate_coordinates(&rows, x, y) else {
-            return;
-        };
-        let height = rows.first_child().map_or(0, |r| r.height());
-        if y < 0.0 || height == 0 {
-            return;
-        }
-        let i = ((self.0.scroll.vadjustment().value() + y) / f64::from(height)) as u32;
-        if i >= self.0.model.n_items() {
-            self.0.sel.unselect_all();
-        } else if !self.0.sel.is_selected(i) {
-            self.0.sel.select_item(i, true);
+        match self.row_at(x, y) {
+            None => {
+                self.0.sel.unselect_all();
+            }
+            Some((i, _)) if !self.0.sel.is_selected(i) => {
+                self.0.sel.select_item(i, true);
+            }
+            _ => {}
         }
     }
 
@@ -1029,14 +1166,11 @@ impl Pane {
                 }
                 let watch = match watch {
                     Some(Ok(w)) => Some(w),
-                    // Once per visit: a reload after a job must not hide the job's result.
-                    Some(Err(e)) if record => {
-                        self.message(&format!("Live updates are off here ({e}). F5 refreshes"));
-                        None
-                    }
                     _ => None,
                 };
                 let live = watch.is_some();
+                self.0.not_live.set_visible(!live);
+                self.ask_free_space();
                 self.0.live.set(live);
                 *self.0.watch.borrow_mut() = watch;
                 if live {
@@ -1071,6 +1205,78 @@ impl Pane {
             Err(_) => self.message("Reading the folder failed unexpectedly"),
         }
     }
+}
+
+/// The buttons above a list. They act on the pane they are in, because pressing one makes it
+/// the active pane.
+fn toolbar() -> gtk::Box {
+    let menu = |items: &[(&str, &str)]| {
+        let m = gio::Menu::new();
+        for (what, action) in items {
+            m.append(Some(what), Some(action));
+        }
+        m
+    };
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    b.add_css_class("tools");
+    let gap = |width: i32| gtk::Box::builder().width_request(width).build();
+    let new = [("New folder", "win.new-folder"), ("New tab", "win.new-tab")];
+    b.append(&look::menu_button("fm-plus-symbolic", "New", &menu(&new)));
+    b.append(&look::button(
+        "fm-clipboard-paste-symbolic",
+        "Paste",
+        "win.paste",
+    ));
+    b.append(&gap(10));
+    for (icon, tip, action) in [
+        ("fm-scissors-symbolic", "Cut", "win.cut"),
+        ("fm-copy-symbolic", "Copy", "win.copy"),
+        ("fm-pencil-symbolic", "Rename", "win.rename"),
+        ("fm-trash-2-symbolic", "Move to trash", "win.trash"),
+    ] {
+        b.append(&look::button(icon, tip, action));
+    }
+    b.append(&gap(10));
+    for (icon, tip, action) in [
+        ("fm-eye-symbolic", "Show or hide hidden files", "win.hidden"),
+        (
+            "fm-file-output-symbolic",
+            "Copy to the other pane",
+            "win.send-copy",
+        ),
+        (
+            "fm-file-input-symbolic",
+            "Move to the other pane",
+            "win.send-move",
+        ),
+    ] {
+        b.append(&look::button(icon, tip, action));
+    }
+    let more = [
+        ("Open in new tab", "win.open-tab"),
+        ("Copy path", "win.copy-path"),
+        ("Undo", "win.undo"),
+        ("Refresh", "win.refresh"),
+        ("Delete permanently", "win.delete"),
+    ];
+    b.append(&look::menu_button(
+        "fm-ellipsis-symbolic",
+        "More",
+        &menu(&more),
+    ));
+    b.append(&gtk::Box::builder().hexpand(true).build());
+    let sort = [
+        ("Name", "win.sort('name')"),
+        ("Size", "win.sort('size')"),
+        ("Type", "win.sort('type')"),
+        ("Modified", "win.sort('date')"),
+    ];
+    b.append(&look::menu_button(
+        "fm-arrow-up-down-symbolic",
+        "Sort by",
+        &menu(&sort),
+    ));
+    b
 }
 
 fn has_focus_inside(w: &impl IsA<gtk::Widget>) -> bool {

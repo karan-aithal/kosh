@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-21.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-22.
 
 | Task | State |
 |---|---|
@@ -23,22 +23,24 @@
 | P1-16 | rename and new folder done; new file, duplicate and link not |
 | P1-17 | trash and undo done; no trash view |
 | P1-19 | undo done; no redo, no history list |
-| P1-21, 22, 24, 25 | not started |
+| P1-21 | written, compiled, NOT TESTED: see "Tests moved to the end" |
+| P1-22, 24, 25 | not started |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
 | P1-26 | default app only |
 
 ## Where the screenshots in the owner's `references/` folder lead
-They serve as a list of features and a general feel. Arbora's layout, icons, colours, wording and name are not copied (clean-room rule); the window follows the skill's `ui.md` and the system theme.
+Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
 | Seen there | Here |
 |---|---|
 | Sections in the sidebar, bookmarks, clickable path, tabs with close buttons, type column, item count, right-click menu, command palette, split panes | P1-01, done |
 | Folder jump | done earlier (P1-08) |
-| Folder tree, transfer card with bytes and time left, zoom | phase 1, still to do; tree and zoom are not in the skill's spec, ask first |
+| Tabs and toolbar in both panes, coloured kinds, striped rows, status line per pane, transfer card, Drop Stack | done; the card counts items, not bytes |
+| Folder tree in the sidebar, zoom, preview pane, items per folder in the Size column | not done |
 | Search in contents | phase 2 |
 | Servers in the sidebar and beside local files | phase 3 |
 | Terminal with search | phase 5 |
 | Batch rename, folder clean-up by size | phase 6 |
-| Tags, tab colours, collecting files in a stack | not in the spec, ask first |
+| Tags, tab colours, pinned and linked tabs, workspaces | not in the spec, ask first |
 
 ## Current phase: 1 (core browser) — IN PROGRESS, gate NOT passed
 
@@ -214,4 +216,26 @@ Checked in Xvfb: every state above, 800-wide window, light and dark theme, a nam
 Tests: everything passes except 3 live-update tests, which could not start in this session because the system's inotify limit was used up by other programs. They passed on 2026-12-23 earlier; the watcher was not touched since, but `FIRST` was.
 
 Open, for the owner: memory of an empty window is 153-155 MB (budget 150). 55 MB of it is LLVM, loaded by the AMD graphics driver. With `GSK_RENDERER=cairo` it is 105 MB with the same scroll time (one run).
+
+## Tests moved to the end (owner's decision, 2026-12-23)
+
+New work is compiled, linted and looked at, but not tested, until the other phases are written. Every gate waits too. No release, and no use on files without a copy elsewhere, before this list is done. Add to it with each task.
+
+From before:
+- 3 live-update tests with free inotify slots; `FIRST` changed to 100 rows since they last passed.
+- P0-04 on Wayland, P0-05 other drives, P0-07 SSH check, P0-08 CI, P0-09 owner's impression.
+- Crash test 100 times; full disk, read-only, pulled drive; 100 quick folder switches; filter time per key; idle CPU for 60 s; ejecting a real USB stick; screen reader.
+
+P1-21, clipboard and drag and drop:
+- Unit tests for `share::encode` and `parse`: odd names, percent signs, newlines, invalid UTF-8, web links, other hosts, empty and damaged lists.
+- Copy, cut and paste both ways with GNOME Files; cut pastes once; text on the clipboard; a sender that never answers.
+- Drag out and in, X11 and Wayland: whether a drag starts at all from a row, several files at once, plain drop moves on one drive and copies to another, Ctrl and Shift, folder rows, sidebar, Drop Stack, folder into itself, the same folder.
+- A sender that deletes its files after a "move" drop: our copying happens later, so check that nothing is lost.
+- Paste beside the original makes a second copy; cut and paste in the same folder does nothing.
+
+New window:
+- All file work and focus checks from the window of P1-01 again, now with tabs in both panes; session with both panes; closing the last right tab; Alt+1 to 9 in each half; changed keys reach both.
+- Transfer card: pause, resume, cancel, retry, left-over jobs. Messages disappear after 8 seconds: is that long enough for errors?
+- Speed and memory again: toolbars, coloured icons and stripes were added after the last measurement. Cairo against the graphics card, also in a large window.
+- High-contrast theme, large text, switching light and dark while running.
 

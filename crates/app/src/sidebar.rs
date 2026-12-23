@@ -1,5 +1,5 @@
 //! The list of places at the left: usual folders, bookmarks, and drives with free space and eject.
-use crate::{data_dir, App};
+use crate::{data_dir, look, share, App};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -20,14 +20,14 @@ pub struct Sidebar {
     bookmarks: RefCell<Vec<PathBuf>>,
 }
 
-/// "12.3 GB free of 500 GB". Asked without blocking: a dead network drive may never answer.
-pub async fn free_space(path: &Path) -> Option<(u64, u64)> {
+/// Free bytes on the drive of a folder. Asked without blocking: a dead network drive may never answer.
+pub async fn free_space(path: &Path) -> Option<u64> {
     let info = gio::File::for_path(path)
         .query_filesystem_info_future("filesystem::size,filesystem::free", glib::Priority::LOW)
         .await
         .ok()?;
     let size = info.attribute_uint64("filesystem::size");
-    (size > 0).then(|| (info.attribute_uint64("filesystem::free"), size))
+    (size > 0).then(|| info.attribute_uint64("filesystem::free"))
 }
 
 impl Sidebar {
@@ -115,7 +115,7 @@ impl Sidebar {
     fn drive(&self, icon: &str, name: &str, path: PathBuf) -> gtk::Box {
         let (row, small) = self.row(icon, name, Target::Path(path.clone()));
         glib::spawn_future_local(async move {
-            if let Some((free, _)) = free_space(&path).await {
+            if let Some(free) = free_space(&path).await {
                 small.set_text(&format!("{} free", glib::format_size(free)));
                 small.set_visible(true);
             }
@@ -128,30 +128,26 @@ impl Sidebar {
             self.list.remove(&c);
         }
         self.targets.borrow_mut().clear();
-        self.heading("Places");
-        self.row("user-home-symbolic", "Home", Target::Path(glib::home_dir()));
+        self.heading("Bookmarks");
+        self.row("fm-house-symbolic", "Home", Target::Path(glib::home_dir()));
         for (name, icon, dir) in [
             (
                 "Documents",
-                "folder-documents-symbolic",
+                "fm-file-text-symbolic",
                 glib::UserDirectory::Documents,
             ),
             (
                 "Downloads",
-                "folder-download-symbolic",
+                "fm-folder-symbolic",
                 glib::UserDirectory::Downloads,
             ),
             (
                 "Pictures",
-                "folder-pictures-symbolic",
+                "fm-image-symbolic",
                 glib::UserDirectory::Pictures,
             ),
-            ("Music", "folder-music-symbolic", glib::UserDirectory::Music),
-            (
-                "Videos",
-                "folder-videos-symbolic",
-                glib::UserDirectory::Videos,
-            ),
+            ("Music", "fm-music-symbolic", glib::UserDirectory::Music),
+            ("Videos", "fm-film-symbolic", glib::UserDirectory::Videos),
         ] {
             // An unset folder is reported as the home folder itself.
             if let Some(p) = glib::user_special_dir(dir).filter(|p| *p != glib::home_dir()) {
@@ -159,26 +155,21 @@ impl Sidebar {
             }
         }
         let bookmarks = self.bookmarks.borrow().clone();
-        if !bookmarks.is_empty() {
-            self.heading("Bookmarks");
-        }
         for b in bookmarks {
             let name = b
                 .file_name()
                 .map_or("/".into(), |n| n.to_string_lossy().into_owned());
-            self.row("folder-symbolic", &name, Target::Path(b));
+            self.row("fm-folder-symbolic", &name, Target::Path(b));
         }
-        self.heading("Drives");
-        self.drive("drive-harddisk-symbolic", "System", "/".into());
+        self.heading("Locations");
+        self.drive("fm-server-symbolic", "File System", "/".into());
         let mon = gio::VolumeMonitor::get();
         for m in mon.mounts().iter().filter(|m| !m.is_shadowed()) {
             let Some(p) = m.root().path() else { continue };
-            let row = self.drive("drive-removable-media-symbolic", &m.name(), p);
+            let row = self.drive("fm-usb-symbolic", &m.name(), p);
             if m.can_eject() || m.can_unmount() {
-                let b = gtk::Button::from_icon_name("media-eject-symbolic");
-                b.add_css_class("flat");
+                let b = look::button("media-eject-symbolic", &format!("Eject {}", m.name()), "");
                 b.set_valign(gtk::Align::Center);
-                b.set_tooltip_text(Some(&format!("Eject {}", m.name())));
                 let (m, app) = (m.clone(), Rc::downgrade(app));
                 b.connect_clicked(move |_| {
                     if let Some(a) = app.upgrade() {
@@ -192,13 +183,22 @@ impl Sidebar {
             if v.get_mount().is_none() && v.can_mount() {
                 let name = v.name().to_string();
                 let (_, small) = self.row(
-                    "drive-harddisk-symbolic",
+                    "fm-hard-drive-symbolic",
                     &name,
                     Target::Volume(name.clone(), v),
                 );
                 small.set_text("Not mounted");
                 small.set_visible(true);
             }
+        }
+    }
+
+    /// The folder shown at a height of the list, for files dropped there.
+    pub fn folder_at(&self, y: f64) -> Option<PathBuf> {
+        let row = self.list.row_at_y(y as i32)?;
+        match self.targets.borrow().get(row.index() as usize) {
+            Some(Target::Path(p)) => Some(p.clone()),
+            _ => None,
         }
     }
 
@@ -224,4 +224,102 @@ impl Sidebar {
             Err((name, v)) => app.mount(&name, &v),
         }
     }
+}
+
+/// Files collected from several folders, to be dragged out together. It holds only their
+/// paths: nothing is touched until they are dropped somewhere.
+pub fn shelf() -> gtk::Box {
+    let held: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.add_css_class("shelf");
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    words.set_hexpand(true);
+    let line = || {
+        gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build()
+    };
+    let (title, small) = (line(), line());
+    small.add_css_class("small");
+    words.append(&title);
+    words.append(&small);
+    let clear = look::button(
+        "fm-x-symbolic",
+        "Empty the stack; the files stay where they are",
+        "",
+    );
+    clear.set_valign(gtk::Align::Center);
+    row.append(&gtk::Image::from_icon_name("fm-layers-symbolic"));
+    row.append(&words);
+    row.append(&clear);
+
+    let h = held.clone();
+    let c = clear.clone();
+    let show = Rc::new(move || {
+        let all = h.borrow();
+        let name = |p: &PathBuf| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        if all.is_empty() {
+            title.set_text("Drop files here");
+            small.set_text("Collect now, drag out later");
+        } else {
+            title.set_text(&format!("{} collected", all.len()));
+            small.set_text(
+                &all.iter()
+                    .rev()
+                    .take(5)
+                    .map(name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        c.set_visible(!all.is_empty());
+    });
+    show();
+    let (h, sh) = (held.clone(), show.clone());
+    clear.connect_clicked(move |_| {
+        h.borrow_mut().clear();
+        sh();
+    });
+
+    let drop = gtk::DropTarget::new(
+        gtk::gdk::FileList::static_type(),
+        gtk::gdk::DragAction::COPY,
+    );
+    let (h, sh) = (held.clone(), show.clone());
+    drop.connect_drop(move |_, v, _, _| {
+        for f in share::local_files(v) {
+            let mut all = h.borrow_mut();
+            if !all.contains(&f) {
+                all.push(f);
+            }
+        }
+        sh();
+        true
+    });
+    row.add_controller(drop);
+    let h = held.clone();
+    let done = move |a: gtk::gdk::DragAction| {
+        // After a move they are no longer where the stack thinks.
+        if a == gtk::gdk::DragAction::MOVE {
+            held.borrow_mut().clear();
+            show();
+        }
+    };
+    share::drag_from(&row, move |_, _| h.borrow().clone(), done);
+
+    let l = gtk::Label::builder()
+        .label("Drop Stack")
+        .xalign(0.0)
+        .build();
+    l.add_css_class("section");
+    let all = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    all.append(&l);
+    all.append(&row);
+    all
 }
