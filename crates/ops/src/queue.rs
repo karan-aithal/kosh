@@ -4,6 +4,7 @@
 //! An item is marked `running` before the operation writes its journal row, and
 //! the row names the item. Both go through one write-ahead log, in order, so after
 //! a crash the journal tells whether a `running` item really finished.
+use crate::part::lost;
 use crate::{blob, db, open_parent, path, present, wait_while_paused, Ops, Policy, Report};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
@@ -81,12 +82,23 @@ pub struct Status {
     pub unfinished: i64,
     /// Items that failed and can be retried.
     pub failed: i64,
+    /// Those of them that `go_on` takes up once their server is connected again.
+    pub waiting: usize,
+}
+
+/// A copy or move that ended with the connection to its server.
+struct Cut {
+    job: i64,
+    item: i64,
+    server: remote::Address,
 }
 
 pub struct Queue {
     db: Connection,
     /// Two windows share the database; each runs only the jobs it owns.
     me: u32,
+    /// Only in memory: after a new start nothing runs until the user asks for it.
+    cut: Vec<Cut>,
 }
 
 struct Job {
@@ -115,6 +127,7 @@ impl Queue {
         Ok(Queue {
             db: c,
             me: std::process::id(),
+            cut: vec![],
         })
     }
 
@@ -145,8 +158,31 @@ impl Queue {
         Ok(())
     }
 
+    /// Queues what a lost connection cut off, if its server is connected again. Other failures
+    /// wait for the user. Never a delete: what is there may have changed since it was confirmed.
+    pub fn go_on(&mut self) -> io::Result<()> {
+        let all = std::mem::take(&mut self.cut);
+        let (now, later): (Vec<_>, _) = all.into_iter().partition(|c| remote::is_open(&c.server));
+        self.cut = later;
+        let t = db(self.db.transaction())?;
+        for c in now {
+            db(t.execute(
+                "UPDATE items SET state='todo' WHERE id=?1 AND job=?2 AND state='failed'
+                   AND job IN (SELECT id FROM jobs WHERE state='failed')",
+                [c.item, c.job],
+            ))?;
+        }
+        db(t.execute(
+            "UPDATE jobs SET state='queued', owner=?1 WHERE state='failed'
+               AND id IN (SELECT job FROM items WHERE state='todo')",
+            [self.me],
+        ))?;
+        db(t.commit())
+    }
+
     /// Queues the failed items again.
     pub fn retry(&mut self) -> io::Result<()> {
+        self.cut.clear();
         let t = db(self.db.transaction())?;
         db(t.execute(
             "UPDATE items SET state='todo' WHERE state='failed'
@@ -162,6 +198,7 @@ impl Queue {
 
     /// Forgets left-over and failed work. Files are not touched.
     pub fn discard(&mut self) -> io::Result<()> {
+        self.cut.clear();
         db(self.db.execute_batch(
             "BEGIN;
              DELETE FROM items WHERE job IN (SELECT id FROM jobs WHERE state IN ('paused','failed'));
@@ -184,6 +221,7 @@ impl Queue {
         Ok(Status {
             unfinished: count("paused", "'todo','running'")?,
             failed: count("failed", "'failed'")?,
+            waiting: self.cut.len(),
         })
     }
 
@@ -308,6 +346,9 @@ impl Queue {
             db(t.execute("DELETE FROM jobs WHERE id=?1", [job]))?;
         }
         db(t.commit())?;
+        if !keep {
+            self.cut.retain(|c| c.job != job);
+        }
         Ok(n)
     }
 }
@@ -380,6 +421,15 @@ pub fn run(
                         no_trash.push(it.src);
                         "skipped"
                     } else {
+                        let server = remote::split(&it.src).or_else(|| remote::split(&job.dst));
+                        let copies = matches!(job.kind, Kind::Copy | Kind::Move);
+                        if let (Some((server, _)), true) = (server, copies && lost(&e)) {
+                            lock(q).cut.push(Cut {
+                                job: job.id,
+                                item: it.id,
+                                server,
+                            });
+                        }
                         "failed"
                     }
                 }

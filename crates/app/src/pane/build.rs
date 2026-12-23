@@ -98,6 +98,20 @@ impl Pane {
         root.add_css_class("pane");
         root.append(&toolbar());
         root.append(&search_bar);
+        let old = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let reconnect = gtk::Button::with_label("Reconnect");
+        let old_bar = gtk::Box::builder()
+            .spacing(12)
+            .css_classes(["old"])
+            .visible(false)
+            .build();
+        old_bar.append(&old);
+        old_bar.append(&reconnect);
+        root.append(&old_bar);
         root.append(&frame);
         let foot = gtk::Label::builder()
             .xalign(0.0)
@@ -128,6 +142,9 @@ impl Pane {
             star,
             foot,
             not_live,
+            old_bar,
+            old,
+            read_at: RefCell::default(),
             free: Cell::new(None),
             pressed: RefCell::default(),
             dropping: glib::WeakRef::new(),
@@ -196,6 +213,8 @@ impl Pane {
         pane.connect_keys();
         pane.connect_list(&clicked);
         pane.connect_address(&crumb_scroll);
+        let p = pane.clone();
+        reconnect.connect_clicked(move |_| p.offline(&p.path()));
         let p = pane.clone();
         up_btn.connect_clicked(move |_| p.up());
         let p = pane.clone();

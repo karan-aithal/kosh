@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-13 (connecting again by itself). P3-09 and P3-10 are done. Also still open: P3-05 (saved answers), then P3-11, P3-12, P3-14.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-05 (saved answers). P3-09, P3-10 and P3-13 are done. Then P3-11, P3-12, P3-14.
 
 | Task | State |
 |---|---|
@@ -43,7 +43,7 @@
 | P2-12 | done, see "Lists of names (P2-12)" at the end |
 | P3-01 | done: `crates/remote/tests/connect.rs` starts its own servers, one of them behind a jump host, one reached with 150 ms of delay each way |
 | P3-02 | done, see "Servers (P3-02)" at the end |
-| P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05 |
+| P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13 (done), saved answers are P3-05 |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
 | P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
 | P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; permissions and moving are not |
@@ -557,7 +557,17 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - When going on, the hidden folder on the server gets a new random name first, so that late requests of the old connection cannot write into it.
 - Cancel, or dismissing the card, removes the half file; on a server at the next connection. A full drive still removes it at once.
 - The database goes from version 1 to 2, once, with a copy of the old one kept beside it.
-- Known limits: the finished file is not compared as a whole (no checksum), only its size, the saved points and the last part before going on. Connecting again and pressing the button is up to the user until P3-13.
+- Known limits: the finished file is not compared as a whole (no checksum), only its size, the saved points and the last part before going on.
 - Tests, in the sandbox: a move cut off again and again in both directions, the original or the half file changed meanwhile, a crash, giving up. Three guards were switched off once to see the tests fail. In the window, against a real `sshd`: a file of 1.5 GB, cut off once and then the app killed, went on both times in the same half file and was identical at the end.
 - To run `memory` and `documents` of `crates/worker` in the sandbox, also give it `--bind` for `target/release`: they put a link to the worker there.
 - Not tested: a slow or bad line, the server losing power, sleep and waking up, a server other than OpenSSH, giving up in the window.
+
+## Connecting again by itself (P3-13)
+- After a lost connection it is tried again after 1, 2, 5, 15 and 30 seconds, then it is up to the user ("Reconnect"). Only while a tab in sight shows that server or a copy waits for it; a hidden tab is tried when it comes to the front. A connection that lasts less than a minute counts as one more failed try, so that a bad line cannot go on for ever. Rules in `servers.rs`.
+- **Never without the user:** after a refused sign-in or a changed or unknown key, and when `ssh` asks anything (password, passphrase, new key). No window comes up by itself, it could catch what is typed elsewhere. A message says that the server needs the user, and "Reconnect" asks. So with a password, or a locked key without an agent, there is one try and then the button.
+- The rows stay, dimmed, under "Not connected. Showing files from 14:02". What changes files is switched off there. When connected again the folder is read again, the selection stays.
+- Copies and moves that the lost connection cut off go on by themselves (`Queue::go_on`), however it was connected again. Not: other failures, and deleting, because what is there may have changed since it was confirmed. After a restart of the app nothing runs until "Resume", as before.
+- `kex_exchange_identification` errors now count as "didn't answer": they come before any sign-in, for example from a server that is just starting.
+- Known limits: a line that dies silently is noticed after about 45 seconds. A server that is away for longer than about a minute needs the button. Transfers waiting for one server also keep the tries for another one going.
+- Tests, in the sandbox: `what_goes_on_by_itself` in `crates/ops/tests/far.rs`. In the window, against a real `sshd`: 1.5 GB cut off, the server away for some seconds, finished by itself in the same half file and identical; hidden tab; a key with a passphrase; giving up; the times of the tries against a stand-in that counts them.
+- Not tested: a real network going away, sleep and waking up, a password server, a changed key while trying again, two servers lost at once, a connection that keeps breaking.

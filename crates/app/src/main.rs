@@ -96,6 +96,10 @@ struct App {
     running: Cell<bool>,
     /// A job was added while the worker was busy: look once more before resting.
     again: Cell<bool>,
+    /// Copies wait for a lost connection.
+    cut: Cell<bool>,
+    /// A server was connected again while the worker was busy: `go_on` when it rests.
+    owed: Cell<bool>,
     cancel: Arc<AtomicBool>,
     keys: RefCell<keys::Keys>,
     trash: trash::Shown,
@@ -264,6 +268,13 @@ impl App {
             self.dual.remove_css_class("on");
         }
         let path = p.path();
+        let possible = !p.is_offline();
+        for a in keys::ACTIONS.iter().filter(|a| a.changes_files()) {
+            let action = self.win.lookup_action(a.id);
+            if let Some(a) = action.and_downcast::<gio::SimpleAction>() {
+                a.set_enabled(possible);
+            }
+        }
         self.side.select(&path);
         self.show_star(&p);
         // Only a new one: setting it again would cut off a message being read out.
@@ -696,6 +707,9 @@ impl App {
         let far = self.current().is_some_and(|p| p.is_remote());
         if far && act.needs_files() {
             return self.say(&format!("“{}” isn't built yet for servers", act.what));
+        }
+        if act.changes_files() && self.current().is_some_and(|p| p.is_offline()) {
+            return self.say("Not connected. Nothing can be changed here until it is again");
         }
         (act.run)(self);
     }
@@ -1384,6 +1398,7 @@ impl App {
         .await
         .unwrap_or_default();
         let (busy, left) = (self.running.get(), st.unfinished > 0);
+        self.cut.set(st.waiting > 0);
         let held = self.pause.load(Ordering::Relaxed);
         self.hold.set_visible(busy || left);
         self.show_hold(busy && !held);
@@ -1393,6 +1408,15 @@ impl App {
             self.card
                 .detail
                 .set_text(&format!("{} item(s) left", st.unfinished));
+        } else if !busy && st.waiting > 0 {
+            self.card.title.set_text("The connection was lost");
+            self.card.state.set_text("Waiting");
+            let mut text = format!("{} item(s) go on when connected again", st.waiting);
+            let failed = st.failed - st.waiting as i64;
+            if failed > 0 {
+                text += &format!(", {failed} failed");
+            }
+            self.card.detail.set_text(&text);
         } else if !busy && st.failed > 0 {
             self.card.title.set_text("Some items failed");
             self.card.state.set_text("Stopped");
@@ -1491,24 +1515,44 @@ impl App {
             }
             app.pause.store(false, Ordering::Relaxed);
             app.running.set(false);
-            app.sweep(); // what was cancelled or dismissed cannot go on any more
+            drop(app.sweep()); // what was cancelled or dismissed cannot go on any more
             if app.again.take() {
                 app.start_worker();
             } else {
                 app.refresh_queue_bar().await;
             }
+            if app.owed.take() {
+                app.go_on();
+            }
         });
     }
 
+    /// A server is connected again: tidies up there, then goes on with what was cut off.
+    fn back_online(self: &Rc<Self>) {
+        let (app, tidy) = (self.clone(), self.sweep());
+        glib::spawn_future_local(async move {
+            let _ = tidy.await;
+            app.go_on();
+        });
+    }
+
+    fn go_on(self: &Rc<Self>) {
+        // An item of the running job may still be about to notice that the connection is gone.
+        if self.running.get() {
+            return self.owed.set(true);
+        }
+        self.with_queue(|q| q.go_on());
+    }
+
     /// Half a copy may be on a drive or a server from when it was last cut off.
-    fn sweep(&self) {
+    fn sweep(&self) -> gio::JoinHandle<()> {
         let quick = self.quick.clone();
         gio::spawn_blocking(move || {
             let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = ops.sweep() {
                 eprintln!("cannot look for half copies: {e}");
             }
-        });
+        })
     }
 
     fn show_progress(&self) {
@@ -1789,6 +1833,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         keys: RefCell::new(keys::Keys::load()),
         trash: Default::default(),
         history: Default::default(),
+        cut: Cell::default(),
+        owed: Cell::default(),
         links: Default::default(),
         file_keys: RefCell::default(),
     });
@@ -1840,6 +1886,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             if let Some(a) = a.upgrade() {
                 a.at.set(i);
                 a.sync();
+                servers::look_again(&a);
             }
         });
     }
@@ -2035,7 +2082,7 @@ fn watch_drives(state: &Rc<App>) {
         let a = Rc::downgrade(state);
         mon.connect_mount_added(move |_, _| {
             g();
-            a.upgrade().iter().for_each(|a| a.sweep());
+            a.upgrade().iter().for_each(|a| drop(a.sweep()));
         });
         let g = go.clone();
         mon.connect_mount_removed(move |_, _| g());

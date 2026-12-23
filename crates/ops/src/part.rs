@@ -24,7 +24,7 @@ pub(crate) struct Left {
 }
 
 /// The connection was lost, so what is there stays for the next try.
-fn lost(e: &io::Error) -> bool {
+pub(crate) fn lost(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotConnected && e.raw_os_error().is_none()
 }
 

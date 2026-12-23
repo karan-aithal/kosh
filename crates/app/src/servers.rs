@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,14 +143,31 @@ struct Link {
     /// To see that an answer was not accepted.
     asked: RefCell<Vec<Question>>,
     dialogs: RefCell<Vec<(u64, gtk::MessageDialog)>>,
-    /// The folder to go to when connected, nothing for the usual one, and the tab for it.
-    then: RefCell<(Option<PathBuf>, Weak<crate::pane::Inner>)>,
+    /// Where to go when connected. Nowhere if nobody asked for this connection.
+    then: RefCell<Option<Goal>>,
+    /// How many times it was tried without the user, one after the other.
+    tries: Cell<usize>,
+    ready: Cell<Option<Instant>>,
+    /// Time for the next try, but no tab in sight needs it.
+    due: Cell<bool>,
+    /// Questions nobody is shown. Closed only when `ssh` is gone, see `ask`.
+    unasked: RefCell<Vec<Reply>>,
 }
+
+/// The folder, nothing for the usual one, and the tab for it.
+type Goal = (Option<PathBuf>, Weak<crate::pane::Inner>);
+
+/// Seconds before each new try. Then it is up to the user.
+const WAITS: [u32; 5] = [1, 2, 5, 15, 30];
+/// A connection that ends sooner counts as one more failed try.
+const LASTING: Duration = Duration::from_secs(60);
 
 enum State {
     Connecting,
     /// With the user's own folder there.
     Ready(PathBuf),
+    /// Lost, and why. Will be tried again without the user.
+    Waiting(String),
     /// Failed or lost, and why.
     Over(String),
 }
@@ -171,11 +189,14 @@ impl Links {
 
     /// For the sidebar.
     pub fn word(&self, a: &Address) -> &'static str {
-        match self.get(a).as_deref().map(|l| l.state.borrow()).as_deref() {
-            None => "",
-            Some(State::Connecting) => "Connecting…",
-            Some(State::Ready(_)) => "Connected",
-            Some(State::Over(_)) => "Not connected",
+        let Some(link) = self.get(a) else { return "" };
+        let state = link.state.borrow();
+        match *state {
+            State::Connecting if link.alone() => "Reconnecting…",
+            State::Connecting => "Connecting…",
+            State::Ready(_) => "Connected",
+            State::Waiting(_) => "Reconnecting…",
+            State::Over(_) => "Not connected",
         }
     }
 
@@ -196,7 +217,15 @@ impl Links {
     }
 }
 
+impl Link {
+    /// The user did not ask for it, and is not waiting for it.
+    fn alone(&self) -> bool {
+        self.tries.get() > 0 && self.then.borrow().is_none()
+    }
+}
+
 fn changed(app: &Rc<App>) {
+    app.all_panes().iter().for_each(|p| p.show_age());
     app.side.fill(app);
     app.sync();
     if let Some((_, f)) = &*app.links.window.borrow() {
@@ -225,14 +254,19 @@ pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
     let tab = app.current().map_or(Weak::new(), |p| Rc::downgrade(&p.0));
     if let Some(l) = app.links.get(address) {
         let state = l.state.borrow();
-        if !matches!(*state, State::Over(_)) {
-            l.then.replace((to, tab));
+        if matches!(*state, State::Connecting | State::Ready(_)) {
+            l.then.replace(Some((to, tab)));
             if let State::Ready(home) = &*state {
                 arrive(app, &l, home);
             }
             return;
         }
     }
+    begin(app, address, Some((to, tab)), 0);
+}
+
+/// `tries` is 0 if the user asked for it.
+fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
     app.links.end(address);
     let link = Rc::new(Link {
         address: address.clone(),
@@ -240,7 +274,11 @@ pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
         connection: RefCell::default(),
         asked: RefCell::default(),
         dialogs: RefCell::default(),
-        then: RefCell::new((to, tab)),
+        then: RefCell::new(then),
+        tries: Cell::new(tries),
+        ready: Cell::default(),
+        due: Cell::default(),
+        unasked: RefCell::default(),
     });
     let helper = std::env::current_exe()
         .unwrap_or_default()
@@ -262,6 +300,15 @@ pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
             };
             let name = &link.address;
             match e {
+                Event::Ask(_, _, reply) if link.alone() => {
+                    // A window that comes up by itself could catch what is typed elsewhere.
+                    link.unasked.borrow_mut().push(reply);
+                    link.connection.take();
+                    let why = format!("{name} needs you to sign in again");
+                    app.say(&why);
+                    link.state.replace(State::Over(why));
+                    changed(&app);
+                }
                 Event::Ask(n, q, reply) => ask(&app, &link, n, q, reply),
                 Event::Over(n) => {
                     let mut all = link.dialogs.borrow_mut();
@@ -281,11 +328,14 @@ pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
                             let home = remote::at(name, &files.home);
                             remote::set_open(name, Some(Arc::new(files)));
                             link.state.replace(State::Ready(home.clone()));
-                            app.say(&format!("Connected to {name}"));
-                            app.sweep();
+                            link.ready.set(Some(Instant::now()));
+                            let again = if link.alone() { " again" } else { "" };
+                            app.say(&format!("Connected{again} to {name}"));
+                            app.back_online();
                             changed(&app);
-                            arrive(&app, &link, &home);
                             app.all_panes().iter().for_each(|p| p.online(name));
+                            // After it, because the tab may be about to leave its folder.
+                            arrive(&app, &link, &home);
                             continue;
                         }
                         Ok(Err(e)) if e.kind() == io::ErrorKind::Unsupported => {
@@ -301,24 +351,73 @@ pub fn connect(app: &Rc<App>, address: &Address, to: Option<PathBuf>) {
                     changed(&app);
                 }
                 Event::Ended(end) => {
-                    let why = match end {
+                    link.unasked.take();
+                    let alone = link.alone();
+                    let (why, lost, again) = match end {
                         End::Stopped => return,
-                        End::Lost(why) => format!("The connection to {name} was lost: {why}"),
-                        End::Failed(f) => failure(name, f),
+                        End::Lost(why) => {
+                            let why = format!("The connection to {name} was lost: {why}");
+                            (why, true, true)
+                        }
+                        // Never after a refused sign-in: that can lock the account.
+                        End::Failed(f) => {
+                            let silent = matches!(f, Failure::NoAnswer | Failure::NoSuchName);
+                            (failure(name, f), false, alone && silent)
+                        }
                     };
+                    if link.ready.get().is_some_and(|t| t.elapsed() >= LASTING) {
+                        link.tries.set(0);
+                    }
+                    let wait = WAITS.get(link.tries.get()).filter(|_| again);
                     remote::set_open(name, None);
-                    app.say(why.lines().next().unwrap_or_default());
-                    link.state.replace(State::Over(why));
+                    if lost || wait.is_none() {
+                        app.say(why.lines().next().unwrap_or_default());
+                    }
+                    link.state.replace(match wait {
+                        Some(_) => State::Waiting(why),
+                        None => State::Over(why),
+                    });
                     changed(&app);
+                    if let Some(wait) = wait {
+                        try_later(&app, &link, *wait);
+                    }
                 }
             }
         }
     });
 }
 
+fn try_later(app: &Rc<App>, link: &Rc<Link>, wait: u32) {
+    let (app, link) = (Rc::downgrade(app), Rc::downgrade(link));
+    glib::timeout_add_seconds_local_once(wait, move || {
+        // Without the link the user has ended it, or connected again meanwhile.
+        if let (Some(app), Some(link)) = (app.upgrade(), link.upgrade()) {
+            link.due.set(true);
+            look_again(&app);
+        }
+    });
+}
+
+/// Tries the lost connections whose time has come, if a tab in sight or a copy needs them.
+pub fn look_again(app: &Rc<App>) {
+    let seen: Vec<_> = app.halves.iter().filter_map(|h| h.shown()).collect();
+    let seen: Vec<_> = seen
+        .iter()
+        .filter_map(|p| remote::split(&p.path()))
+        .collect();
+    let due = app.links.all.borrow().clone();
+    for l in due.iter().filter(|l| l.due.get()) {
+        if app.cut.get() || seen.iter().any(|s| s.0 == l.address) {
+            begin(app, &l.address, None, l.tries.get() + 1);
+        }
+    }
+}
+
 /// Goes where the user wanted to be on this server, in the tab they asked from.
 fn arrive(app: &Rc<App>, link: &Link, home: &Path) {
-    let (to, tab) = link.then.take();
+    let Some((to, tab)) = link.then.take() else {
+        return;
+    };
     let pane = tab
         .upgrade()
         .map(crate::pane::Pane)
@@ -491,6 +590,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
             None => ("Not connected.", "Connect"),
             Some(State::Connecting) => ("Connecting…", "Cancel"),
             Some(State::Ready(_)) => ("Connected.", "Disconnect"),
+            Some(State::Waiting(why)) => (why.as_str(), "Reconnect now"),
             Some(State::Over(why)) => (why.as_str(), "Try again"),
         };
         l.set_text(text);
@@ -510,7 +610,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
     button.connect_clicked(move |_| {
         let Some(app) = a.upgrade() else { return };
         match app.links.get(&to) {
-            Some(l) if !matches!(*l.state.borrow(), State::Over(_)) => {
+            Some(l) if matches!(*l.state.borrow(), State::Connecting | State::Ready(_)) => {
                 app.links.end(&to);
                 changed(&app);
             }

@@ -183,6 +183,11 @@ pub struct Inner {
     foot: gtk::Label,
     /// Shown when changes made elsewhere will not appear by themselves.
     not_live: gtk::Label,
+    /// Shown when the server of these rows is not connected.
+    old_bar: gtk::Box,
+    old: gtk::Label,
+    /// When the rows were last read as a whole.
+    read_at: RefCell<Option<glib::DateTime>>,
     free: Cell<Option<u64>>,
     /// The selection as it was when the button went down: GTK reduces it to one row at once,
     /// but dragging several files must take them all.
@@ -954,10 +959,32 @@ impl Pane {
 
     /// This server can be reached now.
     pub fn online(&self, server: &remote::Address) {
-        let mine = remote::split(&self.path()).is_some_and(|p| p.0 == *server);
-        if mine && matches!(*self.0.trouble.borrow(), Some(Trouble::Offline)) {
+        if remote::split(&self.path()).is_some_and(|p| p.0 == *server) {
             self.reload();
         }
+    }
+
+    /// Shows a folder of a server that is not connected.
+    pub fn is_offline(&self) -> bool {
+        remote::split(&self.0.state.borrow().path).is_some_and(|p| !remote::is_open(&p.0))
+    }
+
+    /// Marks the rows as old while their server is not connected. Better those than none.
+    pub fn show_age(&self) {
+        let old = self.is_offline() && self.0.model.list().total() > 0;
+        self.0.old_bar.set_visible(old);
+        if !old {
+            return self.0.frame.remove_css_class("old-rows");
+        }
+        self.0.frame.add_css_class("old-rows");
+        let at = self.0.read_at.borrow().as_ref().and_then(|t| {
+            let today = glib::DateTime::now_local().ok()?.ymd() == t.ymd();
+            t.format(if today { "%H:%M" } else { "%e %B, %H:%M" }).ok()
+        });
+        self.0.old.set_text(&match at {
+            Some(t) => format!("Not connected. Showing files from {}", t.trim()),
+            None => "Not connected. Not all files may be shown".into(),
+        });
     }
 
     /// The path as buttons. Inside the home folder it starts at "Home".
@@ -1277,6 +1304,9 @@ impl Pane {
         }
         self.0.trouble.take();
         self.0.live.set(false);
+        if !same {
+            self.0.read_at.take();
+        }
         *self.0.watch.borrow_mut() = None;
         if same {
             self.0.sides.take(); // reading again means all that is shown
@@ -1309,6 +1339,7 @@ impl Pane {
         }
         self.arrive(false);
         self.update_buttons();
+        self.show_age();
         if let Some(f) = &*self.0.on_change.borrow() {
             f(self);
         }
@@ -1587,6 +1618,7 @@ impl Pane {
                     self.install(listing::Listing::default(), &to, go, &wanted);
                 }
                 self.arrive(true);
+                *self.0.read_at.borrow_mut() = glib::DateTime::now_local().ok();
                 let watch = match watch {
                     Some(Ok(w)) => Some(w),
                     _ => None,
@@ -1613,8 +1645,7 @@ impl Pane {
                     && to == self.path()
                     && self.0.model.list().total() > 0
                 {
-                    // Better old rows than none.
-                    self.message("Not connected any more. These are the files as they were");
+                    self.show_age();
                 } else if !installed && to == self.path() {
                     // This view has nothing else to show.
                     self.install(listing::Listing::default(), &to, Go::Here, &wanted);

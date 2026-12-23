@@ -955,3 +955,56 @@ fn goes_on_after_a_crash_or_is_thrown_away() {
         assert!(src.join("long").exists() && !g.dest("d").exists());
     }
 }
+
+/// Without anybody pressing "Retry": only copies and moves that a lost connection cut off.
+#[test]
+fn what_goes_on_by_itself() {
+    let p = Place::new("alone");
+    fs::write(p.near("d"), noise(20 << 20)).unwrap();
+    let mut g = Going::new(&p, true, Kind::Move, 9 << 20);
+    let status = |g: &Going| g.q.lock().unwrap().status().unwrap();
+    // Failed for another reason: its folder is not there.
+    let add = |g: &Going, kind, from: PathBuf, to: PathBuf| {
+        let items = [(from, Policy::Skip)];
+        g.q.lock().unwrap().add(kind, &to, &items).unwrap();
+    };
+    add(&g, Kind::Copy, p.near("none"), p.near(""));
+    assert_eq!(g.run().0, 1);
+    // A delete was confirmed for what was there then.
+    fs::write(p.far("old"), "x").unwrap();
+    remote::set_open(&p.name, None);
+    add(&g, Kind::Delete, p.there("old"), PathBuf::new());
+    assert_eq!(g.run().0, 1);
+    assert_eq!((status(&g).failed, status(&g).waiting), (3, 1));
+
+    let mut go_on = |g: &mut Going| {
+        g.q.lock().unwrap().go_on().unwrap();
+        let mut done = 0;
+        run(&g.q, &mut g.ops, &GO, |e| {
+            if let Event::JobEnd { done: n, .. } = e {
+                done += n;
+            }
+        })
+        .unwrap();
+        done
+    };
+    assert_eq!(go_on(&mut g), 0, "still not connected");
+    assert_eq!(status(&g).waiting, 1);
+    p.connect("");
+    let half = fs::metadata(g.half()).unwrap().ino();
+    assert_eq!(go_on(&mut g), 1);
+    assert_eq!(fs::read(p.far("d")).unwrap(), noise(20 << 20));
+    assert_eq!(fs::metadata(p.far("d")).unwrap().ino(), half);
+    assert!(!p.near("d").exists() && p.far("old").exists());
+    assert_eq!((status(&g).failed, status(&g).waiting), (2, 0));
+    assert_eq!(go_on(&mut g), 0);
+
+    // What was dismissed stays dismissed.
+    remote::set_open(&p.name, None);
+    add(&g, Kind::Copy, p.there("old"), p.near(""));
+    assert_eq!(g.run().0, 1);
+    g.q.lock().unwrap().discard().unwrap();
+    p.connect("");
+    assert_eq!(go_on(&mut g), 0);
+    assert!(!p.near("old").exists());
+}

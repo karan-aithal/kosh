@@ -22,6 +22,22 @@ pub struct Action {
 }
 
 impl Action {
+    /// Not possible in a folder whose server is not connected.
+    pub fn changes_files(&self) -> bool {
+        [
+            "cut",
+            "paste",
+            "rename",
+            "new-folder",
+            "new-file",
+            "duplicate",
+            "link",
+            "trash",
+            "delete",
+        ]
+        .contains(&self.id)
+    }
+
     /// It works with files of the open folder, more than looking at their names.
     pub fn needs_files(&self) -> bool {
         let looks = [

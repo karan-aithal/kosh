@@ -374,7 +374,10 @@ fn reason(said: &str) -> Failure {
         if l.starts_with("ssh: connect to host") && silent.iter().any(|s| l.contains(s)) {
             return Failure::NoAnswer;
         }
-        if l.starts_with("Connection timed out during banner exchange") {
+        // Before any sign-in: it is just starting, or takes no more visitors.
+        if l.starts_with("Connection timed out during banner exchange")
+            || l.starts_with("kex_exchange_identification: ")
+        {
             return Failure::NoAnswer;
         }
     }
