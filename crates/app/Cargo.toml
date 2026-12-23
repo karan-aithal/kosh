@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 [dependencies]
 listing = { path = "../listing" }
+search = { path = "../search" }
 ops = { path = "../ops" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # v4_6 is the newest API Ubuntu 22.04 has. Raising it breaks the target.

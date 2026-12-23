@@ -1,6 +1,7 @@
 //! GTK4 front end. All file logic lives in the `listing` and `ops` crates.
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
+mod find;
 mod history;
 mod keys;
 mod look;
@@ -352,7 +353,9 @@ impl App {
         let any = !pane.selected().is_empty();
         let menu = gio::Menu::new();
         let groups: [&[&str]; 5] = [
-            if any {
+            if any && pane.has_results() {
+                &["open", "open-with", "open-tab", "reveal"]
+            } else if any {
                 &["open", "open-with", "open-tab"]
             } else {
                 &[]
@@ -1068,7 +1071,10 @@ impl App {
         let Some(p) = self.current() else { return };
         match p.selected() {
             none if none.is_empty() => self.say("Nothing is selected"),
-            items => self.paste_into(items, false, p.path()),
+            items => match p.folder_of(&items) {
+                Some(dir) => self.paste_into(items, false, dir),
+                None => self.say("Select items of one folder only"),
+            },
         }
     }
 
@@ -1077,7 +1083,10 @@ impl App {
         let Some(p) = self.current() else { return };
         match p.selected() {
             none if none.is_empty() => self.say("Nothing is selected"),
-            items => self.enqueue(Kind::Link, plain(items), p.path()),
+            items => match p.folder_of(&items) {
+                Some(dir) => self.enqueue(Kind::Link, plain(items), dir),
+                None => self.say("Select items of one folder only"),
+            },
         }
     }
 
@@ -1541,8 +1550,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     header.pack_end(&dual);
     header.pack_end(&look::button(
         "fm-search-symbolic",
-        "Filter this folder",
-        "win.filter",
+        "Search for names here and below",
+        "win.search",
     ));
     let win = gtk::ApplicationWindow::builder()
         .application(app)

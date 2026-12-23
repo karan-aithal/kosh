@@ -1,0 +1,15 @@
+[package]
+name = "search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+[dependencies]
+listing = { path = "../listing" }
+rustix.workspace = true
+# Used only as a fast parallel walk: none of its .gitignore rules are switched on.
+ignore = "0.4"
+regex = "1"
+unicode-normalization = "0.1"
+[lints]
+workspace = true

@@ -95,3 +95,12 @@ list { background: @page; color: @ink; }
 .props .dim-label { color: @dim; opacity: 1; }
 .props .monospace { font-family: monospace; font-size: 0.92em; }
 .files listview row:selected .note, .sidebar row:selected .small { color: @ink; }
+
+.find { padding: 2px 10px 6px 10px; border-bottom: 1px solid @line; }
+.find button { min-height: 24px; padding: 1px 10px; border: none; box-shadow: none; background: none; color: @ink; font-weight: normal; }
+.find button:hover { background: alpha(@ink, 0.08); }
+.find .choice { background: alpha(@ink, 0.08); border-radius: 8px; padding: 2px; }
+.find .choice button { border-radius: 6px; }
+.find .choice button:checked { background: @page; font-weight: bold; }
+.find button.chip { min-height: 20px; padding: 0 8px; border-radius: 10px; background: @tab; font-size: 0.88em; }
+.find button.chip image { color: @dim; -gtk-icon-size: 12px; }

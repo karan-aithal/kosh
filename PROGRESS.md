@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the phase 1 gate.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-05, contents.
 
 | Task | State |
 |---|---|
@@ -29,6 +29,11 @@
 | P1-25 | done as far as GTK 4.6 allows; tried with Orca 42 (text output, no sound), high contrast, double text size. One `unsafe` call, see `look::spoken` |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
 | P1-26 | done; tried with stand-in programs and six odd names. The real `gnome-terminal` was not started |
+| P2-01 | done; time to the first hit and frames with 100,000 hits not measured |
+| P2-02 | done, table test in `crates/search/src/name.rs` |
+| P2-04 | in part: hidden, excluded folders, subfolders, other drives, case, accents. Kind, extension, size, date are missing |
+| P2-06 | in part: flat list. Tree, by file and snippets come with P2-05 |
+| P2-07 | done for names |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -360,3 +365,16 @@ Found and fixed by these checks:
 - Errors are said in plain words (`ops::why`).
 
 Not covered: a folder deep inside that may not be changed (deleting stops there, as with `rm`), a half copy left by undoing a move across drives, plugging in again while the window is open (only the next start was tried), other file systems, a real stick, a network drive.
+
+## Search by name (P2-01, P2-02, parts of P2-04, 06, 07)
+- Crate `search`: the parallel walk of `ignore` with all its .gitignore rules off. Threads send hits through a bounded channel to one collector, which hands over everything found so far, sorted, after 16 to 100 ms and then more and more seldom.
+- The hits are a `Listing` whose names are paths below the folder. So the pane's own list shows them, and sorting, filter, grid, selection, dragging and all file keys work on them. Of a selected folder and something inside it only the folder counts.
+- Ctrl+F searches. The filter of one folder has no key of its own any more: typing letters in the list opens it, as before.
+- Words in any order anywhere in the name, `*` and `?` for the whole name, regular expressions on request. Case and accents are ignored unless asked for. Pattern length and compiled size are limited.
+- Never entered: links, `/proc`, `/sys`, `/dev`; other drives unless ticked. Those and folders without permission are counted and listed. A nested btrfs subvolume counts as another drive.
+- Back returns to the results with the same row. A restart opens the folder without the search. Results do not update by themselves; F5, and every file action in this program, search again.
+- Found on the way: after a click further down, a newly opened folder could start scrolled a little. Fixed in `install`.
+
+Tried: 4 tests of the crate, one against GNU `find`; in a hidden window with small folders, `/usr` (546,594 names) and `/`: words, wildcard, regular expression, its error, Stop, the limit of 100,000, the list of places not searched, chips, hidden files, grid, trash and undo from the results, show in folder and back.
+
+Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to stop, a server that is gone below the folder, other drives, columns view with results, drag from results, rename, duplicate and link from results, names that are not text in the window, screen reader, dual panes each with a search.

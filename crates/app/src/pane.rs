@@ -2,6 +2,7 @@
 //! type-to-filter, history and the file list.
 use crate::{
     address::Address,
+    find::{split, Find},
     look,
     model::{FileModel, RowObject},
     sides::{self, Side},
@@ -17,7 +18,10 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{atomic::AtomicBool, atomic::Ordering, mpsc, Arc},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc,
+    },
     time::Instant,
 };
 
@@ -79,6 +83,15 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .build(),
         );
+        // Where a search found it.
+        b.append(
+            &gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .css_classes(["small"])
+                .visible(false)
+                .build(),
+        );
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();
         it.set_child(Some(&b));
         let m = m.clone();
@@ -107,7 +120,12 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
             img.set_icon_name(Some(icon));
             img.set_css_classes(&["kind", icon]);
             // set_text, never set_markup: file names are untrusted.
-            label.set_text(&String::from_utf8_lossy(l.name(i)));
+            let (dir, name) = split(l.name(i));
+            label.set_text(&String::from_utf8_lossy(name));
+            if let Some(at) = label.next_sibling().and_downcast::<gtk::Label>() {
+                at.set_text(&String::from_utf8_lossy(dir));
+                at.set_visible(!dir.is_empty());
+            }
             drop(l);
             mark_row(&b, &m, it.position());
         }
@@ -118,7 +136,8 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
 /// The box, picture and name of a bound cell.
 fn parts(it: &gtk::ListItem) -> Option<(gtk::Widget, gtk::Image, gtk::Label)> {
     let b = it.child()?;
-    let (img, label) = (b.first_child()?, b.last_child()?);
+    let img = b.first_child()?;
+    let label = img.next_sibling()?;
     Some((b, img.downcast().ok()?, label.downcast().ok()?))
 }
 
@@ -184,7 +203,7 @@ fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListItemFactory {
                 }
             }
             // A line break in a name would make its tile, and so its whole line, taller.
-            let text = String::from_utf8_lossy(name).replace(char::is_control, " ");
+            let text = String::from_utf8_lossy(split(name).1).replace(char::is_control, " ");
             label.set_text(&text);
             drop((known, l));
             mark_row(&b, &m, it.position());
@@ -277,6 +296,8 @@ pub struct Place {
     /// Select it too.
     pub select: bool,
     pub scroll: Option<f64>,
+    /// What was being searched for there.
+    pub search: Option<search::Query>,
 }
 
 /// What a load means for back and forward.
@@ -300,6 +321,10 @@ struct State {
     /// Folders among the files.
     mixed: bool,
     query: String,
+    /// The search box is open. While it is empty the folder is shown as usual.
+    search: Option<search::Query>,
+    /// What the rows are the result of.
+    results: Option<search::Query>,
     order: Order,
     cancel: Arc<AtomicBool>,
     generation: u64,
@@ -354,6 +379,7 @@ pub struct Inner {
     sel: gtk::MultiSelection,
     addr: gtk::Entry,
     typing: std::cell::OnceCell<Rc<Address>>,
+    find: std::cell::OnceCell<Rc<Find>>,
     search_bar: gtk::SearchBar,
     back_btn: gtk::Button,
     fwd_btn: gtk::Button,
@@ -641,6 +667,7 @@ impl Pane {
             sel,
             addr: addr.clone(),
             typing: std::cell::OnceCell::new(),
+            find: std::cell::OnceCell::new(),
             search_bar,
             back_btn: back_btn.clone(),
             fwd_btn: fwd_btn.clone(),
@@ -657,6 +684,8 @@ impl Pane {
                 hidden: false,
                 mixed: false,
                 query: String::new(),
+                search: None,
+                results: None,
                 order: Order::default(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 generation: 0,
@@ -738,6 +767,23 @@ impl Pane {
             glib::Propagation::Stop
         });
         pane.0.scroll.add_controller(keys);
+        let esc = gtk::EventControllerKey::new();
+        esc.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&pane.0);
+        esc.connect_key_pressed(move |_, key, _, _| {
+            let p = weak.upgrade().map(Pane);
+            // The filter closes first.
+            let p = p.filter(|p| key == gtk::gdk::Key::Escape && !p.0.search_bar.is_search_mode());
+            match p.filter(|p| p.0.state.borrow().search.is_some()) {
+                Some(p) => {
+                    p.close_search();
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        pane.0.scroll.add_controller(esc);
+        pane.add_find();
 
         if let Some(sorter) = view.sorter() {
             let p = pane.clone();
@@ -793,7 +839,7 @@ impl Pane {
         left.connect_leave(move |_| {
             let shown = p.0.state.borrow().shown_addr.clone();
             p.0.addr.set_text(&shown);
-            p.0.place.set_visible_child_name("crumbs");
+            p.show_place();
             if let Some(t) = p.0.typing.get() {
                 t.left();
             }
@@ -877,6 +923,143 @@ impl Pane {
         self.0.addr.grab_focus();
         self.0.addr.select_region(0, -1);
     }
+    /// The path, or the search box while there is a search.
+    fn show_place(&self) {
+        let open = self.0.state.borrow().search.is_some();
+        let name = if open { "find" } else { "crumbs" };
+        self.0.place.set_visible_child_name(name);
+    }
+
+    fn add_find(&self) {
+        let weak = Rc::downgrade(&self.0);
+        let find = Find::new(move || {
+            if let Some(p) = weak.upgrade() {
+                Pane(p).search_changed();
+            }
+        });
+        self.0.place.add_named(&find.entry, Some("find"));
+        self.0
+            .root
+            .insert_child_after(&find.bar, self.0.root.first_child().as_ref());
+        self.0
+            .root
+            .insert_child_after(&find.hidden, Some(&self.0.frame));
+        let weak = Rc::downgrade(&self.0);
+        find.entry.connect_stop_search(move |_| {
+            if let Some(p) = weak.upgrade() {
+                Pane(p).close_search();
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        find.entry.connect_activate(move |_| {
+            if let Some(p) = weak.upgrade().map(Pane) {
+                // A fast Enter comes before the box has told about the last letters.
+                p.search_changed();
+                p.focus_list();
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| match weak.upgrade() {
+            Some(p) if key == gtk::gdk::Key::Down => {
+                Pane(p).focus_list();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        find.entry.add_controller(keys);
+        let weak = Rc::downgrade(&self.0);
+        find.stop.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.state.borrow().cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let _ = self.0.find.set(find);
+    }
+
+    /// Opens the search box, or goes to it.
+    pub fn open_search(&self) {
+        let Some(find) = self.0.find.get() else {
+            return;
+        };
+        let new = self.0.state.borrow().search.is_none();
+        if new {
+            find.show(&search::Query::default());
+            find.ended(None);
+            find.bar.set_visible(true);
+            let mut st = self.0.state.borrow_mut();
+            st.search = Some(find.query(st.hidden));
+        }
+        self.show_place();
+        find.entry.grab_focus();
+        find.entry.select_region(0, -1);
+    }
+
+    fn close_search(&self) {
+        let had = {
+            let mut st = self.0.state.borrow_mut();
+            // Also when the first hits are still being looked for.
+            let running = st.search.take().is_some_and(|q| !q.text.is_empty());
+            running || st.results.is_some()
+        };
+        self.leave_search();
+        self.focus_list();
+        if had {
+            self.reload();
+        }
+    }
+
+    fn leave_search(&self) {
+        if let Some(f) = self.0.find.get() {
+            f.bar.set_visible(false);
+            f.hidden.set_visible(false);
+        }
+        self.show_place();
+    }
+
+    fn search_changed(&self) {
+        let Some(find) = self.0.find.get() else {
+            return;
+        };
+        {
+            let mut st = self.0.state.borrow_mut();
+            let q = find.query(st.hidden);
+            let same = |a: &search::Query| *a == q || a.text.is_empty() && q.text.is_empty();
+            // Closed meanwhile: the box tells a little late.
+            if st.search.is_none() || st.search.as_ref().is_some_and(same) {
+                return;
+            }
+            st.search = Some(q);
+        }
+        self.reload();
+    }
+
+    /// The rows are hits, whose names are paths below the folder.
+    pub fn has_results(&self) -> bool {
+        self.0.state.borrow().results.is_some()
+    }
+
+    /// The folder all these are in, if it is one.
+    pub fn folder_of(&self, items: &[PathBuf]) -> Option<PathBuf> {
+        let first = items.first()?.parent()?;
+        let same = items.iter().all(|i| i.parent() == Some(first));
+        same.then(|| first.to_owned())
+    }
+
+    /// Leaves the results for the folder of the selected one.
+    pub fn show_in_folder(&self) {
+        match self.selected().as_slice() {
+            [one] => {
+                if let (Some(dir), Some(name)) = (one.parent(), one.file_name()) {
+                    self.0.state.borrow_mut().search = None;
+                    self.leave_search();
+                    self.go_to(dir, name.as_bytes().to_vec());
+                }
+            }
+            _ => self.message("Select exactly one item"),
+        }
+    }
+
     pub fn focus_filter(&self) {
         self.0.search_bar.set_search_mode(true);
         if let Some(e) = self.0.search_bar.child() {
@@ -1029,6 +1212,13 @@ impl Pane {
     /// As `place`, or where this tab was about to go: one that was never in front since the
     /// start has not scrolled yet.
     pub fn place_to_keep(&self) -> Place {
+        if self.has_results() {
+            // The next start opens the folder, where the hits are not rows.
+            return Place {
+                dir: self.path(),
+                ..Place::default()
+            };
+        }
         let coming = self.0.arrival.borrow().clone();
         coming
             .filter(|c| c.dir == self.path() && c.item.as_ref().is_none_or(|i| !i.is_empty()))
@@ -1070,6 +1260,7 @@ impl Pane {
             item: Some(name),
             select: true,
             scroll: None,
+            search: None,
         });
     }
 
@@ -1091,6 +1282,7 @@ impl Pane {
                 .map(|i| l.name(i as usize).to_vec()),
             select: !sel.is_empty(),
             scroll: Some(self.0.scroll.vadjustment().value()),
+            search: self.0.state.borrow().results.clone(),
         }
     }
 
@@ -1464,6 +1656,7 @@ impl Pane {
             None if !st.query.is_empty() => {
                 (format!("No names match “{}”", st.query), "Clear filter")
             }
+            None if st.results.is_some() => ("Nothing was found".into(), "Close the search"),
             None if self.0.model.list().total() > 0 => (
                 "Everything in this folder is hidden".into(),
                 "Show hidden files",
@@ -1494,6 +1687,7 @@ impl Pane {
                 self.0.search_bar.set_search_mode(false);
                 self.focus_list();
             }
+            None if self.has_results() => self.close_search(),
             None if self.0.model.list().total() > 0 => self.toggle_hidden(),
             None => {
                 let _ = self.0.root.activate_action("win.new-folder", None);
@@ -1597,9 +1791,15 @@ impl Pane {
 
     pub fn selected(&self) -> Vec<PathBuf> {
         let b = self.0.sel.selection();
-        (0..b.size())
+        let mut all: Vec<_> = (0..b.size())
             .map(|k| self.path_at(b.nth(k as u32) as usize))
-            .collect()
+            .collect();
+        if self.has_results() {
+            // What is inside another selected folder goes with that folder, not twice.
+            let set: std::collections::HashSet<_> = all.iter().cloned().collect();
+            all.retain(|p| !p.ancestors().skip(1).any(|a| set.contains(a)));
+        }
+        all
     }
 
     pub fn navigate(&self, to: PathBuf) {
@@ -1651,8 +1851,14 @@ impl Pane {
             if std::mem::replace(&mut st.hidden, on) == on {
                 return;
             }
+            if let Some(q) = &mut st.search {
+                q.hidden = on;
+            }
             st.query.clone()
         };
+        if self.has_results() {
+            return self.reload();
+        }
         self.keep_selection(|m| m.set_view(on, &q));
         self.show_sides();
     }
@@ -1685,7 +1891,9 @@ impl Pane {
         if std::mem::replace(&mut self.0.state.borrow_mut().order, order) == order {
             return;
         }
-        self.0.orders.set(self.path(), |o| o.order = order);
+        if !self.has_results() {
+            self.0.orders.set(self.path(), |o| o.order = order);
+        }
         self.keep_selection(|m| m.set_order(order));
         self.0.scroll.vadjustment().set_value(0.0);
     }
@@ -1730,11 +1938,15 @@ impl Pane {
     }
 
     /// First batch of a folder: switch to it (history, address, title).
-    fn install(&self, mut l: listing::Listing, to: &Path, go: Go) {
+    fn install(&self, mut l: listing::Listing, to: &Path, go: Go, wanted: &Option<search::Query>) {
         let order = self.0.orders.get(to).order;
         let same = to == self.path();
+        // Other hits start at the top, with nothing selected.
+        let again = same && self.0.state.borrow().results == *wanted;
         let view = self.view_for(to);
         let left = self.place();
+        // Results are a place to come back to, also from the folder itself.
+        let from_results = go == Go::New && left.search.is_some();
         let new_order;
         let shown = {
             let mut st = self.0.state.borrow_mut();
@@ -1745,7 +1957,7 @@ impl Pane {
             st.visited[at] = left;
             if let Go::To(i) = go {
                 at = i;
-            } else if !same {
+            } else if !same || from_results {
                 if go == Go::New {
                     at += 1;
                 }
@@ -1757,12 +1969,26 @@ impl Pane {
             }
             st.at = at;
             st.going = None;
+            st.results.clone_from(wanted);
+            if go != Go::Here {
+                st.search.clone_from(wanted);
+            }
             st.path = to.to_owned();
             st.shown_addr = to.to_string_lossy().into_owned();
             st.shown_addr.clone()
         };
         self.0.addr.set_text(&shown);
         self.show_crumbs(to);
+        if let (Some(f), true) = (self.0.find.get(), go != Go::Here) {
+            match wanted {
+                Some(q) => {
+                    f.show(q);
+                    f.bar.set_visible(true);
+                    self.show_place();
+                }
+                None => self.leave_search(),
+            }
+        }
         self.0.trouble.take();
         self.0.live.set(false);
         *self.0.watch.borrow_mut() = None;
@@ -1777,11 +2003,16 @@ impl Pane {
                 self.0.model.replace(listing::Listing::default());
                 self.show_as(view);
             }
-            if same {
+            if again {
                 self.keep_selection(|m| m.replace(l));
             } else {
                 self.0.model.replace(l);
                 self.0.scroll.vadjustment().set_value(0.0);
+                // GTK lays the list out around the row clicked last, now some other file. The
+                // list would start a little down, and `complete` would keep it there.
+                if let Some(rows) = self.rows().filter(|_| self.0.model.n_items() > 0) {
+                    let _ = rows.activate_action("list.scroll-to-item", Some(&0u32.to_variant()));
+                }
             }
         });
         if new_order {
@@ -1874,6 +2105,29 @@ impl Pane {
         }
     }
 
+    /// Says five times a second how far the search is, until it ends.
+    fn show_progress(&self, generation: u64, looked: Arc<AtomicU64>) {
+        let weak = Rc::downgrade(&self.0);
+        let tell = move || {
+            let p = weak.upgrade().map(Pane)?;
+            let find = p.0.find.get()?;
+            let on = p.0.busy.get() && p.0.state.borrow().generation == generation;
+            on.then(|| {
+                // Rows of an earlier search do not count.
+                let mine =
+                    p.has_results() && p.0.state.borrow().results == p.0.state.borrow().search;
+                let found = if mine { p.0.model.list().total() } else { 0 };
+                find.searching(found, looked.load(Ordering::Relaxed));
+            })
+        };
+        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            match tell() {
+                Some(()) => glib::ControlFlow::Continue,
+                None => glib::ControlFlow::Break,
+            }
+        });
+    }
+
     /// Reads a folder off the UI thread: the first screen appears at once, then
     /// the whole folder takes its place. A newer navigation cancels this one.
     pub async fn load(&self, to: PathBuf, go: Go) {
@@ -1889,6 +2143,17 @@ impl Pane {
             };
             (st.cancel.clone(), st.generation, st.mixed)
         };
+        // Going elsewhere ends a search; back and forward bring it back.
+        let wanted = {
+            let st = self.0.state.borrow();
+            let q = match go {
+                Go::Here if to == st.path => st.search.clone(),
+                Go::To(i) => st.visited.get(i).and_then(|v| v.search.clone()),
+                _ => None,
+            };
+            q.filter(|q| !q.text.is_empty())
+        };
+        let looked = Arc::new(AtomicU64::new(0));
         self.0.busy.set(true);
         self.0.slow.set(false);
         self.0.first_rows.set(None);
@@ -1903,8 +2168,20 @@ impl Pane {
         });
         let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<listing::Delta>>();
         let (btx, mut brx) = futures_channel::mpsc::unbounded::<listing::Listing>();
-        let p = to.clone();
+        if wanted.is_some() {
+            self.show_progress(generation, looked.clone());
+        }
+        let (p, q) = (to.clone(), wanted.clone());
         let worker = gio::spawn_blocking(move || {
+            if let Some(q) = q {
+                let r = search::names(&p, &q, &cancel, &looked, |mut l| {
+                    if mixed {
+                        l.mix_folders();
+                    }
+                    btx.unbounded_send(l).is_ok()
+                });
+                return (Ok(true), None, Some(r));
+            }
             let mut watch = None;
             // Applying a change that the second read already saw is harmless.
             let start = || watch = Some(listing::watch(&p, move |b| tx.unbounded_send(b).is_ok()));
@@ -1914,12 +2191,15 @@ impl Pane {
                 }
                 btx.unbounded_send(b).is_ok()
             });
-            (r, watch)
+            (r, watch, None)
         });
         let mut installed = false;
         // A refresh swaps the rows once, when all are read. Going through a short first screen
         // would lose the selection and the place in the list.
-        let refresh = go == Go::Here && to == self.path() && !self.0.model.list().is_empty();
+        let refresh = go == Go::Here
+            && to == self.path()
+            && !self.0.model.list().is_empty()
+            && self.0.state.borrow().results == wanted;
         let mut fresh = None;
         while let Some(batch) = brx.next().await {
             if self.0.state.borrow().generation != generation {
@@ -1938,7 +2218,7 @@ impl Pane {
                 self.complete(batch).await;
             } else {
                 installed = true;
-                self.install(batch, &to, go);
+                self.install(batch, &to, go, &wanted);
                 self.0.first_rows.set(Some(t0.elapsed()));
                 let pane = self.clone();
                 glib::spawn_future_local(async move {
@@ -1948,9 +2228,9 @@ impl Pane {
             }
         }
         let r = worker.await;
-        let (r, watch) = match r {
-            Ok((r, w)) => (Ok(r), w),
-            Err(e) => (Err(e), None),
+        let (r, watch, report) = match r {
+            Ok((r, w, f)) => (Ok(r), w, f),
+            Err(e) => (Err(e), None, None),
         };
         if self.0.state.borrow().generation != generation {
             return;
@@ -1960,12 +2240,15 @@ impl Pane {
         // Not after an error: part of a folder must not replace all of it.
         if let Some(all) = fresh.filter(|_| matches!(r, Ok(Ok(true)))) {
             installed = true;
-            self.install(all, &to, go);
+            self.install(all, &to, go, &wanted);
+        }
+        if let Some(f) = self.0.find.get() {
+            f.ended(report);
         }
         match r {
             Ok(Ok(true)) => {
                 if !installed {
-                    self.install(listing::Listing::default(), &to, go);
+                    self.install(listing::Listing::default(), &to, go, &wanted);
                 }
                 self.arrive(true);
                 let watch = match watch {
@@ -1991,7 +2274,7 @@ impl Pane {
                 };
                 if !installed && to == self.path() {
                     // This view has nothing else to show.
-                    self.install(listing::Listing::default(), &to, Go::Here);
+                    self.install(listing::Listing::default(), &to, Go::Here, &wanted);
                     *self.0.trouble.borrow_mut() = Some(why);
                 } else if !installed {
                     self.forget(go);

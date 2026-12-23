@@ -68,6 +68,7 @@ pub fn decode(all: &[u8]) -> Session {
                 item: Some(item.to_vec()).filter(|i| !i.is_empty()),
                 select: select == "1",
                 scroll: y.parse().ok().filter(|y: &f64| y.is_finite() && *y > 0.0),
+                search: None,
             },
         });
     }
@@ -112,6 +113,7 @@ fn a_session_survives_a_round_trip_and_damage() {
             item: item.map(<[u8]>::to_vec),
             select: item.is_some(),
             scroll,
+            search: None,
         },
     };
     let s = Session {

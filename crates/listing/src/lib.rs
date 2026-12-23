@@ -92,7 +92,7 @@ pub use kind::kind;
 pub use natural::cmp as natural_cmp;
 pub use watch::{watch, Watch};
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Listing {
     names: Vec<u8>,
     rows: Vec<Row>,
@@ -123,6 +123,23 @@ impl Listing {
     }
     pub fn len(&self) -> usize {
         self.visible.as_ref().map_or(self.rows.len(), Vec::len)
+    }
+    /// Adds a row at the end; `sort_by_name` has to follow. False when there is no room.
+    pub fn push(&mut self, name: &[u8], is_dir: bool, size: u64, mtime: i64) -> bool {
+        let (Ok(name_at), Ok(name_len)) = (self.names.len().try_into(), name.len().try_into())
+        else {
+            return false;
+        };
+        self.names.extend_from_slice(name);
+        self.names.push(0);
+        self.rows.push(Row {
+            name_at,
+            name_len,
+            is_dir,
+            size,
+            mtime,
+        });
+        true
     }
     /// All rows, also those hidden or filtered out.
     pub fn total(&self) -> usize {
