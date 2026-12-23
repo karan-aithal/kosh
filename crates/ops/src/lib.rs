@@ -6,7 +6,7 @@
 //! either nothing new or a complete file, and the source is never removed
 //! before the copy is verified. Recovery on start only deletes its own staging
 //! folders.
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use rustix::fs::{self as rfs, AtFlags, RenameFlags, Timespec, Timestamps, CWD};
 use rustix::io::Errno;
 use std::{
@@ -46,6 +46,8 @@ pub struct Report {
 pub struct Ops {
     db: Connection,
     cfg: TrashCfg,
+    /// Actions started between `begin_batch` and `end_batch` undo together.
+    batch: Option<i64>,
 }
 
 struct Ctx<'a> {
@@ -115,7 +117,9 @@ fn tree_sig(p: &Path) -> io::Result<String> {
             let m = e.metadata()?;
             acc.0 += 1;
             acc.1 += m.len();
-            acc.2 = acc.2.max(i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()));
+            acc.2 = acc
+                .2
+                .max(i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()));
             if m.is_dir() {
                 walk(&e.path(), acc)?;
             }
@@ -199,7 +203,9 @@ fn copy_data(src: &File, dst: &File, len: u64, ctx: &Ctx) -> io::Result<u64> {
 
 fn copy_xattrs(src: &Path, dst: &Path, ctx: &mut Ctx) {
     let mut list = vec![0u8; 65536];
-    let Ok(n) = rfs::listxattr(src, &mut list) else { return };
+    let Ok(n) = rfs::listxattr(src, &mut list) else {
+        return;
+    };
     for name in list[..n].split(|&b| b == 0).filter(|n| !n.is_empty()) {
         let Ok(c) = CString::new(name) else { continue };
         let mut val = vec![0u8; 65536];
@@ -217,8 +223,14 @@ fn copy_xattrs(src: &Path, dst: &Path, ctx: &mut Ctx) {
 
 fn times(md: &fs::Metadata) -> Timestamps {
     Timestamps {
-        last_access: Timespec { tv_sec: md.atime(), tv_nsec: md.atime_nsec() as _ },
-        last_modification: Timespec { tv_sec: md.mtime(), tv_nsec: md.mtime_nsec() as _ },
+        last_access: Timespec {
+            tv_sec: md.atime(),
+            tv_nsec: md.atime_nsec() as _,
+        },
+        last_modification: Timespec {
+            tv_sec: md.mtime(),
+            tv_nsec: md.mtime_nsec() as _,
+        },
     }
 }
 
@@ -230,7 +242,11 @@ fn write_stage(ctx: &mut Ctx, src: &Path, md: &fs::Metadata) -> io::Result<PathB
             return std::os::unix::fs::symlink(fs::read_link(src)?, &tmp);
         }
         let s = File::open(src)?;
-        let d = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let d = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
         let copied = copy_data(&s, &d, md.len(), ctx)?;
         if copied != s.metadata()?.len() || copied != d.metadata()?.len() {
             return Err(msg(format!("{} changed while copying", src.display())));
@@ -259,7 +275,8 @@ fn place(ctx: &mut Ctx, src: &Path, dst: &Path, depth: u32) -> io::Result<Option
     } else if t.is_file() || t.is_symlink() {
         place_file(ctx, src, &md, dst, depth)
     } else {
-        ctx.warnings.push(format!("{}: not a regular file, skipped", src.display()));
+        ctx.warnings
+            .push(format!("{}: not a regular file, skipped", src.display()));
         ctx.skipped += 1;
         Ok(None)
     }
@@ -272,7 +289,11 @@ fn place_file(
     dst: &Path,
     depth: u32,
 ) -> io::Result<Option<PathBuf>> {
-    let policy = if ctx.policy == Policy::Merge { Policy::KeepBoth } else { ctx.policy };
+    let policy = if ctx.policy == Policy::Merge {
+        Policy::KeepBoth
+    } else {
+        ctx.policy
+    };
     if policy == Policy::Skip && exists(dst) {
         ctx.skipped += 1;
         return Ok(None);
@@ -388,7 +409,9 @@ fn move_item(ctx: &mut Ctx, src: &Path, dst: &Path) -> io::Result<Option<PathBuf
             Err(e) => return Err(e),
         }
     }
-    let Some(dest) = place(ctx, src, dst, 0)? else { return Ok(None) };
+    let Some(dest) = place(ctx, src, dst, 0)? else {
+        return Ok(None);
+    };
     if ctx.skipped == 0 && tree_sig(src)? == before {
         remove_tree(src)?;
         if let Some(p) = src.parent() {
@@ -424,18 +447,31 @@ impl Ops {
                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, a BLOB, b BLOB, extra BLOB,
                stage BLOB, sig TEXT, state TEXT NOT NULL);",
         ))?;
-        let mut ops = Ops { db: conn, cfg };
+        let _ = conn.execute("ALTER TABLE journal ADD COLUMN grp INTEGER", []); // older journals
+        let mut ops = Ops {
+            db: conn,
+            cfg,
+            batch: None,
+        };
         let notes = ops.recover()?;
         Ok((ops, notes))
     }
 
     fn recover(&mut self) -> io::Result<Vec<String>> {
-        let rows: Vec<(i64, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>, String)> = {
+        type Row = (i64, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>, String);
+        let rows: Vec<Row> = {
             let mut q = db(self.db.prepare(
                 "SELECT id,kind,a,b,stage,state FROM journal WHERE state IN ('intent','undoing')",
             ))?;
             let it = db(q.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             }))?;
             it.filter_map(Result::ok).collect()
         };
@@ -452,10 +488,19 @@ impl Ops {
                     b.display()
                 ));
             } else if state == "intent" {
-                notes.push(format!("An interrupted {kind} of {} was cleaned up.", a.display()));
+                notes.push(format!(
+                    "An interrupted {kind} of {} was cleaned up.",
+                    a.display()
+                ));
             }
-            let next = if state == "undoing" { "done" } else { "aborted" };
-            db(self.db.execute("UPDATE journal SET state=?1 WHERE id=?2", params![next, id]))?;
+            let next = if state == "undoing" {
+                "done"
+            } else {
+                "aborted"
+            };
+            db(self
+                .db
+                .execute("UPDATE journal SET state=?1 WHERE id=?2", params![next, id]))?;
         }
         trash::sweep_orphans(&self.cfg);
         Ok(notes)
@@ -463,10 +508,16 @@ impl Ops {
 
     fn begin(&self, kind: &str, a: &Path, b: &Path, stage_dir: &Path) -> io::Result<i64> {
         db(self.db.execute(
-            "INSERT INTO journal(kind,a,b,stage,state) VALUES(?1,?2,?3,?4,'intent')",
-            params![kind, blob(a), blob(b), blob(stage_dir)],
+            "INSERT INTO journal(kind,a,b,stage,state,grp) VALUES(?1,?2,?3,?4,'intent',?5)",
+            params![kind, blob(a), blob(b), blob(stage_dir), self.batch],
         ))?;
-        Ok(self.db.last_insert_rowid())
+        let id = self.db.last_insert_rowid();
+        if self.batch.is_none() {
+            db(self
+                .db
+                .execute("UPDATE journal SET grp=id WHERE id=?1", [id]))?;
+        }
+        Ok(id)
     }
 
     fn finish(
@@ -486,7 +537,9 @@ impl Ops {
     }
 
     fn state(&self, id: i64, s: &str) {
-        let _ = self.db.execute("UPDATE journal SET state=?1 WHERE id=?2", params![s, id]);
+        let _ = self
+            .db
+            .execute("UPDATE journal SET state=?1 WHERE id=?2", params![s, id]);
     }
 
     fn ctx<'a>(&'a self, id: i64, dir: &Path, policy: Policy, cancel: &'a AtomicBool) -> Ctx<'a> {
@@ -559,12 +612,18 @@ impl Ops {
             Ok(Some(dest)) => {
                 let sig = if undoable { tree_sig(&dest).ok() } else { None };
                 self.finish(id, &dest, sig, replaced.as_deref(), dst_dir)?;
-                Ok(Report { dest: Some(dest), warnings })
+                Ok(Report {
+                    dest: Some(dest),
+                    warnings,
+                })
             }
             Ok(None) => {
                 self.finish(id, &target, None, None, dst_dir)?;
                 self.state(id, "skipped");
-                Ok(Report { dest: None, warnings })
+                Ok(Report {
+                    dest: None,
+                    warnings,
+                })
             }
             Err(e) => {
                 let _ = fs::remove_dir_all(dst_dir.join(format!(".fm-tmp-{id}")));
@@ -643,28 +702,63 @@ impl Ops {
         }
     }
 
-    /// Undoes the latest action. Refuses, with a reason, if anything changed since.
-    pub fn undo(&mut self) -> io::Result<String> {
-        let row = db(self
+    /// Everything done until `end_batch` is undone by one undo.
+    pub fn begin_batch(&mut self) {
+        let next: i64 = self
             .db
-            .query_row(
-                "SELECT id,kind,a,b,extra,sig FROM journal WHERE state='done' ORDER BY id DESC LIMIT 1",
-                [],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Vec<u8>>(2)?,
-                        r.get::<_, Vec<u8>>(3)?,
-                        r.get::<_, Option<Vec<u8>>>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                    ))
-                },
-            )
-            .optional())?;
-        let Some((id, kind, a, b, extra, sig)) = row else {
-            return Err(msg("nothing to undo"));
+            .query_row("SELECT COALESCE(MAX(id),0)+1000000 FROM journal", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1_000_000);
+        self.batch = Some(next);
+    }
+    pub fn end_batch(&mut self) {
+        self.batch = None;
+    }
+
+    /// Undoes the latest action (or the whole latest batch). Refuses, with a
+    /// reason, if anything changed since.
+    pub fn undo(&mut self) -> io::Result<String> {
+        let ids: Vec<i64> = {
+            let mut q = db(self.db.prepare(
+                "SELECT id FROM journal WHERE state='done' AND grp=
+                   (SELECT grp FROM journal WHERE state='done' ORDER BY id DESC LIMIT 1)
+                 ORDER BY id DESC",
+            ))?;
+            let it = db(q.query_map([], |r| r.get(0)))?;
+            it.filter_map(Result::ok).collect()
         };
+        if ids.is_empty() {
+            return Err(msg("nothing to undo"));
+        }
+        let mut last = String::new();
+        let n = ids.len();
+        for id in ids {
+            last = self.undo_one(id)?;
+        }
+        Ok(if n > 1 {
+            format!("undid {n} actions")
+        } else {
+            last
+        })
+    }
+
+    fn undo_one(&mut self, id: i64) -> io::Result<String> {
+        let row = db(self.db.query_row(
+            "SELECT id,kind,a,b,extra,sig FROM journal WHERE id=?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, Option<Vec<u8>>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            },
+        ))?;
+        let (id, kind, a, b, extra, sig) = row;
         let (a, b, extra) = (path(a), path(b), extra.map(path));
         let Some(sig) = sig else {
             self.state(id, "final");
@@ -675,7 +769,10 @@ impl Ops {
         };
         let subject = if kind == "mkdir" { &a } else { &b };
         if tree_sig(subject).ok().as_deref() != Some(&sig) {
-            return Err(msg(format!("{} has changed since, so undo was refused", subject.display())));
+            return Err(msg(format!(
+                "{} has changed since, so undo was refused",
+                subject.display()
+            )));
         }
         self.state(id, "undoing");
         let cancel = AtomicBool::new(false);
@@ -688,7 +785,12 @@ impl Ops {
                     if exists(&a) {
                         return Err(msg(format!("{} is occupied again", a.display())));
                     }
-                    let mut ctx = self.ctx(id, a.parent().unwrap_or(Path::new("/")), Policy::Skip, &cancel);
+                    let mut ctx = self.ctx(
+                        id,
+                        a.parent().unwrap_or(Path::new("/")),
+                        Policy::Skip,
+                        &cancel,
+                    );
                     let moved = move_item(&mut ctx, &b, &a);
                     let _ = fs::remove_dir_all(&ctx.stage);
                     if moved?.is_none() {

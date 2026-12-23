@@ -1,0 +1,74 @@
+//! A `gio::ListModel` over a `listing::Listing`. Row objects are created on demand
+//! and hold only an index, so half a million files cost no half a million objects.
+use gtk::{gio, glib, prelude::*, subclass::prelude::*};
+use std::cell::{Cell, Ref, RefCell};
+
+mod imp {
+    use super::*;
+    #[derive(Default)]
+    pub struct RowObject {
+        pub index: Cell<u32>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for RowObject {
+        const NAME: &'static str = "FmRow";
+        type Type = super::RowObject;
+    }
+    impl ObjectImpl for RowObject {}
+
+    #[derive(Default)]
+    pub struct FileModel {
+        pub list: RefCell<listing::Listing>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for FileModel {
+        const NAME: &'static str = "FmModel";
+        type Type = super::FileModel;
+        type Interfaces = (gio::ListModel,);
+    }
+    impl ObjectImpl for FileModel {}
+    impl ListModelImpl for FileModel {
+        fn item_type(&self) -> glib::Type {
+            super::RowObject::static_type()
+        }
+        fn n_items(&self) -> u32 {
+            self.list.borrow().len() as u32
+        }
+        fn item(&self, i: u32) -> Option<glib::Object> {
+            (i < self.n_items()).then(|| {
+                let o: super::RowObject = glib::Object::new();
+                o.imp().index.set(i);
+                o.upcast()
+            })
+        }
+    }
+}
+glib::wrapper! { pub struct RowObject(ObjectSubclass<imp::RowObject>); }
+glib::wrapper! { pub struct FileModel(ObjectSubclass<imp::FileModel>) @implements gio::ListModel; }
+
+impl RowObject {
+    pub fn index(&self) -> usize {
+        self.imp().index.get() as usize
+    }
+}
+
+impl FileModel {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+    pub fn list(&self) -> Ref<'_, listing::Listing> {
+        self.imp().list.borrow()
+    }
+    /// Swaps the whole listing. The borrow ends before GTK is told, because
+    /// GTK reads the model straight away.
+    pub fn replace(&self, l: listing::Listing) {
+        let old = self.n_items();
+        *self.imp().list.borrow_mut() = l;
+        self.items_changed(0, old, self.n_items());
+    }
+    pub fn set_view(&self, show_hidden: bool, query: &str) {
+        let old = self.n_items();
+        self.imp().list.borrow_mut().set_view(show_hidden, query);
+        self.items_changed(0, old, self.n_items());
+    }
+}

@@ -12,20 +12,33 @@ use std::{
 const N: usize = 200;
 
 fn content(i: usize) -> Vec<u8> {
-    let len = if i % 10 == 0 { 4 << 20 } else { 1000 + i };
+    let len = if i.is_multiple_of(10) {
+        4 << 20
+    } else {
+        1000 + i
+    };
     (0..len).map(|k| (k * 31 + i) as u8).collect()
 }
 fn name(i: usize) -> String {
     format!("f{i:03}")
 }
 fn open(work: &Path) -> (Ops, Vec<String>) {
-    Ops::open(&work.join("j.db"), TrashCfg { home: work.join("trash"), uid: 1 }).unwrap()
+    Ops::open(
+        &work.join("j.db"),
+        TrashCfg {
+            home: work.join("trash"),
+            uid: 1,
+        },
+    )
+    .unwrap()
 }
 
 /// Runs inside the child: even files are copied, odd files moved. Safe to re-run.
 #[test]
 fn crash_worker() {
-    let Some(work) = std::env::var_os("CRASH_WORK").map(PathBuf::from) else { return };
+    let Some(work) = std::env::var_os("CRASH_WORK").map(PathBuf::from) else {
+        return;
+    };
     let (mut ops, _) = open(&work);
     let no = AtomicBool::new(false);
     for i in 0..N {
@@ -55,11 +68,17 @@ fn reset(work: &Path) {
 fn check(work: &Path, round: u64, finished: bool) {
     for i in 0..N {
         let s = work.join("src").join(name(i));
-        let d = work.join(if i % 2 == 0 { "copies" } else { "moves" }).join(name(i));
+        let d = work
+            .join(if i % 2 == 0 { "copies" } else { "moves" })
+            .join(name(i));
         let want = content(i);
         let at_src = s.exists() && fs::read(&s).unwrap() == want;
         let at_dst = d.exists() && fs::read(&d).unwrap() == want;
-        assert!(at_src || at_dst, "round {round}: {} lost or damaged", name(i));
+        assert!(
+            at_src || at_dst,
+            "round {round}: {} lost or damaged",
+            name(i)
+        );
         if d.exists() {
             assert!(at_dst, "round {round}: partial {}", name(i));
         }
@@ -120,6 +139,9 @@ fn killing_at_random_points_loses_nothing() {
         check(&work, round, true);
     }
     eprintln!("{rounds} kills ({full:?} full run), {interrupted} operations caught mid-flight; no file lost");
-    assert!(interrupted >= 10, "kills rarely landed mid-operation: weak test");
+    assert!(
+        interrupted >= 10,
+        "kills rarely landed mid-operation: weak test"
+    );
     fs::remove_dir_all(work).unwrap();
 }

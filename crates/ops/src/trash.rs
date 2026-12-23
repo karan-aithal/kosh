@@ -150,11 +150,18 @@ pub fn restore(trashed: &Path, to: &Path) -> io::Result<()> {
 
 /// Crash recovery: drop info files whose trashed file never arrived.
 pub fn sweep_orphans(cfg: &TrashCfg) {
-    let Ok(rd) = fs::read_dir(cfg.home.join("info")) else { return };
+    let Ok(rd) = fs::read_dir(cfg.home.join("info")) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name();
-        let Some(stem) = name.as_bytes().strip_suffix(b".trashinfo") else { continue };
-        let f = cfg.home.join("files").join(std::ffi::OsStr::from_bytes(stem));
+        let Some(stem) = name.as_bytes().strip_suffix(b".trashinfo") else {
+            continue;
+        };
+        let f = cfg
+            .home
+            .join("files")
+            .join(std::ffi::OsStr::from_bytes(stem));
         if f.symlink_metadata().is_err() {
             let _ = fs::remove_file(e.path());
         }

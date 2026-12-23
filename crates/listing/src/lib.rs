@@ -22,25 +22,78 @@ pub struct Row {
 pub struct Listing {
     names: Vec<u8>,
     rows: Vec<Row>,
+    /// Indexes into `rows` that pass the hidden/filter view. `None` means all.
+    /// The base listing is never touched, so clearing a filter is free.
+    visible: Option<Vec<u32>>,
+}
+
+/// Lowercase and drop accents, so "Café" matches "cafe".
+fn fold(name: &[u8]) -> String {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    String::from_utf8_lossy(name)
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 impl Listing {
+    fn at(&self, i: usize) -> usize {
+        self.visible.as_ref().map_or(i, |v| v[i] as usize)
+    }
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.visible.as_ref().map_or(self.rows.len(), Vec::len)
     }
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.len() == 0
     }
     pub fn row(&self, i: usize) -> &Row {
-        &self.rows[i]
+        &self.rows[self.at(i)]
     }
     /// Raw bytes: Linux names need not be UTF-8. Convert lossily for display only.
     pub fn name(&self, i: usize) -> &[u8] {
-        name_of(&self.names, &self.rows[i])
+        name_of(&self.names, &self.rows[self.at(i)])
+    }
+
+    /// Chooses which rows show: hidden files (leading dot) and a typed filter.
+    /// Every word must appear in the name, in any order, ignoring case and accents.
+    pub fn set_view(&mut self, show_hidden: bool, query: &str) {
+        let words: Vec<String> = fold(query.as_bytes())
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if show_hidden && words.is_empty() {
+            self.visible = None;
+            return;
+        }
+        let names = &self.names;
+        let v = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                let n = name_of(names, r);
+                if !show_hidden && n.first() == Some(&b'.') {
+                    return false;
+                }
+                if words.is_empty() {
+                    return true;
+                }
+                let f = if n.is_ascii() {
+                    String::from_utf8_lossy(n).to_ascii_lowercase()
+                } else {
+                    fold(n)
+                };
+                words.iter().all(|w| f.contains(w.as_str()))
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        self.visible = Some(v);
     }
 
     /// Folders first, then by name bytes. Swap in precomputed locale keys later.
     pub fn sort_by_name(&mut self) {
+        self.visible = None;
         let names = &self.names;
         self.rows.sort_unstable_by(|a, b| {
             b.is_dir
@@ -144,6 +197,28 @@ mod tests {
         );
         assert_eq!(l.row(2).size, 3);
         assert!(read(&d, &AtomicBool::new(true)).unwrap().is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn view_hides_dotfiles_and_filters_words_ignoring_case_and_accents() {
+        let d = std::env::temp_dir().join(format!("listing-view-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in [".hidden", "Café Menu.txt", "menu-notes.md", "photo.jpg"] {
+            std::fs::write(d.join(n), "").unwrap();
+        }
+        let mut l = read(&d, &AtomicBool::new(false)).unwrap().unwrap();
+        l.sort_by_name();
+        l.set_view(false, "");
+        assert_eq!(l.len(), 3);
+        l.set_view(true, "");
+        assert_eq!(l.len(), 4);
+        l.set_view(false, "MENU cafe");
+        assert_eq!((l.len(), l.name(0)), (1, "Café Menu.txt".as_bytes()));
+        l.set_view(false, "txt menu");
+        assert_eq!(l.len(), 1);
+        l.set_view(true, "zzz");
+        assert!(l.is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

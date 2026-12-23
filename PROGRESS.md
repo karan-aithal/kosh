@@ -1,6 +1,6 @@
 # Progress
 
-## Current phase: 0 (done locally, CI unverified) — waiting for owner go-ahead
+## Current phase: 1 (core browser) — IN PROGRESS, gate NOT passed
 
 ## Machine
 Ubuntu 22.04, GTK 4.6.9, 16 cores, 31 GB RAM, X11 session, rustc 1.100.1 (rustup stable). Real GPU/driver, default GSK renderer.
@@ -26,3 +26,23 @@ Checks: cargo fmt, clippy -D warnings, cargo test all pass.
 
 ## Decisions
 - Project at /home/xlr8/filemanager. Product name undecided.
+
+## Phase 1 so far
+Done and tested:
+- `ops` crate: safe copy/move (staging folder, fsync, NOREPLACE rename, verify before removing source), rename, mkdir, freedesktop trash (home + per-drive), conflict policies (skip, keep both, replace-to-trash, merge), undo that refuses on changed files, batch undo, SQLite journal with crash recovery. 13 integration tests + kill test.
+- Gate "killing the app at random points during 200 copies and moves loses no file": PASSED. 30 SIGKILLs spread across a 408 ms run of 200 ops (copies + moves, 4 MiB files mixed in), 21 operations caught mid-flight, every file intact and complete, no staging left, resume finishes all.
+- `listing`: hidden-file toggle and type-to-filter (words in any order, case/accent-insensitive) on an index array, base listing untouched.
+- App: tabs, sidebar (places, mounted drives, unmounted volumes with click-to-mount), address bar (Ctrl+L), back/forward/up, hidden toggle, Ctrl+F filter / type-to-filter, copy/cut/paste with conflict dialog, F2 rename, Del trash, Shift+Del permanent (explicit confirm), Ctrl+Shift+N new folder, Ctrl+Z undo (whole batch), Ctrl+T/W tabs, F5, tab session restore, cancel button for running jobs.
+- Speed with the real UI, 500,000 files, 3 runs: read+sort 266-281 ms, shown 285-302 ms, jump p95 10.4-10.6 ms, RSS empty 139-140 MB (budget 150: little headroom), loaded 171 MB.
+- Smoke test under Xvfb+xdotool: select all, Delete trashes 3 items, Ctrl+Z restores all 3.
+
+Not done yet (Phase 1 gate cannot pass without these):
+- Live updates from inotify as small deltas; "create one file in a 500,000-file folder updates without full reload" is untested. Folder changes by other programs (or our own ops in another tab) only show after F5 / auto reload after our own ops.
+- First screen within 50 ms and merging later batches (listing still publishes once, after sorting).
+- Dual panes (F3), grid view, columns view, Ctrl+K frequent-folder jump, per-folder remembered view/sort, sort by column.
+- Durable queue: pause/resume/retry and queue surviving restart (journal recovers interrupted ops but pending items are lost). One conflict choice applies to the whole batch, not per kind.
+- Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
+- Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
+- Clipboard is internal to the app (no copy/paste with other programs).
+- Ops use paths, not `openat2`/folder fds, so a folder swapped for a symlink mid-operation can redirect it (security.md target not met yet). Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
+- No tests for the GTK layer beyond the one manual smoke run.
