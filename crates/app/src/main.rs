@@ -143,6 +143,12 @@ impl App {
         self.status.set_visible(!m.is_empty());
         let n = self.said.get().wrapping_add(1);
         self.said.set(n);
+        if !m.is_empty() {
+            // Screen readers read out a new name of the active window, and nothing else that
+            // GTK 4.6 can send. They skip a name they just heard, hence the changing space.
+            let end = if n.is_multiple_of(2) { "" } else { " " };
+            look::spoken(&self.win, &format!("{m}{end}"));
+        }
         let app = Rc::downgrade(self);
         glib::timeout_add_seconds_local_once(8, move || {
             if let Some(a) = app.upgrade().filter(|a| a.said.get() == n) {
@@ -225,7 +231,11 @@ impl App {
         let path = p.path();
         self.side.select(&path);
         self.show_star(&p);
-        self.win.set_title(Some(&p.0.tab.text()));
+        // Only a new one: setting it again would cut off a message being read out.
+        let title = p.0.tab.text();
+        if self.win.title().as_ref() != Some(&title) {
+            self.win.set_title(Some(&title));
+        }
     }
 
     fn show_star(&self, p: &Pane) {
@@ -235,11 +245,12 @@ impl App {
         } else {
             star.remove_css_class("on");
         }
-        star.set_tooltip_text(Some(if on {
+        let what = if on {
             "Remove this bookmark"
         } else {
             "Bookmark this folder"
-        }));
+        };
+        look::name(star, what);
     }
 
     fn toggle_bookmark(self: &Rc<Self>) {
@@ -352,6 +363,7 @@ impl App {
         // Not the scroll frame: it would never tell the menu its full size.
         pop.set_parent(&pane.0.root);
         pop.set_has_arrow(false);
+        look::spoken(&pop, "Actions");
         pop.set_halign(gtk::Align::Start);
         let (x, y) = at.unwrap_or((24.0, 48.0));
         let moved = pane.0.scroll.translate_coordinates(&pane.0.root, x, y);
@@ -484,6 +496,10 @@ impl App {
                         .map_or("File System".into(), |n| n.to_string_lossy());
                     p.0.tab.set_text(&name);
                     p.0.tab.set_tooltip_text(Some(&path.to_string_lossy()));
+                    p.speak_as(&format!("Files in {name}"));
+                    if let Some(tab) = p.0.tab.parent().and_then(|b| b.parent()) {
+                        look::spoken(&tab, &name);
+                    }
                     a.sync();
                 }
             }
@@ -506,6 +522,28 @@ impl App {
         share::drop_into(self, &pane.0.scroll, move |at| {
             Pane(p.upgrade()?).drop_place(at)
         });
+        // By itself GTK goes from row to row with Tab, so it would take forever to get out.
+        let tab = gtk::EventControllerKey::new();
+        tab.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let a = app.clone();
+        tab.connect_key_pressed(move |c, key, _, mods| {
+            use gtk::gdk::{Key, ModifierType as Mods};
+            let other = mods.intersects(Mods::CONTROL_MASK | Mods::ALT_MASK);
+            let (Some(a), Some(w)) = (a.upgrade(), c.widget()) else {
+                return glib::Propagation::Proceed;
+            };
+            match key {
+                Key::Tab | Key::KP_Tab if !other => a.leave_list(),
+                Key::ISO_Left_Tab if !other => {
+                    w.grab_focus();
+                    w.root()
+                        .map(|r| r.child_focus(gtk::DirectionType::TabBackward));
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        pane.0.scroll.add_controller(tab);
         let click = gtk::GestureClick::builder().button(3).build();
         let p = pane.clone();
         click.connect_pressed(move |_, _, x, y| {
@@ -539,7 +577,7 @@ impl App {
         b.add_css_class("tab-label");
         let x = look::button("fm-x-symbolic", "Close tab", "");
         x.set_valign(gtk::Align::Center);
-        b.append(&gtk::Image::from_icon_name("fm-folder-full-symbolic"));
+        b.append(&look::icon("fm-folder-full-symbolic"));
         b.append(&pane.0.tab);
         b.append(&x);
         let close = {
@@ -556,6 +594,16 @@ impl App {
         middle.connect_released(move |_, _, _, _| close());
         b.add_controller(middle);
         b
+    }
+
+    /// Tab in a file list: on to the right side, or from there back to the top.
+    fn leave_list(&self) {
+        let forward = gtk::DirectionType::TabForward;
+        if self.at.get() == 0 && self.is_dual() {
+            self.halves[1].book.child_focus(forward);
+        } else {
+            self.header.child_focus(forward);
+        }
     }
 
     /// The last tab on the left stays; closing the last on the right closes that pane.
@@ -853,7 +901,7 @@ impl App {
             .margin_start(8)
             .margin_end(8)
             .build();
-        e.set_tooltip_text(Some(title));
+        look::name(&e, title);
         d.content_area().append(&e);
         let app = self.clone();
         d.connect_response(move |d, r| {
@@ -979,8 +1027,7 @@ impl App {
         let shown = left || st.failed > 0 || (busy && self.card.root.is_visible());
         self.card.root.set_visible(shown);
         self.stop.set_visible(busy || left || st.failed > 0);
-        self.stop
-            .set_tooltip_text(Some(if busy || left { "Cancel" } else { "Dismiss" }));
+        look::name(&self.stop, if busy || left { "Cancel" } else { "Dismiss" });
         self.retry.set_visible(!busy && st.failed > 0);
         st
     }
@@ -993,7 +1040,7 @@ impl App {
             ("fm-play-symbolic", "Resume")
         };
         self.hold.set_icon_name(icon);
-        self.hold.set_tooltip_text(Some(tip));
+        look::name(&self.hold, tip);
     }
 
     fn hold_or_resume(self: &Rc<Self>) {
@@ -1206,6 +1253,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     };
     let status = gtk::Label::builder()
         .css_classes(["toast"])
+        .accessible_role(gtk::AccessibleRole::Alert)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::End)
         .wrap(true)
@@ -1232,6 +1280,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         bar: gtk::ProgressBar::new(),
         detail: line("small"),
     };
+    look::spoken(&card.bar, "Progress");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     row.append(&card.state);
     for b in [&retry, &hold, &stop] {
@@ -1341,7 +1390,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     state.use_prefs(p);
     let a = Rc::downgrade(&state);
     win.connect_is_active_notify(move |w| {
-        if let Some(a) = a.upgrade().filter(|_| w.is_active()) {
+        if !w.is_active() {
+            // On the way back it should be called by its title, not by the last message.
+            look::spoken(w, &w.title().unwrap_or_default());
+        } else if let Some(a) = a.upgrade() {
             a.check_prefs();
         }
     });
@@ -1412,7 +1464,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     let split = gtk::Paned::builder()
         .start_child(&side_box)
         .end_child(&over)
-        .position(210)
+        .position((210.0 * look::text_scale(&side_box)) as i32)
         .resize_start_child(false)
         .shrink_start_child(false)
         .build();

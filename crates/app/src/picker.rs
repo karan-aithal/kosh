@@ -1,4 +1,5 @@
 //! A small window with a search box and a list: Ctrl+K and the command palette use it.
+use crate::look;
 use gtk::{glib, prelude::*};
 use std::rc::Rc;
 
@@ -20,9 +21,10 @@ pub fn open(
         .default_height(380)
         .build();
     let entry = gtk::SearchEntry::new();
-    entry.set_tooltip_text(Some(hint));
+    look::name(&entry, hint);
     let list = gtk::ListBox::new();
     list.add_css_class("picker");
+    look::spoken(&list, "Results");
     let boxed = gtk::Box::new(gtk::Orientation::Vertical, 6);
     boxed.set_margin_top(8);
     boxed.set_margin_bottom(8);
@@ -35,6 +37,16 @@ pub fn open(
         .build();
     boxed.append(&scroll);
     win.set_child(Some(&boxed));
+
+    // The cursor stays in the entry, so its name says which result Enter would take.
+    let (e, hint) = (entry.clone(), hint.to_owned());
+    list.connect_row_selected(move |_, r| {
+        let words = r.and_then(|r| r.child()?.first_child().and_downcast::<gtk::Label>());
+        look::spoken(
+            &e,
+            &words.map_or_else(|| format!("{hint}. Nothing found"), |w| w.text().into()),
+        );
+    });
 
     let l = list.clone();
     let fill = move |q: &str| {

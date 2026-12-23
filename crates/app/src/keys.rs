@@ -280,7 +280,9 @@ impl Editor {
         self.wanted.take();
         self.take.set_visible(false);
         for (i, b) in self.buttons.iter().enumerate() {
-            b.set_label(&pretty(self.app.keys.borrow().get(i)));
+            let key = pretty(self.app.keys.borrow().get(i));
+            b.set_label(&key);
+            crate::look::spoken(b, &format!("{}: {key}", ACTIONS[i].what));
         }
         self.note.set_text(note);
     }
@@ -290,6 +292,7 @@ impl Editor {
             "Press the new keys. Escape keeps the old ones, Backspace leaves it without a key.",
         );
         self.buttons[i].set_label("Press keys…");
+        crate::look::spoken(&self.buttons[i], "Press the new keys");
         self.waiting.set(Some(i));
     }
 
@@ -359,6 +362,7 @@ pub fn open(app: &Rc<App>) {
         .build();
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
+    crate::look::spoken(&list, "Actions and their keys");
     let add = |what: &str, key: &gtk::Widget| {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row.append(
@@ -397,7 +401,7 @@ pub fn open(app: &Rc<App>) {
         .build();
     let take = gtk::Button::with_label("Use it here");
     let reset = gtk::Button::with_label("Reset all");
-    reset.set_tooltip_text(Some("Give every action its original key"));
+    crate::look::name(&reset, "Reset all: give every action its original key");
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bottom.append(&note);
     bottom.append(&take);

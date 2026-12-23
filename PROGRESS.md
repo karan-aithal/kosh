@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-25.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-26.
 
 | Task | State |
 |---|---|
@@ -26,7 +26,7 @@
 | P1-21 | done; short test on X11 passed 2026-12-23, the rest is in "Tests moved to the end" |
 | P1-22 | done; tried once by hand on a small folder, the rest is in "Tests moved to the end". Not undoable |
 | P1-24 | done for the settings that exist: colours, row height, folders first, hidden files, ask before trash. Others come with their features. Keys stay in their own file |
-| P1-25 | not started |
+| P1-25 | done as far as GTK 4.6 allows; tried with Orca 42 (text output, no sound), high contrast, double text size. One `unsafe` call, see `look::spoken` |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
 | P1-26 | default app only |
 
@@ -240,6 +240,14 @@ Refresh now swaps the rows once and keeps the selection (found by the test above
 P1-22, properties. Seen working once: details, mixed boxes, recursive change of 4 items with links skipped, all three checksums equal to the system tools. Still open:
 - Unit tests for `ops::count` and `ops::change`: links to outside, items swapped while running, other owners, FAT, other drives inside, setuid kept, taking away one's own access, very deep folders.
 - Box to compare a checksum, big file, closing the window halfway, a file that changes meanwhile, a link, a pipe, `/`, 500,000 selected files.
+
+P1-25, accessibility. Orca read out: rows with name, type, size, date and position; buttons, tabs, settings, messages, the chosen result in Ctrl+K and the command list. Tab leaves the list. Still open:
+- A person who uses a screen reader. Orca with real speech, on Wayland, with live updates, in 500,000 files; Properties and dialogs; the card of a running job.
+- Naming each row costs about 2 ms per jump, 3 ms at the first screen and 5 MB (3 alternating runs, 500,000 files, against 43fb9ba): now first screen 36 ms, jump p95 17-18 ms (limit 25), memory 148 MB empty (limit 150), 193 MB loaded. The jump was 10 ms before the new look.
+- Icons do not grow with the text. With large text only the name column may fit. The Drop Stack needs a mouse.
+- Column titles cannot be reached by keyboard; the "Sort by" button can.
+- Switching to high contrast or another text size while running.
+- A row index is no longer worked out from the row height (names with a line break could make a click or drag hit another file). One drag in a scrolled list of 60 such names was right; right click and dropping on such rows not tried.
 
 P1-24, settings. Unit test passes: broken file kept, wrong values fall back alone, comments and unknown keys kept. Seen working: window, start with a broken file, start with changed settings, edits to the file picked up when the window comes to the front. Still open:
 - Choosing colours and row height by hand in the window; `settings.toml` as a link; read-only or full drive; many quick changes; high-contrast theme.

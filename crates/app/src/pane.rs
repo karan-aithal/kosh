@@ -64,12 +64,18 @@ fn text_column(title: &str, width: i32, model: &FileModel, text: Text) -> gtk::C
 
 fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
     let f = gtk::SignalListItemFactory::new();
-    f.connect_setup(|_, it| {
+    let model = model.downgrade();
+    let m = model.clone();
+    f.connect_setup(move |_, it| {
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        b.append(&gtk::Image::new());
+        b.append(&look::icon(""));
+        let m = m.clone();
         // Every other row is tinted. The position changes when rows come and go above.
         if let Some(it) = it.downcast_ref::<gtk::ListItem>() {
-            it.connect_position_notify(|it| {
+            it.connect_position_notify(move |it| {
+                if let (Some(cell), Some(m)) = (it.child(), m.upgrade()) {
+                    mark_row(&cell, &m, it.position());
+                }
                 let row = it.child().and_then(|c| c.parent()?.parent());
                 if let Some(row) =
                     row.filter(|r| r.has_css_class("odd") != (it.position() % 2 == 1))
@@ -92,7 +98,6 @@ fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
             .unwrap()
             .set_child(Some(&b));
     });
-    let model = model.downgrade();
     f.connect_bind(move |_, it| {
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();
         let (Some(m), Some(row), Some(b)) = (
@@ -114,6 +119,8 @@ fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
         img.set_css_classes(&["kind", icon]);
         // set_text, never set_markup: file names are untrusted.
         label.set_text(&String::from_utf8_lossy(l.name(row.index())));
+        drop(l);
+        mark_row(b.upcast_ref(), &m, it.position());
     });
     let c = gtk::ColumnViewColumn::new(Some("Name"), Some(f));
     c.set_expand(true);
@@ -233,10 +240,47 @@ pub struct Inner {
 #[derive(Clone)]
 pub struct Pane(pub Rc<Inner>);
 
-/// GTK 4.6 has no Rust accessible-label API (it needs the 4.10 feature, which
-/// Ubuntu 22.04 lacks), so the tooltip is what a screen reader gets for now.
-fn label(w: &impl IsA<gtk::Widget>, text: &str) {
-    w.set_tooltip_text(Some(text));
+/// "notes.md, Text, 2 kB, changed yesterday 14:05, 2 of 214": a row for a screen reader.
+fn row_words(l: &listing::Listing, i: usize) -> String {
+    let (row, name) = (l.row(i), String::from_utf8_lossy(l.name(i)));
+    let mut s = format!("{name}, {}", listing::kind(l.name(i), row.is_dir).0);
+    if !row.is_dir {
+        s += &format!(", {}", glib::format_size(row.size));
+    }
+    let at = glib::DateTime::from_unix_local(row.mtime);
+    if let (Ok(at), Ok(now)) = (at, glib::DateTime::now_local()) {
+        let same = |d: Result<glib::DateTime, _>| d.is_ok_and(|d| d.ymd() == at.ymd());
+        let day = if same(Ok(now.clone())) {
+            "today %H:%M"
+        } else if same(now.add_days(-1)) {
+            "yesterday %H:%M"
+        } else {
+            "%e %B %Y"
+        };
+        s += &format!(", changed {}", at.format(day).unwrap_or_default().trim());
+    }
+    s + &format!(", {} of {}", i + 1, l.len())
+}
+
+/// Tells the row around a name cell which file it stands for. The position is kept as the
+/// name of the cell: a row widget does not know its own.
+fn mark_row(cell: &gtk::Widget, model: &FileModel, i: u32) {
+    cell.set_widget_name(&i.to_string());
+    let l = model.list();
+    if let Some(row) = cell
+        .parent()
+        .and_then(|c| c.parent())
+        .filter(|_| (i as usize) < l.len())
+    {
+        look::spoken(&row, &row_words(&l, i as usize));
+    }
+}
+
+/// The name cell of a row, and the position `mark_row` left there.
+fn cell_of(row: &gtk::Widget) -> Option<(gtk::Widget, u32)> {
+    let cell = row.first_child()?.first_child()?;
+    let i = cell.widget_name().parse().ok()?;
+    Some((cell, i))
 }
 
 impl Pane {
@@ -294,7 +338,7 @@ impl Pane {
         let star = look::button("fm-star-symbolic", "Bookmark this folder", "win.bookmark");
         star.add_css_class("star");
         let addr = gtk::Entry::builder().hexpand(true).build();
-        label(&addr, "Address");
+        look::name(&addr, "Address");
         let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let crumb_scroll = gtk::ScrolledWindow::builder()
             .child(&crumbs)
@@ -305,20 +349,32 @@ impl Pane {
         crumb_scroll.set_tooltip_text(Some("Click the empty part to type an address"));
         // Names matter most: a narrow view gives up the type first, then the date.
         let columns = view.columns();
-        scroll.hadjustment().connect_page_size_notify(move |a| {
-            let (width, columns) = (a.page_size(), columns.clone());
+        let (a, w) = (scroll.hadjustment(), view.downgrade());
+        let fit = move || {
+            let (a, w, columns) = (a.clone(), w.clone(), columns.clone());
             // Later, because this runs in the middle of laying out.
             glib::idle_add_local_once(move || {
-                for (i, least, wide) in [(2, 600.0, 120), (3, 440.0, 160)] {
+                let Some(w) = w.upgrade() else { return };
+                // Larger text needs wider columns.
+                let scale = look::text_scale(&w);
+                for (i, least, wide) in [(1, 300.0, 100.0), (2, 600.0, 120.0), (3, 440.0, 160.0)] {
                     let c = columns.item(i).and_downcast::<gtk::ColumnViewColumn>();
-                    if let Some(c) = c.filter(|c| c.is_visible() != (width >= least)) {
-                        c.set_visible(width >= least);
+                    if let Some(c) = c {
+                        let show = a.page_size() >= least * scale;
+                        c.set_visible(show);
                         // GTK 4.6 keeps the width of a hidden column reserved.
-                        c.set_fixed_width(if width >= least { wide } else { 0 });
+                        c.set_fixed_width(if show { (wide * scale) as i32 } else { 0 });
                     }
                 }
             });
-        });
+        };
+        let f = fit.clone();
+        scroll.hadjustment().connect_page_size_notify(move |_| f());
+        if let Some(s) = gtk::Settings::default() {
+            let f = fit.clone();
+            s.connect_gtk_xft_dpi_notify(move |_| f());
+            s.connect_gtk_font_name_notify(move |_| fit());
+        }
         // A long path shows its end, which is where you are.
         crumb_scroll
             .hadjustment()
@@ -341,7 +397,7 @@ impl Pane {
             bar.append(w);
         }
         let search = gtk::SearchEntry::new();
-        label(&search, "Filter this folder");
+        look::name(&search, "Filter this folder");
         let search_bar = gtk::SearchBar::new();
         search_bar.set_child(Some(&search));
         search_bar.connect_entry(&search);
@@ -378,6 +434,7 @@ impl Pane {
             .build();
         let not_live = gtk::Label::builder()
             .label("Not updating by itself, F5 refreshes")
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .visible(false)
             .build();
         let foot_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -553,6 +610,13 @@ impl Pane {
             self.0.scroll.grab_focus();
         }
     }
+    /// The name of the list for screen readers. The focus is on the inner list.
+    pub fn speak_as(&self, name: &str) {
+        look::spoken(&self.0.view, name);
+        if let Some(rows) = self.0.view.last_child() {
+            look::spoken(&rows, name);
+        }
+    }
     pub fn focus_address(&self) {
         self.0.place.set_visible_child_name("entry");
         self.0.addr.grab_focus();
@@ -577,7 +641,15 @@ impl Pane {
             };
             p.0.counting.set(false);
             p.show_state();
-            p.0.foot.set_text(&p.summary());
+            p.0.foot.set_text(&p.summary().replace('\n', " "));
+            // "2 of 214" is out of date in rows that stayed where they were.
+            let mut row = p.0.view.last_child().and_then(|r| r.first_child());
+            while let Some(r) = row {
+                if let Some((cell, i)) = cell_of(&r) {
+                    mark_row(&cell, &p.0.model, i);
+                }
+                row = r.next_sibling();
+            }
         });
     }
 
@@ -647,14 +719,14 @@ impl Pane {
         let rows = self.0.view.last_child()?;
         let (_, y) = self.0.scroll.translate_coordinates(&rows, x, y)?;
         let mut child = rows.first_child();
-        let height = f64::from(child.as_ref()?.height());
-        if y < 0.0 || height == 0.0 {
-            return None;
+        if y < 0.0 {
+            return None; // the column titles
         }
-        let i = ((self.0.scroll.vadjustment().value() + y) / height) as u32;
         while let Some(c) = child {
             let (_, top) = c.translate_coordinates(&rows, 0.0, 0.0)?;
-            if c.is_mapped() && (top..top + height).contains(&y) {
+            // Not worked out from the height: a name with a line break makes a taller row.
+            if c.is_mapped() && (top..top + f64::from(c.height())).contains(&y) {
+                let (_, i) = cell_of(&c)?;
                 return (i < self.0.model.n_items()).then_some((i, c));
             }
             child = c.next_sibling();
@@ -790,7 +862,7 @@ impl Pane {
                 Some(n) => n.to_string_lossy(),
             };
             if i > 0 {
-                let sep = gtk::Image::from_icon_name("fm-chevron-right-symbolic");
+                let sep = look::icon("fm-chevron-right-symbolic");
                 sep.add_css_class("sep");
                 sep.set_pixel_size(14);
                 self.0.crumbs.append(&sep);
@@ -808,10 +880,11 @@ impl Pane {
                 _ => None,
             };
             if let Some(icon) = icon {
-                inside.append(&gtk::Image::from_icon_name(icon));
+                inside.append(&look::icon(icon));
             }
             inside.append(&text);
             let b = gtk::Button::builder().child(&inside).build();
+            look::spoken(&b, &format!("Go to {name}"));
             b.add_css_class("flat");
             if i + 1 == parts.len() {
                 b.add_css_class("here");

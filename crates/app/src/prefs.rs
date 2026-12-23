@@ -333,18 +333,20 @@ pub fn open(app: &Rc<App>) {
             .build();
         control.set_halign(gtk::Align::End);
         control.set_valign(gtk::Align::Center);
-        control.set_tooltip_text(Some(text));
+        look::name(control, text);
+        if control.is::<gtk::DropDown>() {
+            if let Some(inner) = control.first_child() {
+                look::spoken(&inner, text); // this part takes the focus
+            }
+        }
         grid.attach(&l, 0, y, 1, 1);
         grid.attach(control, 1, y, 1, 1);
     };
     let now = *app.prefs.borrow();
     let mut y = 0;
-    for (i, (key, what, values)) in PICKS.iter().enumerate() {
+    for (i, (_, what, values)) in PICKS.iter().enumerate() {
         let d = gtk::DropDown::from_strings(&values.map(|v| v.1));
         d.set_selected(now.picks[i] as u32);
-        if *key == "theme" && !look::own_colours() {
-            d.set_sensitive(false); // a high-contrast desktop theme is left alone
-        }
         label(what, y, d.upcast_ref());
         let app = Rc::downgrade(app);
         d.connect_selected_notify(move |d| {

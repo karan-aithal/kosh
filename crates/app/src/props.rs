@@ -1,6 +1,6 @@
 //! Alt+Enter: details, permissions and checksums. Everything slow runs off the UI thread and
 //! stops when the window closes, except a permission change, which is finished and reported.
-use crate::App;
+use crate::{look::name as look_name, App};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::Cell,
@@ -310,8 +310,8 @@ fn permissions(
                 .inconsistent((facts.all ^ facts.any) & bit != 0)
                 .halign(gtk::Align::Center)
                 .sensitive(facts.mine)
-                .tooltip_text(format!("{who}: {what}"))
                 .build();
+            look_name(&b, &format!("{who}: {what}"));
             grid.attach(&b, x as i32 + 1, y as i32 + 1, 1, 1);
             boxes.push((b, bit));
         }
@@ -584,7 +584,7 @@ fn show_sums(page: &gtk::Box, found: Vec<String>) {
     let entry = gtk::Entry::builder()
         .placeholder_text("Paste a checksum here to compare")
         .build();
-    entry.set_tooltip_text(Some("Checksum to compare with"));
+    look_name(&entry, "Checksum to compare with");
     let verdict = text("");
     page.append(&entry);
     page.append(&verdict);

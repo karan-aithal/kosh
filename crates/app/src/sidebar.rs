@@ -30,11 +30,18 @@ pub async fn free_space(path: &Path) -> Option<u64> {
     (size > 0).then(|| info.attribute_uint64("filesystem::free"))
 }
 
+/// Names the list row around `inside`.
+fn speak(inside: &gtk::Box, text: &str) {
+    if let Some(row) = inside.parent() {
+        look::spoken(&row, text);
+    }
+}
+
 impl Sidebar {
     pub fn new() -> Self {
         let list = gtk::ListBox::new();
         list.add_css_class("sidebar");
-        list.set_tooltip_text(Some("Places"));
+        look::spoken(&list, "Places");
         let bookmarks = std::fs::read(data_dir().join("bookmarks"))
             .unwrap_or_default()
             .split(|&b| b == 0)
@@ -90,7 +97,7 @@ impl Sidebar {
     /// Adds a row. The returned label is for a second, smaller line; it starts hidden.
     fn row(&self, icon: &str, name: &str, t: Target) -> (gtk::Box, gtk::Label) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        row.append(&gtk::Image::from_icon_name(icon));
+        row.append(&look::icon(icon));
         let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
         words.set_hexpand(true);
         words.set_valign(gtk::Align::Center);
@@ -108,15 +115,19 @@ impl Sidebar {
         words.append(&small);
         row.append(&words);
         self.list.append(&row);
+        speak(&row, name);
         self.targets.borrow_mut().push(t);
         (row, small)
     }
 
     fn drive(&self, icon: &str, name: &str, path: PathBuf) -> gtk::Box {
         let (row, small) = self.row(icon, name, Target::Path(path.clone()));
+        let (line, name) = (row.clone(), name.to_owned());
         glib::spawn_future_local(async move {
             if let Some(free) = free_space(&path).await {
-                small.set_text(&format!("{} free", glib::format_size(free)));
+                let free = format!("{} free", glib::format_size(free));
+                speak(&line, &format!("{name}, {free}"));
+                small.set_text(&free);
                 small.set_visible(true);
             }
         });
@@ -182,11 +193,12 @@ impl Sidebar {
         for v in mon.volumes() {
             if v.get_mount().is_none() && v.can_mount() {
                 let name = v.name().to_string();
-                let (_, small) = self.row(
+                let (row, small) = self.row(
                     "fm-hard-drive-symbolic",
                     &name,
                     Target::Volume(name.clone(), v),
                 );
+                speak(&row, &format!("{name}, not mounted"));
                 small.set_text("Not mounted");
                 small.set_visible(true);
             }
@@ -250,7 +262,7 @@ pub fn shelf() -> gtk::Box {
         "",
     );
     clear.set_valign(gtk::Align::Center);
-    row.append(&gtk::Image::from_icon_name("fm-layers-symbolic"));
+    row.append(&look::icon("fm-layers-symbolic"));
     row.append(&words);
     row.append(&clear);
 
