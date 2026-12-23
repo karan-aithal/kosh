@@ -872,6 +872,11 @@ impl Pane {
             None if !st.query.is_empty() => {
                 (format!("No names match “{}”", st.query), "Clear filter")
             }
+            // The line above the list says what is wrong with it.
+            None if self.0.find.get().is_some_and(|f| f.is_wrong()) => (
+                "This search could not be started".into(),
+                "Close the search",
+            ),
             None if st.results.is_some() => ("Nothing was found".into(), "Close the search"),
             None if self.0.model.list().total() > 0 => (
                 "Everything in this folder is hidden".into(),
@@ -1344,7 +1349,7 @@ impl Pane {
                 Go::To(i) => st.visited.get(i).and_then(|v| v.search.clone()),
                 _ => None,
             };
-            q.filter(|q| !q.text.is_empty())
+            q.filter(search::Query::asks)
         };
         let looked = Arc::new(AtomicU64::new(0));
         if let Some(l) = self.0.lines.get() {

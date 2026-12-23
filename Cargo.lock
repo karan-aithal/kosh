@@ -913,6 +913,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "jiff",
  "listing",
  "regex",
  "rustix",

@@ -45,6 +45,11 @@ pub(crate) fn rank(name: &[u8]) -> u8 {
     map.get(&*low).copied().unwrap_or(FILE)
 }
 
+/// Every word `kind` can answer.
+pub fn kinds() -> impl Iterator<Item = &'static str> {
+    std::iter::once("Folder").chain(KINDS.iter().map(|k| k.0))
+}
+
 /// The words and the icon name for a row.
 pub fn kind(name: &[u8], is_dir: bool) -> (&'static str, &'static str) {
     if is_dir {

@@ -104,7 +104,7 @@ impl Pane {
         let had = {
             let mut st = self.0.state.borrow_mut();
             // Also when the first hits are still being looked for.
-            let running = st.search.take().is_some_and(|q| !q.text.is_empty());
+            let running = st.search.take().is_some_and(|q| q.asks());
             running || st.results.is_some()
         };
         self.leave_search();
@@ -129,7 +129,7 @@ impl Pane {
         {
             let mut st = self.0.state.borrow_mut();
             let q = find.query(st.hidden);
-            let same = |a: &search::Query| *a == q || a.text.is_empty() && q.text.is_empty();
+            let same = |a: &search::Query| *a == q || !a.asks() && !q.asks();
             // Closed meanwhile: the box tells a little late.
             if st.search.is_none() || st.search.as_ref().is_some_and(same) {
                 return;

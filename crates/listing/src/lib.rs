@@ -88,7 +88,7 @@ mod kind;
 mod natural;
 mod watch;
 pub use jump::Jump;
-pub use kind::kind;
+pub use kind::{kind, kinds};
 pub use natural::cmp as natural_cmp;
 pub use watch::{watch, Watch};
 

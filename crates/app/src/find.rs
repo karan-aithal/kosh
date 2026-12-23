@@ -22,11 +22,25 @@ pub struct Find {
     accents: gtk::CheckButton,
     drives: gtk::CheckButton,
     excluded: gtk::Entry,
+    /// The first line means any kind.
+    kind: gtk::DropDown,
+    /// In the order of `LIMITS`.
+    limits: [gtk::Entry; 5],
     report: RefCell<Option<Report>>,
     /// Being set by the program, not by the user.
     setting: Cell<bool>,
     changed: Box<dyn Fn()>,
 }
+
+/// What it is called for screen readers, what stands in it as an example, and what comes before
+/// the typed words when it is shown as active.
+const LIMITS: [(&str, &str, &str); 5] = [
+    ("File endings", "pdf, txt", "Ending in"),
+    ("Smallest size", "10 MB", "At least"),
+    ("Largest size", "2 GB", "At most"),
+    ("Changed since", "7 days", "Changed since"),
+    ("Changed until", "2026-12-31", "Changed until"),
+];
 
 impl Find {
     /// `changed` runs when anything about the search was changed by the user.
@@ -44,6 +58,40 @@ impl Find {
             options.append(&c);
             c
         };
+        let grid = gtk::Grid::builder()
+            .row_spacing(6)
+            .column_spacing(8)
+            .margin_bottom(6)
+            .build();
+        let label = |text: &str, x, y| {
+            let l = gtk::Label::builder().label(text).xalign(0.0).build();
+            grid.attach(&l, x, y, 1, 1);
+        };
+        let kinds: Vec<&str> = std::iter::once("Any").chain(listing::kinds()).collect();
+        let kind = gtk::DropDown::from_strings(&kinds);
+        look::spoken(&kind, "Kind of file");
+        label("Kind", 0, 0);
+        grid.attach(&kind, 1, 0, 3, 1);
+        let limits = LIMITS.map(|(name, example, _)| {
+            let e = gtk::Entry::builder()
+                .placeholder_text(example)
+                .width_chars(11)
+                .max_width_chars(11)
+                .hexpand(true)
+                .build();
+            look::spoken(&e, name);
+            e
+        });
+        for (y, text) in [(1, "Endings"), (2, "Size from"), (3, "Changed from")] {
+            label(text, 0, y);
+        }
+        grid.attach(&limits[0], 1, 1, 3, 1);
+        for (i, y) in [(1, 2), (3, 3)] {
+            grid.attach(&limits[i], 1, y, 1, 1);
+            label("to", 2, y);
+            grid.attach(&limits[i + 1], 3, y, 1, 1);
+        }
+        options.append(&grid);
         let case = check("Upper and lower case are different");
         let accents = check("Accents matter (é is not e)");
         let regex = check("Regular expression");
@@ -126,6 +174,8 @@ impl Find {
             accents,
             drives,
             excluded,
+            kind,
+            limits,
             report: RefCell::default(),
             setting: Cell::new(false),
             changed: Box::new(changed),
@@ -152,12 +202,16 @@ impl Find {
             c.connect_toggled(move |_| t());
         }
         // When done with it, not at every letter: half a name would let folders in.
+        for e in f.limits.iter().chain([&f.excluded]) {
+            let t = tell(&f);
+            e.connect_activate(move |_| t());
+            let left = gtk::EventControllerFocus::new();
+            let t = tell(&f);
+            left.connect_leave(move |_| t());
+            e.add_controller(left);
+        }
         let t = tell(&f);
-        f.excluded.connect_activate(move |_| t());
-        let left = gtk::EventControllerFocus::new();
-        let t = tell(&f);
-        left.connect_leave(move |_| t());
-        f.excluded.add_controller(left);
+        f.kind.connect_selected_notify(move |_| t());
         let g = Rc::downgrade(&f);
         f.skipped.connect_clicked(move |b| {
             if let Some(f) = g.upgrade() {
@@ -171,6 +225,8 @@ impl Find {
     pub fn query(&self, hidden: bool) -> Query {
         let (excluded, text) = (self.excluded.text(), self.entry.text());
         let inside = self.inside.is_active();
+        let typed = |e: &gtk::Entry| e.text().trim().to_owned();
+        let [endings, least, most, since, until] = self.limits.each_ref().map(typed);
         let names = excluded.split(',').map(str::trim);
         Query {
             // In a file a space before a word can matter.
@@ -187,6 +243,15 @@ impl Find {
             hidden,
             other_drives: self.drives.is_active(),
             excluded: names.filter(|n| !n.is_empty()).map(Into::into).collect(),
+            kind: match self.kind.selected() as usize {
+                0 => String::new(),
+                i => listing::kinds().nth(i - 1).unwrap_or_default().into(),
+            },
+            endings,
+            least,
+            most,
+            since,
+            until,
         }
     }
 
@@ -203,6 +268,12 @@ impl Find {
         self.set_inside(q.inside);
         self.drives.set_active(q.other_drives);
         self.excluded.set_text(&q.excluded.join(", "));
+        let kind = listing::kinds().position(|k| k == q.kind);
+        self.kind.set_selected(kind.map_or(0, |i| i as u32 + 1));
+        let typed = [&q.endings, &q.least, &q.most, &q.since, &q.until];
+        for (e, text) in self.limits.iter().zip(typed) {
+            e.set_text(text);
+        }
         self.setting.set(false);
         self.show_mode();
         self.show_chips();
@@ -248,6 +319,22 @@ impl Find {
             button.connect_clicked(move |_| off());
             self.chips.append(&button);
         };
+        let q = self.query(false);
+        if !q.kind.is_empty() {
+            let k = self.kind.clone();
+            chip(&q.kind, Box::new(move || k.set_selected(0)));
+        }
+        for (e, (_, _, what)) in self.limits.iter().zip(LIMITS) {
+            let text = e.text();
+            if !text.trim().is_empty() {
+                let e = e.clone();
+                let off = move || {
+                    e.set_text("");
+                    e.emit_activate();
+                };
+                chip(&format!("{what} {}", text.trim()), Box::new(off));
+            }
+        }
         for (c, text) in [
             (&self.case, "Exact case"),
             (&self.accents, "Accents matter"),
@@ -259,7 +346,7 @@ impl Find {
                 chip(text, Box::new(move || c.set_active(false)));
             }
         }
-        for name in self.query(false).excluded {
+        for name in q.excluded {
             let e = self.excluded.clone();
             let text = format!("Not in {name}");
             let off = move || {
@@ -288,13 +375,18 @@ impl Find {
         });
     }
 
+    /// What was typed could not be understood.
+    pub fn is_wrong(&self) -> bool {
+        self.entry.has_css_class("error")
+    }
+
     /// How it ended, or nothing at all when there is no search.
     pub fn ended(&self, r: Option<Result<Report, String>>) {
         self.stop.set_visible(false);
         self.entry.remove_css_class("error");
         let (text, report) = match r {
             None if self.inside.is_active() => ("Type a part of the text".into(), None),
-            None => ("Type part of a name".into(), None),
+            None => ("Type part of a name, or choose filters".into(), None),
             Some(Err(e)) => {
                 self.entry.add_css_class("error");
                 (e, None)

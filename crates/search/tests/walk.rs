@@ -165,3 +165,65 @@ fn looks_inside_files() {
     let e = find(&t.0, &bad, &go, &AtomicU64::new(0), |_| true).unwrap_err();
     assert!(e.starts_with("This regular expression is not valid"), "{e}");
 }
+
+#[test]
+fn kind_ending_size_and_date_limit_the_hits() {
+    let t = Tree::new("limits");
+    let put = |name: &str, len: usize, days: u64| {
+        let f = fs::File::create(t.0.join(name)).unwrap();
+        f.set_len(len as u64).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400);
+        f.set_modified(then).unwrap();
+    };
+    put("a/new.PDF", 5_000_000, 1);
+    put("a/old.pdf", 100, 40);
+    put("film.mkv", 2_000_000, 40);
+    fs::create_dir(t.0.join("dir.pdf")).unwrap();
+    let q = || Query {
+        excluded: vec![],
+        ..Query::default()
+    };
+    let is = |set: &dyn Fn(&mut Query), want: &[&str]| {
+        let mut q = q();
+        set(&mut q);
+        let want = want.iter().map(|s| s.as_bytes().to_vec()).collect();
+        assert_eq!(run(&t.0, &q).0, want, "{q:?}");
+    };
+    let (new, old, film) = ("a/new.PDF", "a/old.pdf", "film.mkv");
+    is(&|_| {}, &[]); // nothing asked for
+    is(&|q| q.endings = "pdf".into(), &[new, old]);
+    is(&|q| q.kind = "Video".into(), &[film]);
+    is(
+        &|q| q.kind = "Folder".into(),
+        &[
+            "a",
+            "a/b",
+            "a/b/c",
+            "dir.pdf",
+            "node_modules",
+            "node_modules/m",
+        ],
+    );
+    is(&|q| q.least = "1 MB".into(), &[new, film]);
+    is(&|q| q.until = "30 days".into(), &[old, film]);
+    is(
+        &|q| (q.least, q.most) = ("1 MB".into(), "2 MB".into()),
+        &[film],
+    );
+    is(
+        &|q| (q.since, q.endings) = ("2 days".into(), "pdf mkv".into()),
+        &[new],
+    );
+    is(
+        &|q| (q.text, q.endings) = ("o".into(), "pdf".into()),
+        &[old],
+    );
+    // The other files are not even read.
+    let mut x = q();
+    (x.text, x.inside, x.endings, x.most) = ("x".into(), true, "txt".into(), "1 b".into());
+    let (found, r) = run(&t.0, &x);
+    assert_eq!((found.len(), r.looked, r.not_text), (2, 2, 0));
+    x.since = "soon".into();
+    let go = AtomicBool::new(false);
+    assert!(find(&t.0, &x, &go, &AtomicU64::new(0), |_| true).is_err());
+}

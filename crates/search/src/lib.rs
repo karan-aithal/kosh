@@ -1,6 +1,7 @@
 //! Finds files by name or by what is in them, below a folder. No GTK here, so it can be tested alone.
 //! The hits are handed over as a `Listing` whose names are paths below that folder.
 mod inside;
+mod limits;
 mod name;
 pub use inside::{lines, Line};
 use inside::{Inside, Look};
@@ -43,6 +44,36 @@ pub struct Query {
     pub other_drives: bool,
     /// Folders with these names are not entered.
     pub excluded: Vec<String>,
+    /// One of `listing::kinds`, or empty for all. The ones below are what the user typed, and
+    /// empty if nothing.
+    pub kind: String,
+    /// "pdf, txt"
+    pub endings: String,
+    /// "10 MB"
+    pub least: String,
+    pub most: String,
+    /// "2026-12-31" or "7 days"
+    pub since: String,
+    pub until: String,
+}
+
+impl Query {
+    /// There is something to look for. Without a name, a kind or a date is enough.
+    pub fn asks(&self) -> bool {
+        !self.text.is_empty() || !self.inside && self.limited()
+    }
+
+    fn limited(&self) -> bool {
+        let all = [
+            &self.kind,
+            &self.endings,
+            &self.least,
+            &self.most,
+            &self.since,
+            &self.until,
+        ];
+        all.iter().any(|t| !t.trim().is_empty())
+    }
 }
 
 impl Default for Query {
@@ -57,6 +88,12 @@ impl Default for Query {
             hidden: false,
             other_drives: false,
             excluded: vec![".git".into(), "node_modules".into()],
+            kind: String::new(),
+            endings: String::new(),
+            least: String::new(),
+            most: String::new(),
+            since: String::new(),
+            until: String::new(),
         }
     }
 }
@@ -129,6 +166,8 @@ pub fn up_to(
     // Exactly one of the two.
     let wanted = (!q.inside).then(|| Matcher::new(q)).transpose()?;
     let inside = q.inside.then(|| Inside::new(q, false)).transpose()?;
+    let limits = limits::Limits::new(q, &jiff::ZonedDateTime::now())?;
+    let any_name = q.text.is_empty() && q.asks();
     if is_system(root) {
         return Err("The system's own folders /proc, /sys and /dev are not searched".into());
     }
@@ -172,12 +211,17 @@ pub fn up_to(
             return WalkState::Skip;
         }
         let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+        let fits = limits.name(name, e.file_type());
         let hit = match inside {
             None => {
                 looked.fetch_add(1, Relaxed);
-                wanted.as_ref().is_some_and(|w| w.matches(name))
+                fits && (any_name || wanted.as_ref().is_some_and(|w| w.matches(name)))
             }
-            Some(inside) if e.file_type().is_some_and(|t| t.is_file()) => {
+            Some(inside) if fits && e.file_type().is_some_and(|t| t.is_file()) => {
+                // Before reading: this is what makes a search with limits quick.
+                if limits.needs_file() && !path.symlink_metadata().is_ok_and(|m| limits.file(&m)) {
+                    return WalkState::Continue;
+                }
                 let found = inside.look(path, [cancel, &stop]);
                 // Also what came of a file that was not read to its end does not count.
                 if cancel.load(Relaxed) || stop.load(Relaxed) {
@@ -197,7 +241,7 @@ pub fn up_to(
         };
         if hit {
             // Gone since its name was read: not a hit any more.
-            if let Ok(m) = path.symlink_metadata() {
+            if let Some(m) = path.symlink_metadata().ok().filter(|m| limits.file(m)) {
                 let below = path.strip_prefix(root).unwrap_or(path);
                 let below = below.as_os_str().as_bytes().to_vec();
                 if tx

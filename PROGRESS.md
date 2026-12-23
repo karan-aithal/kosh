@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** the rest of P2-04 (kind, extension, size, date).
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** P2-03, go to file.
 
 | Task | State |
 |---|---|
@@ -31,7 +31,7 @@
 | P1-26 | done; tried with stand-in programs and six odd names. The real `gnome-terminal` was not started |
 | P2-01 | done; time to the first hit and frames with 100,000 hits not measured |
 | P2-02 | done, table test in `crates/search/src/name.rs` |
-| P2-04 | in part: hidden, excluded folders, subfolders, other drives, case, accents. Kind, extension, size, date are missing |
+| P2-04 | done, see "Search filters (P2-04)" at the end |
 | P2-05 | done, see "Search inside files (P2-05)" at the end |
 | P2-06 | in part: flat list, and the matching lines of the selected file with the matches marked. Tree is missing |
 | P2-07 | done for names and contents |
@@ -390,3 +390,9 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Ctrl+Shift+F, or "Inside files" in the search bar. `crates/app/src/lines.rs`: below the hits, the first 500 matching lines of the selected file, read when it is selected, so nothing is stored for the other hits.
 - Compared with ripgrep 14.1.1 (`-uu -l`), same files each time: downloaded crates (3 searches: any case, exact case, regular expression), `/usr/share`, `/usr/share/doc`, `/etc`. Cancelling a search of `/usr` ended it in 3 ms (one try).
 - Not tested: speed, files on other drives, UTF-16 without a mark at the start, screen reader, two panes searching at once.
+
+## Search filters (P2-04)
+- Kind (the words of the Type column), endings, size from and to, changed from and to, for names and for contents. They work without a name too: all videos over 1 GB. Each is a removable chip.
+- `crates/search/src/limits.rs` understands what was typed when the search starts: "10 MB" (1 kB is 1000 bytes, as in the list), "2026-12-31", "today", "yesterday", "7 days" (also hours, weeks, months, years ago). A "to" date includes that whole day. Anything else is said to be wrong instead of being ignored. A size and an ending apply to files only.
+- Contents: files outside the limits are not read.
+- Tested: table test of the words, one test of the hits, and by hand in a hidden window. Not tested: speed, screen reader, time zones other than one in the test.
