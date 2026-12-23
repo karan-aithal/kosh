@@ -259,9 +259,10 @@ fn move_across_drives_verifies_then_removes_source() {
 fn recovery_removes_only_its_staging_and_reports() {
     let root = std::env::temp_dir().join(format!("ops-rec-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("dst/.fm-tmp-1")).unwrap();
-    fs::write(root.join("dst/.fm-tmp-1/1"), "half").unwrap();
+    fs::create_dir_all(root.join("dst/.fm-tmp-1-deadbeef")).unwrap();
+    fs::write(root.join("dst/.fm-tmp-1-deadbeef/1"), "half").unwrap();
     fs::write(root.join("dst/.fm-tmp-keep"), "not ours").unwrap();
+    fs::create_dir_all(root.join("dst/.fm-tmp-10-other")).unwrap(); // another operation's id
     let cfg = TrashCfg {
         home: root.join("trash"),
         uid: 1,
@@ -274,8 +275,9 @@ fn recovery_removes_only_its_staging_and_reports() {
     }
     let (_ops, notes) = Ops::open(&root.join("j.db"), cfg).unwrap();
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(!root.join("dst/.fm-tmp-1").exists());
+    assert!(!root.join("dst/.fm-tmp-1-deadbeef").exists());
     assert!(root.join("dst/.fm-tmp-keep").exists());
+    assert!(root.join("dst/.fm-tmp-10-other").exists());
     fs::remove_dir_all(root).unwrap();
 }
 

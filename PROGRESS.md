@@ -43,7 +43,7 @@ Not done yet (Phase 1 gate cannot pass without these):
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
 - Clipboard is internal to the app (no copy/paste with other programs).
-- Ops use paths, not `openat2`/folder fds, so a folder swapped for a symlink mid-operation can redirect it (security.md target not met yet). Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
+- Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
 - No tests for the GTK layer beyond the one manual smoke run.
 
 ## inotify live updates (written, kernel part unverified)
@@ -63,3 +63,13 @@ Not done yet (Phase 1 gate cannot pass without these):
 - Verified by script under Xvfb (test hook `FM_TEST_BATCH_DELAY_MS` widens the gap between batches): scrolled down, selected a row, waited for the merge: top row unchanged and the selection stayed on the same file.
 - Tests: streaming batches equal a single read, early stop and cancel report incomplete, empty folder still emits once, merge dedupes and respects hidden files.
 - Not tuned: batch schedule is fixed (512, rest). A 500,000-file folder shows only 512 sorted-within-batch rows for ~400 ms and then reorders to full sorted order; per-batch merges cost a full GTK `items_changed` each.
+
+## ops is symlink-safe (done)
+- A user-supplied path is resolved once, to the folder holding the item (links followed, as the user meant). Everything below works through folder fds with `*at` calls and NOFOLLOW: `openat`, `statat`, `mkdirat`, `symlinkat`, `renameat_with(NOREPLACE)`, `unlinkat`, `fchmod`/`futimens`/xattrs on fds. Strings are kept only for messages, the journal and trash `Path=`. Own recursive delete (std's re-resolves paths).
+- Source files are opened NOFOLLOW|NONBLOCK and fstat-checked against the earlier lstat (type + dev/ino), so a swapped-in FIFO or link is refused. Source folders are re-verified by dev/ino after opening.
+- Staging folder is `.fm-tmp-<id>-<random 64 bits>`, created with mkdirat (an existing name is never reused), checked as ours. Recovery removes only entries with that id prefix that are real folders owned by us.
+- Per-drive trash (`.Trash/<uid>` or `.Trash-<uid>`): opened NOFOLLOW; must be owned by the real user with mode 0700, else the trash is refused and the file stays. Same checks for `files` and `info`. Fixed a latent issue: ownership is now checked against the real uid, not `TrashCfg::uid` (that only names the folder).
+- "Folder into itself" now compares dev/ino up the `..` chain instead of canonical path strings.
+- Tests in `crates/ops/tests/symlink.rs` (7): planted link in destination, link as replaced item, symlinked folder in source, planted staging names, destination swap race (400x2 copies while a thread flips a folder/symlink), source swap race (4000 copies), planted/loose per-drive trash. Run against the OLD path-based code, 3 of 7 FAIL (destination race wrote 5 files outside, source race copied a secret through a link, planted trash accepted); the new code passes all 7. The other 4 pass on both (the planted-staging test does not discriminate).
+- Regression: 13 ops tests pass, kill-at-random-points test passes (30 kills, 27 operations caught mid-flight, nothing lost), GUI smoke (select all, Delete, Ctrl+Z) still works.
+- Remaining limits: the first path resolution is path-based by design; the race tests are probabilistic, not proofs; hard-link/sparse handling unchanged.
