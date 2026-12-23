@@ -34,6 +34,7 @@ struct App {
     worker: Arc<Mutex<ops::Ops>>,
     /// Rename, new folder and undo, so they do not wait for a long copy.
     side: Arc<Mutex<ops::Ops>>,
+    orders: Rc<pane::Orders>,
     queue: Arc<Mutex<ops::Queue>>,
     pause: Arc<AtomicBool>,
     running: Cell<bool>,
@@ -267,7 +268,7 @@ impl App {
     }
 
     fn make_pane(self: &Rc<Self>, path: &Path) -> Pane {
-        let pane = Pane::new(path);
+        let pane = Pane::new(path, self.orders.clone());
         let app = Rc::downgrade(self);
         *pane.0.on_message.borrow_mut() = Some(Box::new({
             let app = app.clone();
@@ -819,9 +820,13 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             std::process::exit(1);
         }
     };
-    let (side, queue) = match (journal.sibling(), ops::Queue::open(&journal)) {
-        (Ok(s), Ok(q)) => (s, q),
-        (Err(e), _) | (_, Err(e)) => {
+    let handles = || {
+        let queue = ops::Queue::open(&journal)?;
+        io::Result::Ok((journal.sibling()?, queue, ops::Folders::open(&journal)?))
+    };
+    let (side, queue, folders) = match handles() {
+        Ok(x) => x,
+        Err(e) => {
             eprintln!("cannot open the queue: {e}");
             std::process::exit(1);
         }
@@ -871,6 +876,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         pause: journal.pause_flag(),
         worker: Arc::new(Mutex::new(journal)),
         side: Arc::new(Mutex::new(side)),
+        orders: pane::Orders::new(folders),
         queue: Arc::new(Mutex::new(queue)),
         running: Cell::new(false),
         again: Cell::new(false),

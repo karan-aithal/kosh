@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Row {
     name_at: u32,
     name_len: u16,
@@ -55,6 +55,31 @@ pub struct Order {
     pub descending: bool,
 }
 
+/// The names under which orders are saved.
+const ORDERS: [(SortBy, bool, &str); 6] = [
+    (SortBy::Name, false, "name"),
+    (SortBy::Name, true, "name-desc"),
+    (SortBy::Size, false, "size"),
+    (SortBy::Size, true, "size-desc"),
+    (SortBy::Modified, false, "date"),
+    (SortBy::Modified, true, "date-desc"),
+];
+
+impl Order {
+    pub fn as_str(self) -> &'static str {
+        ORDERS
+            .iter()
+            .find(|o| (o.0, o.1) == (self.by, self.descending))
+            .map_or("name", |o| o.2)
+    }
+    pub fn parse(s: &str) -> Option<Order> {
+        ORDERS.iter().find(|o| o.2 == s).map(|o| Order {
+            by: o.0,
+            descending: o.1,
+        })
+    }
+}
+
 mod jump;
 mod natural;
 mod watch;
@@ -67,7 +92,7 @@ pub struct Listing {
     rows: Vec<Row>,
     /// Indexes into `rows` that pass the hidden/filter view, in display order.
     /// `None` means all, by name. `rows` itself always stays sorted by name:
-    /// merging, live changes and lookups rely on that.
+    /// live changes and lookups rely on that.
     visible: Option<Vec<u32>>,
     order: Order,
     show_hidden: bool,
@@ -164,49 +189,6 @@ impl Listing {
             keys.sort_unstable();
             keys.into_iter().map(|k| k.2).collect()
         });
-    }
-
-    /// Merges a sorted batch into this sorted listing in one linear pass and
-    /// rebuilds the view. A name present in both keeps the newer (incoming) row.
-    pub fn merge(&mut self, other: Listing) {
-        let Ok(base) = u32::try_from(self.names.len()) else {
-            return;
-        };
-        if u32::try_from(self.names.len() + other.names.len()).is_err() {
-            return;
-        }
-        self.names.extend_from_slice(&other.names);
-        let mut theirs = other.rows;
-        for r in &mut theirs {
-            r.name_at += base;
-        }
-        let mine = std::mem::take(&mut self.rows);
-        let mut out = Vec::with_capacity(mine.len() + theirs.len());
-        // Look up each row of the short side in the long one and copy the stretches
-        // between: this runs on the UI thread, usually 512 rows against very many.
-        let incoming_is_short = theirs.len() < mine.len();
-        let (short, long) = if incoming_is_short {
-            (theirs, mine)
-        } else {
-            (mine, theirs)
-        };
-        let names = &self.names;
-        let mut at = 0;
-        for r in short {
-            let p = at + long[at..].partition_point(|x| row_cmp(names, x, &r).is_lt());
-            out.extend_from_slice(&long[at..p]);
-            at = p;
-            match long.get(p) {
-                Some(x) if row_cmp(names, x, &r).is_eq() => {
-                    out.push(if incoming_is_short { r } else { *x });
-                    at += 1;
-                }
-                _ => out.push(r),
-            }
-        }
-        out.extend_from_slice(&long[at..]);
-        self.rows = out;
-        self.rebuild_view();
     }
 
     /// Display position of the row with this name, if it is shown.
@@ -367,100 +349,79 @@ fn name_of<'a>(names: &'a [u8], r: &Row) -> &'a [u8] {
     &names[r.name_at as usize..r.name_at as usize + r.name_len as usize]
 }
 
-/// Batch sizes for `read_streaming`: a small first batch so rows appear at
-/// once, then bigger ones so the merging stays cheap.
-fn schedule(n: usize) -> usize {
-    match n {
-        0 => 512,
-        _ => usize::MAX,
-    }
-}
+/// Enough rows to fill a screen.
+const FIRST: usize = 512;
 
-/// Reads a folder in sorted batches and hands each to `emit`, which returns
-/// false to stop. `Ok(false)` means stopped or cancelled, `Ok(true)` complete.
-/// Each batch is sorted, with details filled in, and can be `merge`d in.
+/// Hands over the first rows at once, then the whole folder, which replaces
+/// them. `between` runs in the middle; it is the place to start a watch.
+///
+/// Starting a watch before anything is shown would be simpler, but it makes the
+/// kernel visit every cached name: 50 ms for half a million files. So the first
+/// rows may be out of date by the time the watch runs, and are read once more.
+/// If the second look is no different, `emit` is called only once.
+///
+/// `Ok(false)` means stopped (`emit` returned false) or cancelled.
 pub fn read_streaming(
     path: &Path,
     cancel: &AtomicBool,
-    emit: impl FnMut(Listing) -> bool,
+    between: impl FnOnce(),
+    mut emit: impl FnMut(Listing) -> bool,
 ) -> io::Result<bool> {
-    read_inner(path, cancel, schedule, emit)
+    let Some(first) = read_up_to(path, cancel, FIRST)? else {
+        return Ok(false);
+    };
+    let (names, rows) = (first.names.clone(), first.rows.clone());
+    if !emit(first) {
+        return Ok(false);
+    }
+    between();
+    let Some(all) = read_up_to(path, cancel, usize::MAX)? else {
+        return Ok(false);
+    };
+    Ok((all.names == names && all.rows == rows) || emit(all))
 }
 
 /// Reads a folder in one go. Returns `Ok(None)` if `cancel` was set, e.g. the user moved on.
 pub fn read(path: &Path, cancel: &AtomicBool) -> io::Result<Option<Listing>> {
-    let mut out = None;
-    let done = read_inner(
-        path,
-        cancel,
-        |_| usize::MAX,
-        |b| {
-            out = Some(b);
-            true
-        },
-    )?;
-    Ok(if done {
-        Some(out.unwrap_or_default())
-    } else {
-        None
-    })
+    read_up_to(path, cancel, usize::MAX)
 }
 
-fn read_inner(
-    path: &Path,
-    cancel: &AtomicBool,
-    sched: impl Fn(usize) -> usize,
-    mut emit: impl FnMut(Listing) -> bool,
-) -> io::Result<bool> {
+fn read_up_to(path: &Path, cancel: &AtomicBool, limit: usize) -> io::Result<Option<Listing>> {
     let dir = fs::open(
         path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    let mut batch = Listing::default();
-    let (mut sent, mut limit) = (0, sched(0));
+    let mut l = Listing::default();
     let mut buf = vec![MaybeUninit::<u8>::uninit(); 256 * 1024];
     let mut it = RawDir::new(&dir, &mut buf);
-    let mut flush = |batch: &mut Listing, sent: &mut usize| -> io::Result<bool> {
-        stat_rows(batch, &dir, cancel);
+    while l.rows.len() < limit {
+        let Some(entry) = it.next() else { break };
         if cancel.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
-        let mut b = std::mem::take(batch);
-        b.sort_by_name();
-        *sent += 1;
-        Ok(emit(b))
-    };
-    while let Some(entry) = it.next() {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(false);
+            return Ok(None);
         }
         let entry = entry?;
         let name = entry.file_name().to_bytes();
         if name == b"." || name == b".." {
             continue;
         }
-        let at =
-            u32::try_from(batch.names.len()).map_err(|_| io::Error::other("folder too large"))?;
-        batch.names.extend_from_slice(name);
-        batch.names.push(0);
-        batch.rows.push(Row {
+        let at = u32::try_from(l.names.len()).map_err(|_| io::Error::other("folder too large"))?;
+        l.names.extend_from_slice(name);
+        l.names.push(0);
+        l.rows.push(Row {
             name_at: at,
             name_len: name.len() as u16,
             is_dir: entry.file_type() == FileType::Directory,
             size: 0,
             mtime: 0,
         });
-        if batch.rows.len() >= limit {
-            if !flush(&mut batch, &mut sent)? {
-                return Ok(false);
-            }
-            limit = sched(sent);
-        }
     }
-    // The rest, or one empty batch for an empty folder so the caller always hears back.
-    let rest = !batch.rows.is_empty() || sent == 0;
-    Ok(!rest || flush(&mut batch, &mut sent)?)
+    stat_rows(&mut l, &dir, cancel);
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    l.sort_by_name();
+    Ok(Some(l))
 }
 
 /// Fills in size, time and type with `statx`, on several threads for big batches.
@@ -545,15 +506,6 @@ mod tests {
             let t = std::time::Instant::now();
             c.sort_by_name();
             eprintln!("full name sort, accents={accents}: {:?}", t.elapsed());
-            let first = Listing {
-                names: c.names.clone(),
-                rows: c.rows.iter().step_by(1000).copied().collect(),
-                ..Listing::default()
-            };
-            let t = std::time::Instant::now();
-            c.merge(first);
-            eprintln!("merge: {:?}", t.elapsed());
-            assert_eq!(c.rows.len(), 500_000);
         }
         l.sort_by_name();
         for by in [SortBy::Name, SortBy::Size, SortBy::Modified] {

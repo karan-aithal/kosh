@@ -37,15 +37,14 @@ Done and tested:
 - Smoke test under Xvfb+xdotool: select all, Delete trashes 3 items, Ctrl+Z restores all 3.
 
 Not done yet (Phase 1 gate cannot pass without these):
-- inotify live updates: WRITTEN, NOT VERIFIED against the real kernel (see below). The gate "create one file in a 500,000-file folder updates without full reload" is untested.
-- Grid view, columns view, per-folder remembered view/sort.
+- Grid view, columns view, per-folder remembered view (sort is remembered).
 - Keyboard remapping, F1 shortcut list, conflict detection. Vim mode.
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
 - Clipboard is internal to the app (no copy/paste with other programs).
 - Sparse files are copied dense. Hard links are copied as separate files. ACLs/xattrs copied best effort with warnings.
 - No tests for the GTK layer beyond the one manual smoke run.
 
-## inotify live updates (written, kernel part unverified)
+## inotify live updates (verified later, see "Remembered sort, and live updates verified")
 - `listing::watch`: ONE inotify instance and thread for the whole app (the default per-user limit is 128 instances and this machine's IDE tools already use them all, so one per tab would fail). Events debounced (40 ms quiet, 250 ms cap), names re-statted, sent as `Delta`s; more than 2000 names or an overflow becomes `Reload`. No access/open events watched. Our `.fm-tmp-*` staging folders are ignored. Idle thread sleeps in poll().
 - `Listing::apply`: inserts/removes/updates in sorted order and keeps the hidden/filter view, returning exact display positions; the model tells GTK per row, so selection and scroll stay.
 - Watch starts before the folder read, so nothing is missed; consumer holds only a weak pane reference.
@@ -54,6 +53,7 @@ Not done yet (Phase 1 gate cannot pass without these):
 - To verify: `sudo sysctl fs.inotify.max_user_instances=512` (persist in /etc/sysctl.d), then `cargo test -p listing` and the 500,000-file one-file-added check.
 
 ## First screen in 50 ms (done)
+Superseded in part: batches are no longer merged, the whole folder replaces the first rows (see the last section). The numbers here were measured while inotify was failing, so they left out the cost of the watch.
 - `listing::read_streaming`: first batch of 512 entries (statted, sorted) is emitted right away, the rest follows as one sorted batch; `Listing::merge` does a linear merge, dedupes by name, and rebuilds the view. `position_of` finds a row by name.
 - Pane: first batch switches the view (history, address, title); later batches keep selection by file name and the top visible row stays put (scroll anchor by name). A newer navigation cancels the reader.
 - Live-update deltas are applied only after the whole folder has been merged (a delta for a name not yet merged would be duplicated or resurrected).
@@ -121,16 +121,30 @@ Limits:
 
 ## Sort by column (Phase 1)
 
-Done: clicking Name, Size or Modified sorts by it, clicking again reverses. Folders always come first; ties go by name; folders stay in name order when sorting by size (they show none). The selection is kept, the list goes to the top. The order stays while moving between folders in the same pane. The base rows stay in name order and only the display index is sorted, so streaming and live updates work in every order; a file whose size or date changes moves to its new place.
+Done: clicking Name, Size or Modified sorts by it, clicking again reverses. Folders always come first; ties go by name; folders stay in name order when sorting by size (they show none). The selection is kept, the list goes to the top. The base rows stay in name order and only the display index is sorted, so streaming and live updates work in every order; a file whose size or date changes moves to its new place.
 
 Checked: `every_order_survives_live_changes` (6 orders, with and without a filter, 18,000 random changes against an independently written order, positions and announced changes included). Xvfb: all header states, selection kept, Delete after sorting trashed the right file, order carried into the next folder. Sorting 500,000 made-up rows in memory: 13.5-16.2 ms by size or date, 2.2-6.3 ms by name; the redraw after it was not timed. Browsing speed, 500,000 files, 3 runs: first painted 41.9-44.3 ms, jump p95 10.3 ms, no regression.
 
-Not done: order is not remembered per folder or after a restart; headers cannot be reached by keyboard; a selection of more than 5,000 files is cleared when sorting; live re-sorting not seen in the running app here (inotify limit), only tested in the library.
+Not done: headers cannot be reached by keyboard; a selection of more than 5,000 files is cleared when sorting; live re-sorting not seen in the running app here (inotify limit), only tested in the library.
 
 ## Natural name order (Phase 1)
 
-Done: "file2" before "file10"; case and accents ignored; leading zeros ignored; numbers of any length. Names that differ only in those ways are ordered by their bytes, so lookups stay exact. This is now the base order (`crates/listing/src/natural.rs`), so streaming, live changes, ties in other columns and lookups all use it. Plain ASCII names are compared directly; if a folder has other names, keys are built once per name. `Listing::merge` looks up the short batch in the long one instead of comparing every row.
+Done: "file2" before "file10"; case and accents ignored; leading zeros ignored; numbers of any length. Names that differ only in those ways are ordered by their bytes, so lookups stay exact. This is now the base order (`crates/listing/src/natural.rs`), so streaming, live changes, ties in other columns and lookups all use it. Plain ASCII names are compared directly; if a folder has other names, keys are built once per name. (`Listing::merge` was removed later.)
 
 Checked: a hand-written list; 200,000 random name pairs where the direct comparison must equal the key comparison; two-batch merge equals one sort; the live-change test with mixed case, zeros and accents in all 6 orders. Xvfb: ascending and descending. 500,000 files, 5 runs, X11: first painted 42.7-47.3 ms (budget 50), full load 578-599 ms (was 421-433; budget 1000), jump p95 10.3-10.4 ms, RSS 139-140/176-177 MB.
 
 Limits: not the system language's own alphabet order (for example Swedish puts "ä" after "z", here it sorts with "a"); punctuation sorts by character code; minus signs and decimals are not understood ("1.10" comes after "1.9").
+
+## Remembered sort, and live updates verified (Phase 1)
+
+Remembered sort: a folder sorted differently keeps that order, also after a restart or a crash; every other folder opens by name. Choosing Name ascending forgets the entry. Stored in the app's database (`folders` table, one row per folder), never in the folder. Read once at start; written by one background thread.
+
+Live updates: inotify slots became free on this machine, so the kernel tests ran for the first time. They found:
+- Bug, fixed: when the watched folder itself was deleted, the pane was never told. It now reports "Cannot open".
+- Bug, fixed: starting a watch on a folder with 500,000 cached names takes the kernel about 50 ms, and it ran on the UI thread before anything was shown. First paint was really 83-103 ms, not the 42-47 ms recorded above, which held only because the watch failed. Now: show the first 512 rows, start the watch on the worker, read the whole folder and swap it in.
+
+Checked: all listing tests pass, including the 3 kernel ones. A test changes files between the first look and the watch and nothing is missed. Gate "create one file in a 500,000-file folder updates without full reload": PASSED (strace: 113 directory reads before, 113 after, file shown). Xvfb: remembered order over navigation, `kill -9` and restart; one header arrow; a growing file moved to its place when sorted by size with the selection kept; deleted folder reported; scroll position kept when the full folder arrives. All ops tests pass.
+
+500,000 files, 5 runs, X11, watch working: first painted 44.6-51.0 ms (budget 50: one run of five over), full load 628-650 ms (budget 1000), jump p95 10.3-20.2 ms (two runs near 20), RSS 139-140/176-177 MB.
+
+Limits: renaming or moving a folder loses its order; a second window learns a new order only after its own restart; view type and columns are not remembered. Inotify still ran out during one parallel test run here, so the system limit of 128 should be raised.

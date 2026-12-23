@@ -2,14 +2,15 @@
 use crate::model::{FileModel, RowObject};
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
-use listing::SortBy;
+use listing::{Order, SortBy};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ffi::OsStr,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{atomic::AtomicBool, atomic::Ordering, Arc},
+    sync::{atomic::AtomicBool, atomic::Ordering, mpsc, Arc},
     time::Instant,
 };
 
@@ -85,13 +86,61 @@ fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
     c
 }
 
+/// The folders that have a sort order of their own; all others sort by name.
+/// Read from memory, so opening a folder never waits for the database.
+pub struct Orders {
+    map: RefCell<HashMap<PathBuf, Order>>,
+    save: mpsc::Sender<(PathBuf, Order)>,
+}
+
+impl Orders {
+    pub fn new(db: ops::Folders) -> Rc<Orders> {
+        let map = db
+            .sorts()
+            .unwrap_or_else(|e| {
+                eprintln!("cannot read the saved sort orders: {e}");
+                vec![]
+            })
+            .into_iter()
+            .filter_map(|(p, s)| Some((p, Order::parse(&s)?)))
+            .collect();
+        // One thread, so quick clicks are saved in the order they were made.
+        let (save, rx) = mpsc::channel::<(PathBuf, Order)>();
+        std::thread::spawn(move || {
+            for (dir, order) in rx {
+                let sort = (order != Order::default()).then(|| order.as_str());
+                if let Err(e) = db.set_sort(&dir, sort) {
+                    eprintln!("cannot save the sort order: {e}");
+                }
+            }
+        });
+        Rc::new(Orders {
+            map: RefCell::new(map),
+            save,
+        })
+    }
+
+    fn get(&self, dir: &Path) -> Order {
+        self.map.borrow().get(dir).copied().unwrap_or_default()
+    }
+
+    fn set(&self, dir: PathBuf, order: Order) {
+        if order == Order::default() {
+            self.map.borrow_mut().remove(&dir);
+        } else {
+            self.map.borrow_mut().insert(dir.clone(), order);
+        }
+        let _ = self.save.send((dir, order));
+    }
+}
+
 struct State {
     path: PathBuf,
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
     hidden: bool,
     query: String,
-    order: listing::Order,
+    order: Order,
     cancel: Arc<AtomicBool>,
     generation: u64,
     shown_addr: String,
@@ -108,6 +157,9 @@ pub struct Inner {
     back_btn: gtk::Button,
     fwd_btn: gtk::Button,
     state: RefCell<State>,
+    orders: Rc<Orders>,
+    /// The header arrow is being set by us, not clicked.
+    setting_arrow: Cell<bool>,
     pub on_change: OnChange,
     pub on_message: OnMessage,
     busy: Cell<bool>,
@@ -128,7 +180,7 @@ fn label(w: &impl IsA<gtk::Widget>, text: &str) {
 }
 
 impl Pane {
-    pub fn new(start: &Path) -> Pane {
+    pub fn new(start: &Path, orders: Rc<Orders>) -> Pane {
         let model = FileModel::new();
         let sel = gtk::MultiSelection::new(Some(model.clone()));
         let view = gtk::ColumnView::new(Some(sel.clone()));
@@ -224,13 +276,15 @@ impl Pane {
             search_bar,
             back_btn: back_btn.clone(),
             fwd_btn: fwd_btn.clone(),
+            orders,
+            setting_arrow: Cell::new(false),
             state: RefCell::new(State {
                 path: start.to_owned(),
                 back: vec![],
                 forward: vec![],
                 hidden: false,
                 query: String::new(),
-                order: listing::Order::default(),
+                order: Order::default(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 generation: 0,
                 shown_addr: String::new(),
@@ -247,12 +301,15 @@ impl Pane {
         if let Some(sorter) = view.sorter() {
             let p = pane.clone();
             sorter.connect_changed(move |s, _| {
+                if p.0.setting_arrow.get() {
+                    return;
+                }
                 // The main column's probe is asked first, and GTK turns its
                 // answer around when the arrow points down.
                 let (a, b) = (RowObject::new(), RowObject::new());
                 let answer = s.compare(&a, &b);
                 if answer != gtk::Ordering::Equal {
-                    p.set_order(listing::Order {
+                    p.set_order(Order {
                         by: clicked.get(),
                         descending: answer == gtk::Ordering::Larger,
                     });
@@ -399,10 +456,32 @@ impl Pane {
         };
         self.0.model.set_view(on, &q);
     }
-    fn set_order(&self, order: listing::Order) {
+    /// Points the header arrow at the order in use.
+    fn show_arrow(&self, order: Order) {
+        let i = [SortBy::Name, SortBy::Size, SortBy::Modified]
+            .iter()
+            .position(|b| *b == order.by)
+            .unwrap_or(0);
+        let column = self.0.view.columns().item(i as u32);
+        let dir = if order.descending {
+            gtk::SortType::Descending
+        } else {
+            gtk::SortType::Ascending
+        };
+        self.0.setting_arrow.set(true);
+        // First none: GTK would leave the previous column's arrow in place.
+        self.0.view.sort_by_column(None, gtk::SortType::Ascending);
+        self.0
+            .view
+            .sort_by_column(column.and_downcast::<gtk::ColumnViewColumn>().as_ref(), dir);
+        self.0.setting_arrow.set(false);
+    }
+
+    fn set_order(&self, order: Order) {
         if std::mem::replace(&mut self.0.state.borrow_mut().order, order) == order {
             return;
         }
+        self.0.orders.set(self.path(), order);
         self.keep_selection(|m| m.set_order(order));
         self.0.scroll.vadjustment().set_value(0.0);
     }
@@ -448,9 +527,12 @@ impl Pane {
 
     /// First batch of a folder: switch to it (history, address, title).
     fn install(&self, mut l: listing::Listing, to: &Path, record: bool) {
+        let order = self.0.orders.get(to);
+        let new_order;
         let shown = {
             let mut st = self.0.state.borrow_mut();
-            l.set_order(st.order);
+            new_order = std::mem::replace(&mut st.order, order) != order;
+            l.set_order(order);
             l.set_view(st.hidden, &st.query);
             if record && st.path != to {
                 let old = std::mem::replace(&mut st.path, to.to_owned());
@@ -466,6 +548,9 @@ impl Pane {
         self.0.live.set(false);
         *self.0.watch.borrow_mut() = None;
         self.0.model.replace(l);
+        if new_order {
+            self.show_arrow(order);
+        }
         if record && has_focus_inside(&self.0.root) {
             self.focus_list(); // so Ctrl+V works right after going somewhere
         }
@@ -504,10 +589,11 @@ impl Pane {
         self.0.sel.set_selection(&keep, &all);
     }
 
-    /// Adds a later batch while the user may already be scrolling or selecting.
+    /// Swaps the first rows for the whole folder while the user may already be
+    /// scrolling or selecting.
     /// Selection is kept by file name, and the row at the top of the view stays
     /// at the top, so rows arriving above it do not make the list jump.
-    async fn merge_batch(&self, batch: listing::Listing) {
+    async fn complete(&self, mut all: listing::Listing) {
         let model = &self.0.model;
         let n = model.list().len();
         let adj = self.0.scroll.vadjustment();
@@ -520,7 +606,12 @@ impl Pane {
                 row_h,
             )
         });
-        self.keep_selection(|m| m.merge(batch));
+        {
+            let st = self.0.state.borrow();
+            all.set_order(st.order);
+            all.set_view(st.hidden, &st.query);
+        }
+        self.keep_selection(|m| m.replace(all));
         if let Some((name, off, row_h)) = anchor {
             let pos = model.list().position_of(&name);
             if let Some(pos) = pos {
@@ -530,8 +621,8 @@ impl Pane {
         }
     }
 
-    /// Reads a folder off the UI thread, in batches: the first screen appears
-    /// at once and the rest is merged in. A newer navigation cancels this one.
+    /// Reads a folder off the UI thread: the first screen appears at once, then
+    /// the whole folder takes its place. A newer navigation cancels this one.
     pub async fn load(&self, to: PathBuf, record: bool) {
         let t0 = Instant::now();
         let (cancel, generation) = {
@@ -543,25 +634,15 @@ impl Pane {
         };
         self.0.busy.set(true);
         self.0.first_rows.set(None);
-        // Watch before reading, so a change during the read is not missed.
-        // Applying a change twice is harmless: each one is looked up afresh.
         let (tx, rx) = futures_channel::mpsc::unbounded::<Vec<listing::Delta>>();
-        let watch = match listing::watch(&to, move |b| tx.unbounded_send(b).is_ok()) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                // Once per visit: a reload after a job must not hide the job's result.
-                if record {
-                    self.message(&format!(
-                        "Live updates unavailable ({e}); press F5 to refresh"
-                    ));
-                }
-                None
-            }
-        };
         let (btx, mut brx) = futures_channel::mpsc::unbounded::<listing::Listing>();
         let p = to.clone();
         let worker = gio::spawn_blocking(move || {
-            listing::read_streaming(&p, &cancel, |b| btx.unbounded_send(b).is_ok())
+            let mut watch = None;
+            // Applying a change that the second read already saw is harmless.
+            let start = || watch = Some(listing::watch(&p, move |b| tx.unbounded_send(b).is_ok()));
+            let r = listing::read_streaming(&p, &cancel, start, |b| btx.unbounded_send(b).is_ok());
+            (r, watch)
         });
         let mut installed = false;
         while let Some(batch) = brx.next().await {
@@ -576,7 +657,7 @@ impl Pane {
                 {
                     glib::timeout_future(std::time::Duration::from_millis(ms)).await;
                 }
-                self.merge_batch(batch).await;
+                self.complete(batch).await;
             } else {
                 installed = true;
                 self.install(batch, &to, record);
@@ -589,6 +670,10 @@ impl Pane {
             }
         }
         let r = worker.await;
+        let (r, watch) = match r {
+            Ok((r, w)) => (Ok(r), w),
+            Err(e) => (Err(e), None),
+        };
         if self.0.state.borrow().generation != generation {
             return;
         }
@@ -598,6 +683,17 @@ impl Pane {
                 if !installed {
                     self.install(listing::Listing::default(), &to, record);
                 }
+                let watch = match watch {
+                    Some(Ok(w)) => Some(w),
+                    // Once per visit: a reload after a job must not hide the job's result.
+                    Some(Err(e)) if record => {
+                        self.message(&format!(
+                            "Live updates unavailable ({e}); press F5 to refresh"
+                        ));
+                        None
+                    }
+                    _ => None,
+                };
                 let live = watch.is_some();
                 self.0.live.set(live);
                 *self.0.watch.borrow_mut() = watch;
@@ -607,6 +703,7 @@ impl Pane {
             }
             Ok(Ok(false)) => {}
             Ok(Err(e)) => {
+                self.0.live.set(false);
                 if !installed {
                     let shown = self.0.state.borrow().shown_addr.clone();
                     self.0.addr.set_text(&shown);

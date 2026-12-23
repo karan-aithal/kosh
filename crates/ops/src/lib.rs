@@ -35,8 +35,10 @@ use std::{
     },
 };
 
+mod folders;
 mod queue;
 mod trash;
+pub use folders::Folders;
 pub use queue::{run, Event, Kind, Queue, Status};
 pub use trash::TrashCfg;
 
@@ -741,6 +743,7 @@ impl Ops {
         let _ = conn.execute("ALTER TABLE journal ADD COLUMN grp INTEGER", []); // older journals
         let _ = conn.execute("ALTER TABLE journal ADD COLUMN item INTEGER", []);
         db(queue::create_tables(&conn))?;
+        db(folders::create_table(&conn))?;
         let mut ops = Ops {
             db: conn,
             cfg,

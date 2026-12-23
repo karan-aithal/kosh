@@ -60,44 +60,6 @@ fn apply_keeps_order_view_and_positions() {
     fs::remove_dir_all(d).unwrap();
 }
 
-/// A folder that arrives in two batches must end up like one read in one go,
-/// whichever batch is longer, and the later batch wins for a name in both.
-#[test]
-fn merge_equals_one_sort() {
-    let all: Vec<_> = (0..60)
-        .map(|i| {
-            up(
-                &format!("{}{}", ["f", "F", "é", ".x"][i % 4], i * 7 % 60),
-                i % 5 == 0,
-            )
-        })
-        .collect();
-    let build = |d: &[Delta]| {
-        let mut l = Listing::default();
-        l.set_view(true, "");
-        d.iter().for_each(|d| drop(l.apply(d)));
-        l
-    };
-    let want = names(&build(&all));
-    for cut in [0, 1, 7, 30, 53, 60] {
-        let mut l = build(&all[..cut]);
-        let mut late = all[cut..].to_vec();
-        if let (Some(Delta::Upsert { name, is_dir, .. }), true) = (all.first(), cut > 0) {
-            late.push(Delta::Upsert {
-                name: name.clone(),
-                is_dir: *is_dir,
-                size: 99,
-                mtime: 1,
-            });
-        }
-        l.merge(build(&late));
-        assert_eq!(names(&l), want, "cut {cut}");
-        if cut > 0 {
-            assert_eq!(l.row(l.position_of(b"f0").unwrap()).size, 99, "cut {cut}");
-        }
-    }
-}
-
 /// Random live changes under every order, with and without a filter: the result
 /// must equal a listing sorted from scratch, and the announced changes must
 /// turn the old display into the new one.
@@ -279,75 +241,65 @@ fn dropping_the_watch_ends_the_thread_and_folder_removal_asks_for_reload() {
 }
 
 #[test]
-fn streaming_gives_sorted_batches_that_merge_to_the_same_listing() {
+fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
     let d = tmp("stream");
     for i in 0..6000 {
         fs::write(d.join(format!("f{i:05}")), "x").unwrap();
     }
-    for i in 0..50 {
-        fs::create_dir(d.join(format!("d{i:02}"))).unwrap();
-    }
-    let mut whole = load(&d);
-    let mut merged = Listing::default();
-    let (mut sizes, mut first_ms) = (vec![], None);
-    let t = Instant::now();
-    let done = listing::read_streaming(&d, &AtomicBool::new(false), |b| {
-        first_ms.get_or_insert(t.elapsed());
-        sizes.push(b.len());
-        merged.merge(b);
+    let never = AtomicBool::new(false);
+    let mut got = vec![];
+    // Everything changes between the first look and the watch.
+    let change = || {
+        fs::remove_file(d.join("f00007")).unwrap();
+        fs::write(d.join("f00008"), "longer").unwrap();
+        fs::create_dir(d.join("new")).unwrap();
+    };
+    assert!(listing::read_streaming(&d, &never, change, |b| {
+        got.push(b);
         true
-    })
-    .unwrap();
-    assert!(done);
-    assert_eq!(sizes[0], 512);
-    assert_eq!(sizes, [512, 6050 - 512]);
-    assert_eq!(sizes.iter().sum::<usize>(), 6050);
-    whole.set_view(true, "");
-    merged.set_view(true, "");
-    assert_eq!(names(&merged), names(&whole));
-    assert_eq!(merged.position_of(b"f00007"), whole.position_of(b"f00007"));
-    assert_eq!(merged.position_of(b"nope"), None);
-    // stopping early and cancelling both report "not complete"
-    let mut n = 0;
-    assert!(!listing::read_streaming(&d, &AtomicBool::new(false), |_| {
-        n += 1;
-        false
     })
     .unwrap());
-    assert_eq!(n, 1);
-    assert!(!listing::read_streaming(&d, &AtomicBool::new(true), |_| true).unwrap());
-    fs::remove_dir_all(d).unwrap();
-}
-
-#[test]
-fn merge_dedupes_keeps_view_and_empty_folder_still_emits_once() {
-    let d = tmp("merge");
-    let mut l = Listing::default();
-    let mk = |n: &[&str]| {
-        let dd = tmp("mk");
-        for x in n {
-            fs::write(dd.join(x), "").unwrap();
-        }
-        let mut b = load(&dd);
-        fs::remove_dir_all(dd).unwrap();
-        b.set_view(true, "");
-        b
-    };
-    l.set_view(false, "");
-    l.merge(mk(&["b", ".h", "d"]));
-    l.merge(mk(&["a", "b", "c"])); // "b" again
     assert_eq!(
-        names(&l),
-        ["a", "b", "c", "d"],
-        "dotfile hidden, no duplicate"
+        got.iter().map(Listing::len).collect::<Vec<_>>(),
+        [512, 6000]
     );
-    let mut calls = 0;
-    listing::read_streaming(&d, &AtomicBool::new(false), |b| {
-        calls += 1;
-        assert!(b.is_empty());
-        true
-    })
-    .unwrap();
-    assert_eq!(calls, 1);
+    assert_eq!(names(&got[1]), names(&load(&d)));
+    assert_eq!(got[1].position_of(b"f00007"), None);
+    let p = got[1].position_of(b"f00008").unwrap();
+    assert_eq!(got[1].row(p).size, 6);
+
+    // Stopping early and cancelling both report "not complete".
+    let mut n = 0;
+    assert!(!listing::read_streaming(
+        &d,
+        &never,
+        || (),
+        |_| {
+            n += 1;
+            false
+        }
+    )
+    .unwrap());
+    assert_eq!(n, 1);
+    assert!(!listing::read_streaming(&d, &AtomicBool::new(true), || (), |_| true).unwrap());
+
+    // A small or empty folder that did not change is handed over once.
+    let small = tmp("small");
+    for want in [0, 1] {
+        let mut lens = vec![];
+        listing::read_streaming(
+            &small,
+            &never,
+            || (),
+            |b| {
+                lens.push(b.len());
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(lens, [want]);
+        fs::write(small.join("a"), "").unwrap();
+    }
+    fs::remove_dir_all(small).unwrap();
     fs::remove_dir_all(d).unwrap();
 }

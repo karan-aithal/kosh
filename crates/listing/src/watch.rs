@@ -161,6 +161,8 @@ pub fn watch(
 struct Pending {
     names: HashSet<Vec<u8>>,
     reload: bool,
+    /// The kernel dropped the watch.
+    ended: bool,
     first: Instant,
     last: Instant,
 }
@@ -198,6 +200,7 @@ fn run(hub: &Hub) {
                     let p = pending.entry(ev.wd()).or_insert(Pending {
                         names: HashSet::new(),
                         reload: false,
+                        ended: false,
                         first: now,
                         last: now,
                     });
@@ -218,7 +221,9 @@ fn run(hub: &Hub) {
                         }
                     }
                     if f.contains(ReadFlags::IGNORED) {
-                        lock(&hub.state).wds.remove(&ev.wd());
+                        // The folder is gone. Tell the listeners first, then forget it.
+                        p.reload = true;
+                        p.ended = true;
                     }
                 }
                 Err(Errno::AGAIN) => break,
@@ -253,7 +258,9 @@ fn run(hub: &Hub) {
             let mut st = lock(&hub.state);
             if let Some(e) = st.wds.get_mut(&wd) {
                 e.subs.retain_mut(|s| (s.send)(batch.clone()));
-                if e.subs.is_empty() {
+                if p.ended {
+                    st.wds.remove(&wd);
+                } else if e.subs.is_empty() {
                     st.wds.remove(&wd);
                     let _ = inotify::remove_watch(&hub.ino, wd);
                 }

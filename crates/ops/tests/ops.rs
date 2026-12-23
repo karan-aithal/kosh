@@ -1,4 +1,4 @@
-use ops::{Ops, Policy, TrashCfg};
+use ops::{Folders, Ops, Policy, TrashCfg};
 use std::{
     ffi::OsStr,
     fs,
@@ -291,4 +291,17 @@ fn rusqlite_insert(db: &Path, stage: &Path) -> i64 {
     .unwrap();
     c.query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
         .unwrap()
+}
+
+#[test]
+fn folder_sorts_survive_a_restart_with_any_name() {
+    let e = Env::new("folders");
+    let f = Folders::open(&e.ops).unwrap();
+    let odd = PathBuf::from(OsStr::from_bytes(b"/x/new\nline \xff"));
+    f.set_sort(&odd, Some("size")).unwrap();
+    f.set_sort(&odd, Some("date-desc")).unwrap();
+    f.set_sort(Path::new("/x/b/"), Some("size")).unwrap();
+    f.set_sort(Path::new("/x/b"), None).unwrap(); // the same folder
+    let again = Folders::open(&e.ops).unwrap();
+    assert_eq!(again.sorts().unwrap(), [(odd, "date-desc".to_owned())]);
 }
