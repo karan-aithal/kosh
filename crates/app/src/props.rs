@@ -140,7 +140,7 @@ fn content_text(c: &ops::Count) -> String {
     s.join(", ")
 }
 
-fn text(s: &str) -> gtk::Label {
+pub fn text(s: &str) -> gtk::Label {
     // set_text, never markup: this can be a file name.
     let l = gtk::Label::builder()
         .xalign(0.0)
@@ -157,7 +157,7 @@ fn text(s: &str) -> gtk::Label {
     l
 }
 
-fn row(grid: &gtk::Grid, y: i32, label: &str, value: &gtk::Label) {
+pub fn row(grid: &gtk::Grid, y: i32, label: &str, value: &gtk::Label) {
     let l = gtk::Label::builder().xalign(1.0).yalign(0.0).build();
     l.set_text(label);
     l.add_css_class("dim-label");

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 2, started 2026-12-23 at the owner's wish while the phase 1 gate is still open. **Next task:** the gate of phase 2; all its tasks are done.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-03 and P3-04, connecting and its questions.
 
 | Task | State |
 |---|---|
@@ -41,6 +41,8 @@
 | P2-10 | done, see "Kept text of documents (P2-10)" at the end |
 | P2-11 | done, see "Saved searches (P2-11)" at the end |
 | P2-12 | done, see "Lists of names (P2-12)" at the end |
+| P3-01 | started: `scripts/check-ssh.sh` runs in CI against a throwaway server. Jump host and delay are missing |
+| P3-02 | done, see "Servers (P3-02)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -467,3 +469,14 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - The settings window scrolls now: it had become too tall for small screens.
 - The hidden test window has no accessibility service, and GTK 4.6 asks for it at every new row. `GTK_A11Y=none` gives truer timing there.
 - Tested by `crates/search/tests/list.rs` (hits from the list and then from the drive after files changed, stopped early, one folder, hidden, damaged list, removed) and by hand in a hidden window. Not tested: USB and network drives, btrfs, a drive unplugged while its list is made, a hard disk.
+
+## Servers (P3-02)
+- Crate `remote`. The list comes from the names on `Host` lines in `~/.ssh/config` and `/etc/ssh/ssh_config`, with `Include`; patterns are left out. `~/.ssh` is never written.
+- The values come from `ssh -G`, asked only when a server is opened, because that also runs the commands of `Match exec` lines. It is stopped after 10 seconds.
+- Servers added here are in `~/.local/share/filemanager-dev/servers`, one address on each line. Other lines stay.
+- Names that start with `-`, or hold spaces, control characters or characters with a meaning to a shell, are refused, and left out if they stand in the settings.
+- The list is read again each time the window becomes the active one.
+- Opening a server only shows its settings so far; nothing is sent to it.
+- Known limits: `Include ~user/...` is not followed. A home folder set through `$HOME` is used here, while `ssh` takes the one of the account.
+- Tried in a window with made-up settings: list, open, add, refuse, twice, remove, a command that hangs, a damaged file. Not tried: hundreds of servers, a screen reader.
+- `openssh-server` is still not installed on this machine, so `scripts/check-ssh.sh` has only run in CI.

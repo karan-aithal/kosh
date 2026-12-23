@@ -1,5 +1,5 @@
 //! The list of places at the left: usual folders, bookmarks, and drives with free space and eject.
-use crate::{data_dir, look, saved, share, App};
+use crate::{data_dir, look, saved, servers, share, App};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -13,6 +13,8 @@ pub enum Target {
     Path(PathBuf),
     Volume(String, gio::Volume),
     Search(Box<saved::Saved>),
+    Server(remote::Address),
+    AddServer,
     Trash,
 }
 
@@ -20,6 +22,8 @@ pub struct Sidebar {
     pub list: gtk::ListBox,
     targets: RefCell<Vec<Target>>,
     bookmarks: RefCell<Vec<PathBuf>>,
+    /// As last read by `servers::load`.
+    pub servers: RefCell<Vec<servers::Server>>,
 }
 
 /// Free bytes on the drive of a folder. Asked without blocking: a dead network drive may never answer.
@@ -54,6 +58,7 @@ impl Sidebar {
             list,
             targets: RefCell::default(),
             bookmarks: RefCell::new(bookmarks),
+            servers: RefCell::default(),
         }
     }
 
@@ -159,6 +164,24 @@ impl Sidebar {
         row.append(&b);
     }
 
+    fn server(&self, app: &Rc<App>, s: &servers::Server) {
+        let (name, to) = (s.address.to_string(), s.address.clone());
+        let (row, _) = self.row("fm-globe-symbolic", &name, Target::Server(to.clone()));
+        speak(&row, &format!("Server {name}"));
+        row.set_tooltip_text(Some(&name));
+        if s.added {
+            let b = look::button("fm-x-symbolic", &format!("Remove {name}"), "");
+            b.set_valign(gtk::Align::Center);
+            let app = Rc::downgrade(app);
+            b.connect_clicked(move |_| {
+                if let Some(a) = app.upgrade() {
+                    servers::ask_remove(&a, &to);
+                }
+            });
+            row.append(&b);
+        }
+    }
+
     pub fn fill(&self, app: &Rc<App>) {
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
@@ -209,6 +232,10 @@ impl Sidebar {
         }
         self.heading("Locations");
         self.drive("fm-server-symbolic", "File System", "/".into());
+        for s in self.servers.borrow().iter() {
+            self.server(app, s);
+        }
+        self.row("fm-plus-symbolic", "Add a server…", Target::AddServer);
         let mon = gio::VolumeMonitor::get();
         for m in mon.mounts().iter().filter(|m| !m.is_shadowed()) {
             let Some(p) = m.root().path() else { continue };
@@ -268,6 +295,14 @@ impl Sidebar {
             Some(Target::Search(s)) => {
                 let s = s.clone();
                 return app.with_pane(|pane| pane.search_again(s.dir, s.query));
+            }
+            Some(Target::Server(a)) => {
+                servers::open(app, a);
+                return app.sync(); // as below
+            }
+            Some(Target::AddServer) => {
+                servers::ask_add(app);
+                return app.sync();
             }
             Some(Target::Trash) => {
                 crate::trash::open(app);

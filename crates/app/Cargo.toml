@@ -8,6 +8,7 @@ publish = false
 listing = { path = "../listing" }
 search = { path = "../search" }
 ops = { path = "../ops" }
+remote = { path = "../remote" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # v4_6 is the newest API Ubuntu 22.04 has. Raising it breaks the target.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_6"] }

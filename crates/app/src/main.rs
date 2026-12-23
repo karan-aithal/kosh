@@ -15,6 +15,7 @@ mod picker;
 mod prefs;
 mod props;
 mod saved;
+mod servers;
 mod session;
 mod share;
 mod sidebar;
@@ -1573,6 +1574,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             look::spoken(w, &w.title().unwrap_or_default());
         } else if let Some(a) = a.upgrade() {
             a.check_prefs();
+            servers::load(&a);
         }
     });
     let a = state.clone();
