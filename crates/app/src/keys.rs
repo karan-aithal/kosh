@@ -1,6 +1,6 @@
 //! Every shortcut, its key, and the F1 window that lists and changes them.
 //! Only keys that differ from the defaults are stored, one `id key` per line.
-use crate::{data_dir, App};
+use crate::{data_dir, pane::View, App};
 use gtk::{
     gdk::{Key, ModifierType as Mods},
     glib::{self, translate::IntoGlib},
@@ -61,6 +61,9 @@ pub const ACTIONS: &[Action] = &[
     act("address", "Type an address", "<Control>l", false, |a| a.with_pane(|p| p.focus_address())),
     act("filter", "Filter this folder", "<Control>f", false, |a| a.with_pane(|p| p.focus_filter())),
     act("hidden", "Show or hide hidden files", "<Control>h", false, |a| a.with_pane(|p| p.toggle_hidden())),
+    act("view-list", "Show as a list", "<Control>1", false, |a| a.with_pane(|p| p.choose_view(View::List))),
+    act("view-grid", "Show as a grid", "<Control>2", false, |a| a.with_pane(|p| p.choose_view(View::Grid))),
+    act("view-columns", "Show as columns", "<Control>3", false, |a| a.with_pane(|p| p.choose_view(View::Columns))),
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),
     act("new-tab", "New tab", "<Control>t", false, App::new_tab),

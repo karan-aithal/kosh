@@ -105,12 +105,12 @@ const HIGH_DARK: &str = "
 @define-color teal #FFFFFF; @define-color orange #FFFFFF; @define-color pink #FFFFFF;
 @define-color violet #FFFFFF; @define-color red #FFFFFF; @define-color amber #FFFFFF;";
 const HIGH: &str = "
-row:selected { box-shadow: inset 0 0 0 2px @accent; }
+row:selected, .tiles > child:selected { box-shadow: inset 0 0 0 2px @accent; }
 notebook > header tab:checked { box-shadow: inset 0 0 0 1px @ink; }
 notebook.active > header tab:checked { box-shadow: inset 0 0 0 3px @accent; }
-.files listview .kind { background: none; }
+.kind { background: none; }
 .crumbs button.star.on image { color: @accent; }
-.sidebar row:hover, .files listview row:hover { box-shadow: inset 0 0 0 1px @ink; }";
+.sidebar row:hover, .tiles > child:hover, .files listview row:hover { box-shadow: inset 0 0 0 1px @ink; }";
 
 pub fn set_up() {
     let (Some(display), Some(settings)) = (gtk::gdk::Display::default(), gtk::Settings::default())

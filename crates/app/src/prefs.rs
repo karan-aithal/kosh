@@ -1,7 +1,7 @@
 //! `settings.toml` and the window that edits it.
 //! A wrong value falls back alone, unknown keys and comments are kept, and a file that is not
 //! TOML at all is set aside, never overwritten.
-use crate::{look, App};
+use crate::{look, pane::View, App};
 use gtk::{gio, glib, prelude::*};
 use std::{
     fs,
@@ -16,13 +16,15 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 type Pick = (
     &'static str,
     &'static str,
-    [(&'static str, &'static str); 3],
+    &'static [(&'static str, &'static str)],
 );
-const PICKS: [Pick; 2] = [
+/// Position in `PICKS`. Shown as pictures.
+const ICON: usize = 3;
+const PICKS: [Pick; 4] = [
     (
         "theme",
         "Colours",
-        [
+        &[
             ("system", "Same as the desktop"),
             ("light", "Light"),
             ("dark", "Dark"),
@@ -31,12 +33,34 @@ const PICKS: [Pick; 2] = [
     (
         "row_height",
         "Row height",
-        [
+        &[
             ("normal", "Normal"),
             ("compact", "Compact"),
             ("comfortable", "Comfortable"),
         ],
     ),
+    (
+        "default",
+        "Show folders as",
+        &[("list", "List"), ("grid", "Grid"), ("columns", "Columns")],
+    ),
+    (
+        "icon",
+        "Icon of this program",
+        &[
+            ("box", "Box"),
+            ("folder", "Folder"),
+            ("cube", "Cube"),
+            ("maze", "Maze"),
+        ],
+    ),
+];
+/// In the order of the values of "icon".
+const ICONS: [&str; 4] = [
+    "filemanager-dev",
+    "filemanager-dev-folder",
+    "filemanager-dev-cube",
+    "filemanager-dev-maze",
 ];
 /// Key, label, default.
 const FLAGS: [(&str, &str, bool); 3] = [
@@ -67,6 +91,14 @@ impl Prefs {
     /// The style class of the chosen row height.
     pub fn row_class(&self) -> &'static str {
         ["rows-normal", "rows-compact", "rows-comfortable"][self.picks[1]]
+    }
+    /// How folders without a view of their own are shown.
+    pub fn view(&self) -> View {
+        [View::List, View::Grid, View::Columns][self.picks[2]]
+    }
+    /// The name of the program's icon.
+    pub fn icon(&self) -> &'static str {
+        ICONS[self.picks[ICON]]
     }
     pub fn folders_first(&self) -> bool {
         self.flags[0]
@@ -234,6 +266,34 @@ fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("no free name"))
 }
 
+/// Gives the entry in the applications menu the same icon, if `install-launcher.sh` made one.
+/// The desktop takes the icon of a running program from there too, not from its window.
+fn icon_in_menu(icon: &str) -> io::Result<()> {
+    let data = glib::user_data_dir();
+    let entry = data.join("applications/filemanager-dev.desktop");
+    let text = read(&entry)?;
+    let old = text.lines().find(|l| l.starts_with("Icon="));
+    let new = format!("Icon={icon}");
+    // An icon that is not ours was put there by hand and stays.
+    let Some(old) = old.filter(|o| *o != new && o.starts_with("Icon=filemanager-dev")) else {
+        return Ok(());
+    };
+    for s in [32, 48, 128, 256] {
+        let part = format!("{s}x{s}/apps/{icon}.png");
+        let png = gio::resources_lookup_data(
+            &format!("/fm/icons/{part}"),
+            gio::ResourceLookupFlags::NONE,
+        )
+        .map_err(io::Error::other)?;
+        let to = data.join("icons/hicolor").join(part);
+        fs::create_dir_all(to.parent().unwrap_or(&data))?;
+        fs::write(to, png)?;
+    }
+    let tmp = entry.with_extension("new");
+    fs::write(&tmp, text.replacen(old, &new, 1))?;
+    fs::rename(tmp, entry)
+}
+
 impl App {
     /// Uses new settings at once. The file is written by `save_prefs`.
     pub fn use_prefs(&self, new: Prefs) {
@@ -243,11 +303,21 @@ impl App {
         }
         self.win.add_css_class(new.row_class());
         look::set_theme(new.theme());
+        gtk::Window::set_default_icon_name(new.icon());
+        if self.win.icon_name().as_deref() != Some(new.icon()) {
+            self.win.set_icon_name(Some(new.icon()));
+            gio::spawn_blocking(move || {
+                if let Err(e) = icon_in_menu(new.icon()) {
+                    eprintln!("the icon in the applications menu was not changed: {e}");
+                }
+            });
+        }
         for p in self.all_panes() {
             if old.show_hidden() != new.show_hidden() {
                 p.show_hidden(new.show_hidden());
             }
             p.folders_first(new.folders_first());
+            p.default_view(new.view());
         }
     }
 
@@ -311,6 +381,35 @@ impl App {
     }
 }
 
+/// The icons to choose from, as pictures.
+fn icon_row(app: &Rc<App>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let mut group: Option<gtk::ToggleButton> = None;
+    for (i, icon) in ICONS.into_iter().enumerate() {
+        let picture = look::icon(icon);
+        picture.set_pixel_size(32);
+        let b = gtk::ToggleButton::builder()
+            .child(&picture)
+            .active(app.prefs.borrow().picks[ICON] == i)
+            .css_classes(["icon-choice"])
+            .build();
+        look::name(&b, PICKS[ICON].2[i].1);
+        b.set_group(group.as_ref());
+        let app = Rc::downgrade(app);
+        b.connect_toggled(move |b| {
+            if let Some(app) = app.upgrade().filter(|_| b.is_active()) {
+                let mut p = *app.prefs.borrow();
+                p.picks[ICON] = i;
+                app.use_prefs(p);
+                app.save_prefs();
+            }
+        });
+        row.append(&b);
+        group.get_or_insert(b);
+    }
+    row
+}
+
 /// Ctrl+comma. Every change counts at once, so there is no Save button.
 pub fn open(app: &Rc<App>) {
     let win = gtk::Window::builder()
@@ -345,14 +444,20 @@ pub fn open(app: &Rc<App>) {
     let now = *app.prefs.borrow();
     let mut y = 0;
     for (i, (_, what, values)) in PICKS.iter().enumerate() {
-        let d = gtk::DropDown::from_strings(&values.map(|v| v.1));
+        if i == ICON {
+            label(what, y, icon_row(app).upcast_ref());
+            y += 1;
+            continue;
+        }
+        let texts: Vec<&str> = values.iter().map(|v| v.1).collect();
+        let d = gtk::DropDown::from_strings(&texts);
         d.set_selected(now.picks[i] as u32);
         label(what, y, d.upcast_ref());
         let app = Rc::downgrade(app);
         d.connect_selected_notify(move |d| {
             if let Some(app) = app.upgrade() {
                 let mut p = *app.prefs.borrow();
-                p.picks[i] = (d.selected() as usize).min(2);
+                p.picks[i] = (d.selected() as usize).min(PICKS[i].2.len() - 1);
                 app.use_prefs(p);
                 app.save_prefs();
             }

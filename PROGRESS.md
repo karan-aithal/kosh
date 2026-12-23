@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-11.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-05, 07, 12, 16, 17, 19.
 
 | Task | State |
 |---|---|
@@ -17,7 +17,7 @@
 | P1-07 | tabs and sort restored; the second pane, scroll position and nearest parent are not |
 | P1-09 | done except that plugging and ejecting a real USB stick was not tried |
 | P1-10 | done |
-| P1-11 | not started |
+| P1-11 | done, see "Grid, columns, pictures" below; pictures only from the desktop's own cache until the worker exists (phase 2) |
 | P1-12 | own small tables, not `schema.sql`; no migrations yet |
 | P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
 | P1-16 | rename and new folder done; new file, duplicate and link not |
@@ -81,7 +81,6 @@ Done and tested:
 - Smoke test under Xvfb+xdotool: select all, Delete trashes 3 items, Ctrl+Z restores all 3.
 
 Not done yet (Phase 1 gate cannot pass without these):
-- Grid view, columns view, per-folder remembered view (sort is remembered).
 - Vim mode (optional).
 - Accessibility: GTK 4.6 lacks the accessible-label API in gtk4-rs (needs 4.10), tooltips used instead; no screen reader test.
 - Clipboard is internal to the app (no copy/paste with other programs).
@@ -266,3 +265,13 @@ New window:
 - Speed and memory again: toolbars, coloured icons and stripes were added after the last measurement. Cairo against the graphics card, also in a large window.
 - High-contrast theme, large text, switching light and dark while running.
 
+## Grid, columns, pictures (P1-11), and the choice of icon
+- Settings has "Icon of this program" (box, folder, cube, maze: all four pictures of the owner's `icons/` folder) and "Show folders as". The icon also changes the menu entry made by `install-launcher.sh`, unless its `Icon=` line was changed by hand. Author and licence of all four pictures are still unknown; settle before publishing.
+- Ctrl+1 list, Ctrl+2 grid, Ctrl+3 columns, or the last button above the files. List and grid are remembered per folder (`folders.view`, added to older databases at start). Columns belong to the tab and stay while going around; they are not restored after a restart unless they are the default.
+- Columns: the open folder is the usual list, so all file actions work on it. `sides.rs` adds up to four folders above it on the left and the selected folder on the right. Left and Right move; a click in a side column makes that folder the open one.
+- Pictures (`thumbs.rs`): read from `~/.cache/thumbnails`, off the UI thread, for visible tiles only, 100 ms after the last scrolling; address and time of change are checked. The files themselves are never decoded here. A file no other program made a picture of shows its icon.
+- Going up now selects the folder one came from, in every view.
+- Tried by script in a hidden window: all three views, keys, clicks, right-click menu, drag into a folder, trash and undo, filter, dark colours, two panes, restart. Unit test for `thumbs.rs`; the `ops` tests pass.
+- 500,000 files, X11: first painted 34-39 ms in all views (limit 50); jump p95 17-20 ms (limit 25) in 17 of 20 runs. Three runs one after another, one list and two grid, had 37-44 ms; 8 repeats of the grid did not show it again. Cause unknown. 148-150 MB empty (limit 150: no room left), 193-194 MB loaded. The folder has no pictures in the cache, so memory with many pictures is not measured.
+- Limits: side columns take no drops and have no right-click menu; the right column stays empty for a file (preview is phase 2); no zoom; the grid may jump once when scrolled while a large folder is still loading.
+- Moved to the end: live changes in the side columns (inotify was used up during the tries), pictures from the owner's real cache, double-pixel screens, high contrast and screen reader in the grid, a real desktop picking up a changed menu icon.

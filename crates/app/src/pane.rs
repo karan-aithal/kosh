@@ -3,6 +3,8 @@
 use crate::{
     look,
     model::{FileModel, RowObject},
+    sides::{self, Side},
+    thumbs,
 };
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -62,96 +64,184 @@ fn text_column(title: &str, width: i32, model: &FileModel, text: Text) -> gtk::C
     c
 }
 
-fn name_column(model: &FileModel) -> gtk::ColumnViewColumn {
+/// Picture and name in one line, for the list and the columns.
+pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
     let f = gtk::SignalListItemFactory::new();
     let model = model.downgrade();
     let m = model.clone();
     f.connect_setup(move |_, it| {
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         b.append(&look::icon(""));
-        let m = m.clone();
-        // Every other row is tinted. The position changes when rows come and go above.
-        if let Some(it) = it.downcast_ref::<gtk::ListItem>() {
-            it.connect_position_notify(move |it| {
-                if let (Some(cell), Some(m)) = (it.child(), m.upgrade()) {
-                    mark_row(&cell, &m, it.position());
-                }
-                let row = it.child().and_then(|c| c.parent()?.parent());
-                if let Some(row) =
-                    row.filter(|r| r.has_css_class("odd") != (it.position() % 2 == 1))
-                {
-                    if row.has_css_class("odd") {
-                        row.remove_css_class("odd");
-                    } else {
-                        row.add_css_class("odd");
-                    }
-                }
-            });
-        }
         b.append(
             &gtk::Label::builder()
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .build(),
         );
-        it.downcast_ref::<gtk::ListItem>()
-            .unwrap()
-            .set_child(Some(&b));
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        it.set_child(Some(&b));
+        let m = m.clone();
+        // Every other row is tinted. The position changes when rows come and go above.
+        it.connect_position_notify(move |it| {
+            let (Some(cell), Some(m)) = (it.child(), m.upgrade()) else {
+                return;
+            };
+            mark_row(&cell, &m, it.position());
+            let odd = it.position() % 2 == 1;
+            if let Some(row) = row_of(&cell).filter(|r| r.has_css_class("odd") != odd) {
+                if odd {
+                    row.add_css_class("odd");
+                } else {
+                    row.remove_css_class("odd");
+                }
+            }
+        });
     });
     f.connect_bind(move |_, it| {
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();
-        let (Some(m), Some(row), Some(b)) = (
-            model.upgrade(),
-            it.item().and_downcast::<RowObject>(),
-            it.child().and_downcast::<gtk::Box>(),
-        ) else {
-            return;
-        };
-        let (Some(img), Some(label)) = (
-            b.first_child().and_downcast::<gtk::Image>(),
-            b.last_child().and_downcast::<gtk::Label>(),
-        ) else {
-            return;
-        };
-        let l = m.list();
-        let (_, icon) = listing::kind(l.name(row.index()), l.row(row.index()).is_dir);
-        img.set_icon_name(Some(icon));
-        img.set_css_classes(&["kind", icon]);
-        // set_text, never set_markup: file names are untrusted.
-        label.set_text(&String::from_utf8_lossy(l.name(row.index())));
-        drop(l);
-        mark_row(b.upcast_ref(), &m, it.position());
+        if let (Some(m), Some((b, img, label))) = (model.upgrade(), parts(it)) {
+            let i = it.position() as usize;
+            let l = m.list();
+            let icon = listing::kind(l.name(i), l.row(i).is_dir).1;
+            img.set_icon_name(Some(icon));
+            img.set_css_classes(&["kind", icon]);
+            // set_text, never set_markup: file names are untrusted.
+            label.set_text(&String::from_utf8_lossy(l.name(i)));
+            drop(l);
+            mark_row(&b, &m, it.position());
+        }
     });
-    let c = gtk::ColumnViewColumn::new(Some("Name"), Some(f));
-    c.set_expand(true);
-    c
+    f
 }
 
-/// The folders that have a sort order of their own; all others sort by name.
+/// The box, picture and name of a bound cell.
+fn parts(it: &gtk::ListItem) -> Option<(gtk::Widget, gtk::Image, gtk::Label)> {
+    let b = it.child()?;
+    let (img, label) = (b.first_child()?, b.last_child()?);
+    Some((b, img.downcast().ok()?, label.downcast().ok()?))
+}
+
+/// The side of the square a picture has in the grid, without scaling.
+const TILE: i32 = 96;
+/// By name: the time of change and the picture.
+type Pictures = Rc<RefCell<HashMap<Vec<u8>, (i64, gtk::gdk::Texture)>>>;
+
+fn show_picture(img: &gtk::Image, t: &gtk::gdk::Texture) {
+    use gtk::gdk::prelude::TextureExt;
+    img.set_css_classes(&["picture"]);
+    img.set_paintable(Some(t));
+    // Small ones keep their size instead of being blown up.
+    img.set_pixel_size((t.width().max(t.height()) / img.scale_factor()).min(TILE));
+}
+
+/// Picture above name, for the grid.
+fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    let (model, pictures) = (model.downgrade(), pictures.clone());
+    let m = model.clone();
+    f.connect_setup(move |_, it| {
+        let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let img = look::icon("");
+        img.set_size_request(TILE, TILE);
+        img.set_halign(gtk::Align::Center);
+        b.append(&img);
+        b.append(
+            &gtk::Label::builder()
+                .justify(gtk::Justification::Center)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .lines(2)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .width_chars(13)
+                .max_width_chars(13)
+                .valign(gtk::Align::Start)
+                .build(),
+        );
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        it.set_child(Some(&b));
+        let m = m.clone();
+        it.connect_position_notify(move |it| {
+            if let (Some(cell), Some(m)) = (it.child(), m.upgrade()) {
+                mark_row(&cell, &m, it.position());
+            }
+        });
+    });
+    f.connect_bind(move |_, it| {
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        if let (Some(m), Some((b, img, label))) = (model.upgrade(), parts(it)) {
+            let i = it.position() as usize;
+            let l = m.list();
+            let (name, row) = (l.name(i), l.row(i));
+            let known = pictures.borrow();
+            match known.get(name).filter(|p| p.0 == row.mtime && !row.is_dir) {
+                Some((_, t)) => show_picture(&img, t),
+                None => {
+                    let icon = listing::kind(name, row.is_dir).1;
+                    img.set_icon_name(Some(icon));
+                    img.set_css_classes(&["kind", icon]);
+                    img.set_pixel_size(if row.is_dir { 72 } else { 40 });
+                }
+            }
+            // A line break in a name would make its tile, and so its whole line, taller.
+            let text = String::from_utf8_lossy(name).replace(char::is_control, " ");
+            label.set_text(&text);
+            drop((known, l));
+            mark_row(&b, &m, it.position());
+        }
+    });
+    f
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    List,
+    Grid,
+    /// The folders above on the left, the selected one on the right.
+    Columns,
+}
+
+/// The folders with a sort order or a view of their own.
 /// Read from memory, so opening a folder never waits for the database.
 pub struct Orders {
-    map: RefCell<HashMap<PathBuf, Order>>,
-    save: mpsc::Sender<(PathBuf, Order)>,
+    map: RefCell<HashMap<PathBuf, Own>>,
+    save: mpsc::Sender<(PathBuf, Own)>,
 }
+
+/// What was chosen for one folder. `None` follows the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Own {
+    order: Order,
+    view: Option<View>,
+}
+
+/// The views kept per folder. Columns show several folders, so they belong to the tab.
+const VIEWS: [(View, &str); 2] = [(View::List, "list"), (View::Grid, "grid")];
 
 impl Orders {
     pub fn new(db: ops::Folders) -> Rc<Orders> {
         let map = db
-            .sorts()
+            .all()
             .unwrap_or_else(|e| {
-                eprintln!("cannot read the saved sort orders: {e}");
+                eprintln!("cannot read how folders are shown: {e}");
                 vec![]
             })
             .into_iter()
-            .filter_map(|(p, s)| Some((p, Order::parse(&s)?)))
+            .map(|(p, sort, view)| {
+                let order = Order::parse(&sort).unwrap_or_default();
+                let view = VIEWS.iter().find(|v| v.1 == view).map(|v| v.0);
+                (p, Own { order, view })
+            })
             .collect();
         // One thread, so quick clicks are saved in the order they were made.
-        let (save, rx) = mpsc::channel::<(PathBuf, Order)>();
+        let (save, rx) = mpsc::channel::<(PathBuf, Own)>();
         std::thread::spawn(move || {
-            for (dir, order) in rx {
-                let sort = (order != Order::default()).then(|| order.as_str());
-                if let Err(e) = db.set_sort(&dir, sort) {
-                    eprintln!("cannot save the sort order: {e}");
+            for (dir, own) in rx {
+                let usual = own.order == Order::default();
+                let sort = if usual { "" } else { own.order.as_str() };
+                let view = VIEWS.iter().find(|v| Some(v.0) == own.view);
+                if let Err(e) = db.set(&dir, sort, view.map_or("", |v| v.1)) {
+                    eprintln!("cannot save how a folder is shown: {e}");
                 }
             }
         });
@@ -161,17 +251,19 @@ impl Orders {
         })
     }
 
-    fn get(&self, dir: &Path) -> Order {
+    fn get(&self, dir: &Path) -> Own {
         self.map.borrow().get(dir).copied().unwrap_or_default()
     }
 
-    fn set(&self, dir: PathBuf, order: Order) {
-        if order == Order::default() {
+    fn set(&self, dir: PathBuf, change: impl FnOnce(&mut Own)) {
+        let mut own = self.get(&dir);
+        change(&mut own);
+        if own == Own::default() {
             self.map.borrow_mut().remove(&dir);
         } else {
-            self.map.borrow_mut().insert(dir.clone(), order);
+            self.map.borrow_mut().insert(dir.clone(), own);
         }
-        let _ = self.save.send((dir, order));
+        let _ = self.save.send((dir, own));
     }
 }
 
@@ -215,7 +307,23 @@ pub struct Inner {
     counting: Cell<bool>,
     /// This load has taken long enough to say so.
     slow: Cell<bool>,
-    pub view: gtk::ColumnView,
+    /// The list. Without its other columns also the open folder of the columns view.
+    view: gtk::ColumnView,
+    grid: gtk::GridView,
+    /// Which of the three is shown.
+    shown_as: Cell<View>,
+    usual_view: Cell<View>,
+    pictures: Pictures,
+    /// When to look for pictures: a moment after the last scrolling.
+    pictures_due: Cell<Option<Instant>>,
+    pictures_stop: RefCell<Arc<AtomicBool>>,
+    /// As wide as the view, however many columns are in it.
+    frame: gtk::ScrolledWindow,
+    above: gtk::Box,
+    below: gtk::Box,
+    sides: RefCell<Vec<Rc<Side>>>,
+    /// A name to select in a folder on the way to it. An empty name means the first one.
+    arrival: RefCell<Option<(PathBuf, Vec<u8>)>>,
     pub scroll: gtk::ScrolledWindow,
     pub model: FileModel,
     sel: gtk::MultiSelection,
@@ -267,20 +375,51 @@ fn row_words(l: &listing::Listing, i: usize) -> String {
 fn mark_row(cell: &gtk::Widget, model: &FileModel, i: u32) {
     cell.set_widget_name(&i.to_string());
     let l = model.list();
-    if let Some(row) = cell
-        .parent()
-        .and_then(|c| c.parent())
-        .filter(|_| (i as usize) < l.len())
-    {
+    if let Some(row) = row_of(cell).filter(|_| (i as usize) < l.len()) {
         look::spoken(&row, &row_words(&l, i as usize));
+    }
+}
+
+/// The row, or the tile of a grid, around a name cell.
+fn row_of(cell: &gtk::Widget) -> Option<gtk::Widget> {
+    let around = cell.parent()?;
+    match around.css_name().as_str() {
+        "cell" => around.parent(),
+        _ => Some(around),
     }
 }
 
 /// The name cell of a row, and the position `mark_row` left there.
 fn cell_of(row: &gtk::Widget) -> Option<(gtk::Widget, u32)> {
-    let cell = row.first_child()?.first_child()?;
-    let i = cell.widget_name().parse().ok()?;
-    Some((cell, i))
+    let mut cell = row.first_child()?;
+    loop {
+        if let Ok(i) = cell.widget_name().parse() {
+            return Some((cell, i));
+        }
+        cell = cell.first_child()?;
+    }
+}
+
+/// The row at a point of the widget that holds the rows.
+pub fn row_under(rows: &gtk::Widget, x: f64, y: f64) -> Option<(u32, gtk::Widget)> {
+    if y < 0.0 {
+        return None; // the column titles
+    }
+    // The space beside a row belongs to it. That beside a tile does not.
+    let tiles = rows.is::<gtk::GridView>();
+    let mut child = rows.first_child();
+    while let Some(c) = child {
+        let (left, top) = c.translate_coordinates(rows, 0.0, 0.0)?;
+        // Not worked out from the height: a name with a line break makes a taller row.
+        if c.is_mapped()
+            && (top..top + f64::from(c.height())).contains(&y)
+            && (!tiles || (left..left + f64::from(c.width())).contains(&x))
+        {
+            return cell_of(&c).map(|(_, i)| (i, c));
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 impl Pane {
@@ -288,7 +427,14 @@ impl Pane {
         let model = FileModel::new();
         let sel = gtk::MultiSelection::new(Some(model.clone()));
         let view = gtk::ColumnView::new(Some(sel.clone()));
-        view.append_column(&name_column(&model));
+        let names = gtk::ColumnViewColumn::new(Some("Name"), Some(name_cells(&model)));
+        names.set_expand(true);
+        view.append_column(&names);
+        let pictures = Pictures::default();
+        let grid = gtk::GridView::builder()
+            .factory(&tiles(&model, &pictures))
+            .css_classes(["tiles"])
+            .build();
         view.append_column(&text_column("Size", 100, &model, |l, i| {
             if l.row(i).is_dir {
                 "—".into()
@@ -347,34 +493,6 @@ impl Pane {
             .hexpand(true)
             .build();
         crumb_scroll.set_tooltip_text(Some("Click the empty part to type an address"));
-        // Names matter most: a narrow view gives up the type first, then the date.
-        let columns = view.columns();
-        let (a, w) = (scroll.hadjustment(), view.downgrade());
-        let fit = move || {
-            let (a, w, columns) = (a.clone(), w.clone(), columns.clone());
-            // Later, because this runs in the middle of laying out.
-            glib::idle_add_local_once(move || {
-                let Some(w) = w.upgrade() else { return };
-                // Larger text needs wider columns.
-                let scale = look::text_scale(&w);
-                for (i, least, wide) in [(1, 300.0, 100.0), (2, 600.0, 120.0), (3, 440.0, 160.0)] {
-                    let c = columns.item(i).and_downcast::<gtk::ColumnViewColumn>();
-                    if let Some(c) = c {
-                        let show = a.page_size() >= least * scale;
-                        c.set_visible(show);
-                        // GTK 4.6 keeps the width of a hidden column reserved.
-                        c.set_fixed_width(if show { (wide * scale) as i32 } else { 0 });
-                    }
-                }
-            });
-        };
-        let f = fit.clone();
-        scroll.hadjustment().connect_page_size_notify(move |_| f());
-        if let Some(s) = gtk::Settings::default() {
-            let f = fit.clone();
-            s.connect_gtk_xft_dpi_notify(move |_| f());
-            s.connect_gtk_font_name_notify(move |_| fit());
-        }
         // A long path shows its end, which is where you are.
         crumb_scroll
             .hadjustment()
@@ -421,12 +539,27 @@ impl Pane {
         let over = gtk::Overlay::new();
         over.set_child(Some(&scroll));
         over.add_overlay(&state_box);
+        over.set_hexpand(true);
+        let (above, below) = (gtk::Box::default(), gtk::Box::default());
+        below.add_css_class("below");
+        // Now, not later: GTK does not notice a new width of something hidden.
+        below.set_size_request(sides::WIDTH, -1);
+        let across = gtk::Box::default();
+        across.append(&above);
+        across.append(&over);
+        across.append(&below);
+        let frame = gtk::ScrolledWindow::builder()
+            .child(&across)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("pane");
         root.append(&toolbar());
         root.append(&search_bar);
-        root.append(&over);
+        root.append(&frame);
         let foot = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
@@ -466,6 +599,17 @@ impl Pane {
             counting: Cell::new(false),
             slow: Cell::new(false),
             view: view.clone(),
+            grid: grid.clone(),
+            shown_as: Cell::default(),
+            usual_view: Cell::default(),
+            pictures,
+            pictures_due: Cell::new(None),
+            pictures_stop: RefCell::default(),
+            frame,
+            above,
+            below,
+            sides: RefCell::default(),
+            arrival: RefCell::default(),
             scroll,
             model,
             sel,
@@ -495,6 +639,64 @@ impl Pane {
             watch: RefCell::new(None),
             live: Cell::new(false),
         }));
+
+        // Later, because this runs in the middle of laying out.
+        let weak = Rc::downgrade(&pane.0);
+        let fit = move || {
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(p) = weak.upgrade() {
+                    Pane(p).fit();
+                }
+            });
+        };
+        let f = fit.clone();
+        let across = pane.0.scroll.hadjustment();
+        across.connect_page_size_notify(move |_| f());
+        let f = fit.clone();
+        let across = pane.0.frame.hadjustment();
+        across.connect_page_size_notify(move |_| f());
+        if let Some(s) = gtk::Settings::default() {
+            let f = fit.clone();
+            s.connect_gtk_xft_dpi_notify(move |_| f());
+            s.connect_gtk_font_name_notify(move |_| fit());
+        }
+        let weak = Rc::downgrade(&pane.0);
+        pane.0.scroll.vadjustment().connect_changed({
+            let weak = weak.clone();
+            move |_| {
+                if let Some(p) = weak.upgrade() {
+                    Pane(p).pictures_soon();
+                }
+            }
+        });
+        pane.0.scroll.vadjustment().connect_value_changed(move |_| {
+            if let Some(p) = weak.upgrade() {
+                Pane(p).pictures_soon();
+            }
+        });
+        // In the columns view Left goes to the folder above, Right into the selected one.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&pane.0);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            use gtk::gdk::{Key, ModifierType as Mods};
+            let held = Mods::CONTROL_MASK | Mods::ALT_MASK | Mods::SHIFT_MASK | Mods::SUPER_MASK;
+            let p = weak.upgrade().map(Pane);
+            let p = p.filter(|p| p.0.shown_as.get() == View::Columns && !mods.intersects(held));
+            match (key, p) {
+                (Key::Left | Key::KP_Left, Some(p)) => p.up(),
+                (Key::Right | Key::KP_Right, Some(p)) => {
+                    if let Some(dir) = p.selected_folder() {
+                        *p.0.arrival.borrow_mut() = Some((dir.clone(), vec![]));
+                        p.navigate(dir);
+                    }
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        pane.0.scroll.add_controller(keys);
 
         if let Some(sorter) = view.sorter() {
             let p = pane.clone();
@@ -583,7 +785,7 @@ impl Pane {
             p.navigate(PathBuf::from(t));
         });
         let p = pane.clone();
-        view.connect_activate(move |_, pos| {
+        let activate = move |pos: u32| {
             // GTK names one row, but Enter means all that are selected. A double click has
             // already reduced the selection to its row.
             let items = if p.0.sel.is_selected(pos) {
@@ -592,7 +794,10 @@ impl Pane {
                 vec![p.path_at(pos as usize)]
             };
             crate::open::open(&p, items);
-        });
+        };
+        let a = activate.clone();
+        view.connect_activate(move |_, pos| a(pos));
+        grid.connect_activate(move |_, pos| activate(pos));
         pane.update_buttons();
         pane
     }
@@ -600,18 +805,25 @@ impl Pane {
     pub fn path(&self) -> PathBuf {
         self.0.state.borrow().path.clone()
     }
+    /// The widget whose children are the rows, or the tiles.
+    fn rows(&self) -> Option<gtk::Widget> {
+        match self.0.shown_as.get() {
+            View::Grid => Some(self.0.grid.clone().upcast()),
+            _ => self.0.view.last_child(),
+        }
+    }
     /// An empty list cannot take focus, so its frame does; file keys work in both.
     pub fn focus_list(&self) {
         // The rows live in an inner list (the last child); focus on the outer view
         // would leave Ctrl+A and the arrow keys dead.
-        let rows = self.0.view.last_child();
-        if self.0.model.n_items() == 0 || !rows.is_some_and(|r| r.grab_focus()) {
+        if self.0.model.n_items() == 0 || !self.rows().is_some_and(|r| r.grab_focus()) {
             self.0.scroll.grab_focus();
         }
     }
     /// The name of the list for screen readers. The focus is on the inner list.
     pub fn speak_as(&self, name: &str) {
         look::spoken(&self.0.view, name);
+        look::spoken(&self.0.grid, name);
         if let Some(rows) = self.0.view.last_child() {
             look::spoken(&rows, name);
         }
@@ -642,13 +854,317 @@ impl Pane {
             p.show_state();
             p.0.foot.set_text(&p.summary().replace('\n', " "));
             // "2 of 214" is out of date in rows that stayed where they were.
-            let mut row = p.0.view.last_child().and_then(|r| r.first_child());
+            let mut row = p.rows().and_then(|r| r.first_child());
             while let Some(r) = row {
                 if let Some((cell, i)) = cell_of(&r) {
                     mark_row(&cell, &p.0.model, i);
                 }
                 row = r.next_sibling();
             }
+            p.show_sides();
+            p.pictures_soon();
+        });
+    }
+
+    /// Names matter most: a narrow view gives up the type first, then the date.
+    fn fit(&self) {
+        let (width, view) = (self.0.scroll.hadjustment().page_size(), &self.0.view);
+        // Larger text needs wider columns.
+        let scale = look::text_scale(view);
+        let alone = self.0.shown_as.get() == View::Columns;
+        for (i, least, wide) in [(1, 300.0, 100.0), (2, 600.0, 120.0), (3, 440.0, 160.0)] {
+            let c = view.columns().item(i);
+            if let Some(c) = c.and_downcast::<gtk::ColumnViewColumn>() {
+                let show = !alone && width >= least * scale;
+                c.set_visible(show);
+                // GTK 4.6 keeps the width of a hidden column reserved.
+                c.set_fixed_width(if show { (wide * scale) as i32 } else { 0 });
+            }
+        }
+        // As many tiles as fit. GTK builds 30 lines of the most it is allowed, seen or not.
+        let tile = (f64::from(TILE) * scale).max(f64::from(TILE)) + 32.0;
+        self.0
+            .grid
+            .set_max_columns((width / tile).clamp(1.0, 40.0) as u32);
+        self.show_sides();
+    }
+
+    /// The only selected item, if it is a folder.
+    fn selected_folder(&self) -> Option<PathBuf> {
+        let sel = self.0.sel.selection();
+        let i = (sel.size() == 1).then(|| sel.nth(0) as usize)?;
+        let dir = self.0.model.list().row(i).is_dir;
+        dir.then(|| self.path_at(i))
+    }
+
+    /// The view chosen by the user: kept for this folder, or for this tab if it is columns.
+    pub fn choose_view(&self, v: View) {
+        let usual = self.0.usual_view.get();
+        if v != View::Columns || usual == v {
+            let own = (v != usual).then_some(v);
+            self.0.orders.set(self.path(), |o| o.view = own);
+        }
+        self.show_as(v);
+        self.focus_list();
+    }
+
+    /// The view of folders without one of their own, from the settings.
+    pub fn default_view(&self, v: View) {
+        if self.0.usual_view.replace(v) != v {
+            self.show_as(self.0.orders.get(&self.path()).view.unwrap_or(v));
+        }
+    }
+
+    /// Columns stay when going to another folder: that is what they are for.
+    fn view_for(&self, dir: &Path) -> View {
+        match (self.0.shown_as.get(), self.0.usual_view.get()) {
+            (View::Columns, usual) if usual != View::Columns => View::Columns,
+            (_, usual) => self.0.orders.get(dir).view.unwrap_or(usual),
+        }
+    }
+
+    fn show_as(&self, v: View) {
+        if self.0.shown_as.replace(v) == v {
+            return;
+        }
+        let i = &self.0;
+        let had = has_focus_inside(&i.scroll);
+        // Only the one shown has the model, or rows would be built for both.
+        if v == View::Grid {
+            i.view.set_model(None::<&gtk::MultiSelection>);
+            i.scroll.set_child(Some(&i.grid));
+            i.grid.set_model(Some(&i.sel));
+            i.search_bar.set_key_capture_widget(Some(&i.grid));
+        } else {
+            i.grid.set_model(None::<&gtk::MultiSelection>);
+            i.scroll.set_child(Some(&i.view));
+            i.view.set_model(Some(&i.sel));
+            i.search_bar.set_key_capture_widget(Some(&i.view));
+            if let Some(titles) = i.view.first_child() {
+                titles.set_visible(v == View::List);
+            }
+        }
+        self.fit();
+        if had {
+            self.focus_list();
+        }
+        let sel = i.sel.selection();
+        if !sel.is_empty() {
+            self.reveal(sel.nth(0));
+        }
+        self.count_soon();
+    }
+
+    /// Scrolls to a row and makes it the one the arrow keys start from.
+    fn reveal(&self, at: u32) {
+        let p = self.clone();
+        glib::spawn_future_local(async move {
+            next_frame(&p.0.scroll).await; // new rows have no height yet
+            let Some(rows) = p.rows() else { return };
+            let _ = rows.activate_action("list.scroll-to-item", Some(&at.to_variant()));
+            next_frame(&p.0.scroll).await;
+            let mut row = rows.first_child();
+            while let Some(r) = row {
+                if cell_of(&r).is_some_and(|c| c.1 == at) {
+                    if has_focus_inside(&p.0.scroll) {
+                        r.grab_focus();
+                    }
+                    return;
+                }
+                row = r.next_sibling();
+            }
+        });
+    }
+
+    /// Goes to a folder and selects a name in it.
+    fn go_to(&self, dir: &Path, name: Vec<u8>) {
+        *self.0.arrival.borrow_mut() = Some((dir.to_owned(), name));
+        self.focus_list();
+        self.navigate(dir.to_owned());
+    }
+
+    /// Selects the name this folder was opened for, once it is there.
+    fn arrive(&self, all_read: bool) {
+        let wanted = self.0.arrival.borrow().clone();
+        let Some((_, name)) = wanted.filter(|w| w.0 == self.path()) else {
+            return;
+        };
+        let at = if name.is_empty() {
+            (all_read && self.0.model.n_items() > 0).then_some(0)
+        } else {
+            self.0.model.list().position_of(&name)
+        };
+        if at.is_some() || all_read {
+            self.0.arrival.take();
+        }
+        // A choice made while the folder was being read counts more.
+        if let Some(at) = at.filter(|_| self.0.sel.selection().is_empty()) {
+            self.0.sel.select_item(at as u32, true);
+            self.reveal(at as u32);
+        }
+    }
+
+    /// Fills the space around the open folder in the columns view.
+    fn show_sides(&self) {
+        let i = &self.0;
+        let width = i.frame.hadjustment().page_size() as i32;
+        let on = i.shown_as.get() == View::Columns;
+        let fits = if on { width / sides::WIDTH } else { 0 };
+        i.above.set_visible(fits > 2);
+        i.below.set_visible(fits > 1);
+        let path = self.path();
+        let mut wanted: Vec<(PathBuf, Option<Vec<u8>>)> = path
+            .ancestors()
+            .zip(path.ancestors().skip(1))
+            .take((fits - 2).clamp(0, 4) as usize)
+            .map(|(down, dir)| {
+                let name = down.file_name().map(|n| n.as_bytes().to_vec());
+                (dir.to_owned(), name)
+            })
+            .collect();
+        wanted.reverse();
+        let above = wanted.len();
+        wanted.extend(
+            self.selected_folder()
+                .filter(|_| fits > 1)
+                .map(|d| (d, None)),
+        );
+        let old = i.sides.take();
+        let (hidden, mixed) = {
+            let st = i.state.borrow();
+            (st.hidden, st.mixed)
+        };
+        let new: Vec<Rc<Side>> = wanted
+            .into_iter()
+            .map(|(dir, name)| {
+                let order = i.orders.get(&dir).order;
+                let shape = sides::Shape {
+                    order,
+                    hidden,
+                    mixed,
+                };
+                let side = old.iter().find(|s| s.is(&dir, shape)).cloned();
+                let side = side.unwrap_or_else(|| {
+                    let weak = Rc::downgrade(i);
+                    Side::new(&dir, shape, move |dir, name| {
+                        if let Some(p) = weak.upgrade() {
+                            Pane(p).go_to(dir, name);
+                        }
+                    })
+                });
+                side.mark(name);
+                side
+            })
+            .collect();
+        let place = |b: &gtk::Box, now: &[Rc<Side>]| {
+            let mut child = b.first_child();
+            let mut same = true;
+            for s in now {
+                same &= child.as_ref() == Some(s.root.upcast_ref());
+                child = child.and_then(|c| c.next_sibling());
+            }
+            if same && child.is_none() {
+                return;
+            }
+            while let Some(c) = b.first_child() {
+                b.remove(&c);
+            }
+            for s in now {
+                if s.root.parent().is_some() {
+                    s.root.unparent();
+                }
+                b.append(&s.root);
+            }
+        };
+        place(&i.above, &new[..above]);
+        place(&i.below, &new[above..]);
+        i.sides.replace(new);
+    }
+
+    /// Looks for pictures once nothing has scrolled or changed for a moment.
+    fn pictures_soon(&self) {
+        if self.0.shown_as.get() != View::Grid {
+            return;
+        }
+        self.0.pictures_stop.borrow().store(true, Ordering::Relaxed);
+        let due = Instant::now() + std::time::Duration::from_millis(100);
+        if self.0.pictures_due.replace(Some(due)).is_some() {
+            return; // already waiting
+        }
+        let weak = Rc::downgrade(&self.0);
+        glib::spawn_future_local(async move {
+            loop {
+                let Some(p) = weak.upgrade().map(Pane) else {
+                    return;
+                };
+                let left = p.0.pictures_due.get().map(|d| d - Instant::now());
+                match left.filter(|l| !l.is_zero()) {
+                    Some(left) => {
+                        drop(p);
+                        glib::timeout_future(left).await;
+                    }
+                    None => {
+                        p.0.pictures_due.set(None);
+                        return p.find_pictures();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Only for tiles that can be seen and have none yet.
+    fn find_pictures(&self) {
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.0.pictures_stop.borrow_mut() = stop.clone();
+        let (grid, height) = (&self.0.grid, f64::from(self.0.scroll.height()));
+        let mut files = Vec::new();
+        let mut tiles = Vec::new();
+        let mut tile = grid.first_child();
+        while let Some(t) = tile {
+            tile = t.next_sibling();
+            let top = t.translate_coordinates(&self.0.scroll, 0.0, 0.0);
+            let seen = |y: f64| y < height && y + f64::from(t.height()) > 0.0;
+            if !t.is_mapped() || !top.is_some_and(|p| seen(p.1)) {
+                continue;
+            }
+            let Some((cell, i)) = cell_of(&t).filter(|c| c.1 < self.0.model.n_items()) else {
+                continue;
+            };
+            let Some(img) = cell.first_child().and_downcast::<gtk::Image>() else {
+                continue;
+            };
+            let l = self.0.model.list();
+            let row = l.row(i as usize);
+            if !row.is_dir && !img.has_css_class("picture") {
+                files.push((self.path_at(i as usize), row.mtime));
+                tiles.push((cell, img, i, l.name(i as usize).to_vec(), row.mtime));
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let (p, dir, px) = (self.clone(), self.path(), TILE * grid.scale_factor());
+        glib::spawn_future_local(async move {
+            let got = |k: usize, t: gtk::gdk::Texture| {
+                let (cell, img, i, name, mtime) = &tiles[k];
+                if p.path() != dir {
+                    return;
+                }
+                // The tile may stand for another file by now.
+                let l = p.0.model.list();
+                if cell.widget_name().parse() == Ok(*i)
+                    && (*i as usize) < l.len()
+                    && l.name(*i as usize) == name.as_slice()
+                {
+                    show_picture(img, &t);
+                }
+                let mut known = p.0.pictures.borrow_mut();
+                if known.len() >= 400 {
+                    known.clear(); // at most 15 MB, or 60 on a screen with double pixels
+                }
+                known.insert(name.clone(), (*mtime, t));
+            };
+            thumbs::load(files, px, stop, got).await;
         });
     }
 
@@ -661,6 +1177,7 @@ impl Pane {
             st.generation += 1;
         }
         *self.0.watch.borrow_mut() = None;
+        self.0.sides.take();
         self.0.model.replace(listing::Listing::default());
     }
 
@@ -715,22 +1232,9 @@ impl Pane {
 
     /// The row at a point of the list's frame, and its widget.
     fn row_at(&self, x: f64, y: f64) -> Option<(u32, gtk::Widget)> {
-        let rows = self.0.view.last_child()?;
-        let (_, y) = self.0.scroll.translate_coordinates(&rows, x, y)?;
-        let mut child = rows.first_child();
-        if y < 0.0 {
-            return None; // the column titles
-        }
-        while let Some(c) = child {
-            let (_, top) = c.translate_coordinates(&rows, 0.0, 0.0)?;
-            // Not worked out from the height: a name with a line break makes a taller row.
-            if c.is_mapped() && (top..top + f64::from(c.height())).contains(&y) {
-                let (_, i) = cell_of(&c)?;
-                return (i < self.0.model.n_items()).then_some((i, c));
-            }
-            child = c.next_sibling();
-        }
-        None
+        let rows = self.rows()?;
+        let (x, y) = self.0.scroll.translate_coordinates(&rows, x, y)?;
+        row_under(&rows, x, y).filter(|r| r.0 < self.0.model.n_items())
     }
 
     /// Remembers the selection before GTK's own click handling changes it.
@@ -972,7 +1476,9 @@ impl Pane {
         }
     }
     pub fn up(&self) {
-        if let Some(parent) = self.path().parent() {
+        let here = self.path();
+        if let (Some(parent), Some(name)) = (here.parent(), here.file_name()) {
+            *self.0.arrival.borrow_mut() = Some((parent.to_owned(), name.as_bytes().to_vec()));
             self.navigate(parent.to_owned());
         }
     }
@@ -991,6 +1497,7 @@ impl Pane {
             st.query.clone()
         };
         self.keep_selection(|m| m.set_view(on, &q));
+        self.show_sides();
     }
     /// Sorting a big folder again takes long, so it is read again instead, off the UI thread.
     pub fn folders_first(&self, first: bool) {
@@ -1021,7 +1528,7 @@ impl Pane {
         if std::mem::replace(&mut self.0.state.borrow_mut().order, order) == order {
             return;
         }
-        self.0.orders.set(self.path(), order);
+        self.0.orders.set(self.path(), |o| o.order = order);
         self.keep_selection(|m| m.set_order(order));
         self.0.scroll.vadjustment().set_value(0.0);
     }
@@ -1067,8 +1574,9 @@ impl Pane {
 
     /// First batch of a folder: switch to it (history, address, title).
     fn install(&self, mut l: listing::Listing, to: &Path, record: bool) {
-        let order = self.0.orders.get(to);
+        let order = self.0.orders.get(to).order;
         let same = to == self.path();
+        let view = self.view_for(to);
         let new_order;
         let shown = {
             let mut st = self.0.state.borrow_mut();
@@ -1091,16 +1599,29 @@ impl Pane {
         self.0.live.set(false);
         *self.0.watch.borrow_mut() = None;
         if same {
-            self.keep_selection(|m| m.replace(l));
+            self.0.sides.take(); // reading again means all that is shown
         } else {
-            self.keep_focus(|| self.0.model.replace(l));
+            self.0.pictures.borrow_mut().clear();
         }
+        self.keep_focus(|| {
+            if view != self.0.shown_as.get() {
+                // The new view should not first build the old rows.
+                self.0.model.replace(listing::Listing::default());
+                self.show_as(view);
+            }
+            if same {
+                self.keep_selection(|m| m.replace(l));
+            } else {
+                self.0.model.replace(l);
+            }
+        });
         if new_order {
             self.show_arrow(order);
         }
         if record && (has_focus_inside(&self.0.root) || has_focus_inside(&self.0.bar)) {
             self.focus_list(); // so Ctrl+V works right after going somewhere
         }
+        self.arrive(false);
         self.update_buttons();
         if let Some(f) = &*self.0.on_change.borrow() {
             f(self);
@@ -1156,7 +1677,10 @@ impl Pane {
         let model = &self.0.model;
         let n = model.list().len();
         let adj = self.0.scroll.vadjustment();
-        let anchor = (adj.value() > 0.0 && n > 0).then(|| {
+        // ponytail: not for the grid, whose lines hold several files; it may jump once if someone
+        // scrolls while a large folder is still being read.
+        let lines = self.0.shown_as.get() != View::Grid;
+        let anchor = (lines && adj.value() > 0.0 && n > 0).then(|| {
             let row_h = adj.upper() / n as f64;
             let idx = ((adj.value() / row_h) as usize).min(n - 1);
             (
@@ -1171,10 +1695,11 @@ impl Pane {
             all.set_view(st.hidden, &st.query);
         }
         self.keep_selection(|m| m.replace(all));
+        self.arrive(false);
         if let Some((name, off, row_h)) = anchor {
             let pos = model.list().position_of(&name);
             if let Some(pos) = pos {
-                next_frame(&self.0.view).await; // wait for the new height
+                next_frame(&self.0.scroll).await; // wait for the new height
                 adj.set_value(pos as f64 * row_h + off);
             }
         }
@@ -1244,7 +1769,7 @@ impl Pane {
                 self.0.first_rows.set(Some(t0.elapsed()));
                 let pane = self.clone();
                 glib::spawn_future_local(async move {
-                    next_frame(&pane.0.view).await;
+                    next_frame(&pane.0.scroll).await;
                     pane.0.first_painted.set(Some(t0.elapsed()));
                 });
             }
@@ -1269,6 +1794,7 @@ impl Pane {
                 if !installed {
                     self.install(listing::Listing::default(), &to, record);
                 }
+                self.arrive(true);
                 let watch = match watch {
                     Some(Ok(w)) => Some(w),
                     _ => None,
@@ -1383,6 +1909,16 @@ fn toolbar() -> gtk::Box {
         "fm-arrow-up-down-symbolic",
         "Sort by",
         &menu(&sort),
+    ));
+    let views = [
+        ("List", "win.view-list"),
+        ("Grid", "win.view-grid"),
+        ("Columns", "win.view-columns"),
+    ];
+    b.append(&look::menu_button(
+        "fm-stretch-horizontal-symbolic",
+        "Show as",
+        &menu(&views),
     ));
     b
 }

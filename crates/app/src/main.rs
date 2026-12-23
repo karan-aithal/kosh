@@ -10,6 +10,8 @@ mod prefs;
 mod props;
 mod share;
 mod sidebar;
+mod sides;
+mod thumbs;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -1351,7 +1353,6 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         "Filter this folder",
         "win.filter",
     ));
-    gtk::Window::set_default_icon_name("filemanager-dev");
     let win = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Files")
@@ -1569,14 +1570,14 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             pane.load(first, false).await;
             let n = pane.0.model.list().len();
             let loaded = t.elapsed();
-            next_frame(&pane.0.view).await;
+            next_frame(&pane.0.scroll).await;
             let shown = t.elapsed();
             let adj = pane.0.scroll.vadjustment();
             let mut ms: Vec<f64> = Vec::new();
             for i in 0..200 {
                 let f = Instant::now();
                 adj.set_value((adj.upper() - adj.page_size()) * f64::from(i * 37 % 200) / 200.0);
-                next_frame(&pane.0.view).await;
+                next_frame(&pane.0.scroll).await;
                 ms.push(f.elapsed().as_secs_f64() * 1e3);
             }
             ms.sort_by(f64::total_cmp);

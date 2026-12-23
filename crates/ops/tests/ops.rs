@@ -298,10 +298,13 @@ fn folder_sorts_survive_a_restart_with_any_name() {
     let e = Env::new("folders");
     let f = Folders::open(&e.ops).unwrap();
     let odd = PathBuf::from(OsStr::from_bytes(b"/x/new\nline \xff"));
-    f.set_sort(&odd, Some("size")).unwrap();
-    f.set_sort(&odd, Some("date-desc")).unwrap();
-    f.set_sort(Path::new("/x/b/"), Some("size")).unwrap();
-    f.set_sort(Path::new("/x/b"), None).unwrap(); // the same folder
+    f.set(&odd, "size", "grid").unwrap();
+    f.set(&odd, "date-desc", "").unwrap();
+    f.set(Path::new("/x/b/"), "size", "list").unwrap();
+    f.set(Path::new("/x/b"), "", "").unwrap(); // the same folder
     let again = Folders::open(&e.ops).unwrap();
-    assert_eq!(again.sorts().unwrap(), [(odd, "date-desc".to_owned())]);
+    assert_eq!(
+        again.all().unwrap(),
+        [(odd, "date-desc".to_owned(), String::new())]
+    );
 }
