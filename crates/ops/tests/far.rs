@@ -1,6 +1,6 @@
 //! Copying to and from a "server": the real `sftp-server` of OpenSSH, started here without any
 //! network. Needs the package `openssh-sftp-server`.
-use ops::{run, Event, Kind, Ops, Policy, Queue, TrashCfg};
+use ops::{change, run, Change, Event, Kind, Ops, Policy, Queue, TrashCfg};
 use remote::{Address, Sftp};
 use std::{
     ffi::OsStr,
@@ -660,4 +660,76 @@ fn what_is_added_during_a_move_stays() {
     assert_eq!(fs::read_dir(p.near("t")).unwrap().count(), 40);
     let left: Vec<_> = tree(&p.far("t")).into_iter().map(|e| e.0).collect();
     assert_eq!(left, ["", "added"].map(PathBuf::from));
+}
+
+/// Permissions are changed only inside the test's own folder, too.
+#[test]
+fn permissions() {
+    let p = Place::new("perms");
+    let mode = |f: &str| p.far(f).metadata().unwrap().mode() & 0o7777;
+    let set = |f: &str, m| fs::set_permissions(p.far(f), fs::Permissions::from_mode(m)).unwrap();
+    // With the addition that never follows links, and for servers without it.
+    for deny in ["", "exec /usr/lib/openssh/sftp-server -P lsetstat;"] {
+        p.connect(deny);
+        fs::create_dir_all(p.far("t/in/deep")).unwrap();
+        for i in 0..70 {
+            fs::write(p.far(&format!("t/in/{i}")), "x").unwrap();
+            set(&format!("t/in/{i}"), 0o644);
+        }
+        fs::write(p.far("t/in/deep/\n"), "x").unwrap();
+        fs::write(p.far("t/run"), "x").unwrap();
+        fs::write(p.far("outside"), "x").unwrap();
+        for (f, m) in [
+            ("t/run", 0o4755),
+            ("outside", 0o644),
+            ("t/in/deep/\n", 0o600),
+        ] {
+            set(f, m);
+        }
+        for d in ["t", "t/in", "t/in/deep"] {
+            set(d, 0o755);
+        }
+        let _ = symlink(p.far("outside"), p.far("t/link"));
+        let _ = symlink(p.far("outside"), p.far("link"));
+        let n = ops::count(&[p.there("t")], &GO, &mut |_| {});
+        assert_eq!((n.files, n.folders, n.links, n.bytes), (72, 3, 1, 72));
+
+        // One file: nothing else, and the special bits stay.
+        let how = |set, clear| Change { set, clear };
+        let r = change(&[p.there("t/run")], how(0o020, 0o001), false, &GO);
+        assert_eq!((r.done, r.failed, r.error), (1, 0, None));
+        assert_eq!((mode("t/run"), mode("t")), (0o4774, 0o755));
+        // A folder alone, then with all inside. Files keep "run", links are left alone.
+        let r = change(&[p.there("t")], how(0, 0o005), false, &GO);
+        assert_eq!((r.done, mode("t"), mode("t/in")), (1, 0o750, 0o755));
+        let r = change(&[p.there("t")], how(0o010, 0o777 & !0o710), true, &GO);
+        assert_eq!(
+            (r.done, r.same, r.failed, r.ignored),
+            (74, 1, 0, 0),
+            "{r:?}"
+        );
+        assert_eq!((mode("t"), mode("t/in/deep")), (0o710, 0o710));
+        assert_eq!((mode("t/in/69"), mode("t/run")), (0o600, 0o4710));
+        // Even the way in can be taken away and given back.
+        let r = change(&[p.there("t")], how(0, 0o777), true, &GO);
+        assert_eq!((r.done, r.failed), (75, 0), "{r:?}");
+        assert_eq!(mode("t"), 0);
+        let r = change(&[p.there("t")], how(0o700, 0), true, &GO);
+        assert_eq!((r.done, r.failed), (75, 0), "{r:?}");
+        assert_eq!((mode("t/in/deep"), mode("t/in/0")), (0o700, 0o600));
+        // Links, as chosen, and what is gone.
+        let r = change(&[p.there("link")], how(0o777, 0), true, &GO);
+        assert_eq!((r.done, r.failed), (0, 0));
+        let r = change(&[p.there("gone")], how(0o777, 0), true, &GO);
+        assert_eq!((r.done, r.failed), (0, 1));
+        // The request itself does not follow a link that appeared after the look either.
+        let (files, link) = remote::for_copying(&p.there("link")).unwrap();
+        files.set_modes(&[(link, 0o777)], &GO)[0]
+            .as_ref()
+            .unwrap_err();
+        assert_eq!(mode("outside"), 0o644);
+        let stop = AtomicBool::new(true);
+        let r = change(&[p.there("t")], how(0o077, 0), true, &stop);
+        assert!(r.stopped && r.done == 0 && mode("t") == 0o700);
+    }
 }

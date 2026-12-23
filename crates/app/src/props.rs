@@ -32,7 +32,69 @@ fn when(secs: i64) -> Option<String> {
     t.format("%Y-%m-%d %H:%M:%S").ok().map(Into::into)
 }
 
+/// As `look`, on a server.
+fn look_far(items: &[PathBuf]) -> io::Result<Facts> {
+    use remote::Kind;
+    let mut f = Facts {
+        all: 0o777,
+        mine: true, // only the server knows; it says no if not
+        ..Facts::default()
+    };
+    let no = AtomicBool::new(false);
+    let mut silent = false;
+    for p in items {
+        let (files, there) = remote::find(p)?;
+        let a = files.stat(&there, &no)?;
+        if let (Kind::File | Kind::Folder, Some(m)) = (a.kind(), a.mode) {
+            f.all &= m;
+            f.any |= m & 0o777;
+            match a.kind() {
+                Kind::Folder => f.folders += 1,
+                _ => f.files += 1,
+            }
+        }
+        silent |= a.mode.is_none();
+        let [one] = items else { continue };
+        let kind = match a.kind() {
+            Kind::Folder => "inode/directory".into(),
+            Kind::Link => "inode/symlink".into(),
+            Kind::Other => "application/octet-stream".into(),
+            Kind::File => gio::content_type_guess(there.file_name().map(Path::new), None).0,
+        };
+        f.rows
+            .push(("Type", gio::content_type_get_description(&kind).into()));
+        f.rows
+            .push(("Location", shown(remote::above(one).unwrap_or(one))));
+        if a.kind() == Kind::Link {
+            let to = files.read_link(&there, &no)?;
+            f.rows.push(("Points to", to.to_string_lossy().into()));
+        }
+        f.rows.extend(
+            when(a.mtime)
+                .filter(|_| a.mtime > 0)
+                .map(|t| ("Modified", t)),
+        );
+        if let Some((user, group)) = a.owner {
+            let text = format!("user number {user}, group number {group}");
+            f.rows.push(("Owner", text));
+        }
+    }
+    if let [one, _, ..] = items {
+        f.rows
+            .push(("Location", one.parent().map_or(String::new(), shown)));
+    }
+    if silent {
+        (f.files, f.folders) = (0, 0);
+        f.rows
+            .push(("Permissions", "The server doesn't say".into()));
+    }
+    Ok(f)
+}
+
 fn look(items: &[PathBuf]) -> io::Result<Facts> {
+    if items.iter().any(|p| remote::split(p).is_some()) {
+        return look_far(items);
+    }
     let mut f = Facts {
         all: 0o777,
         mine: true,
@@ -92,7 +154,7 @@ fn look(items: &[PathBuf]) -> io::Result<Facts> {
 }
 
 fn shown(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    remote::shown(p)
 }
 
 fn mode_text(m: u32) -> String {
@@ -111,12 +173,11 @@ fn plural(n: u64, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-fn size_text(c: &ops::Count, busy: bool) -> String {
-    let mut s = format!(
-        "{} ({} on the drive)",
-        glib::format_size(c.bytes),
-        glib::format_size(c.disk)
-    );
+fn size_text(c: &ops::Count, far: bool, busy: bool) -> String {
+    let mut s = glib::format_size(c.bytes).to_string();
+    if !far {
+        s += &format!(" ({} on the drive)", glib::format_size(c.disk));
+    }
     if busy {
         s += ", still counting";
     }
@@ -188,7 +249,7 @@ pub fn open(app: &Rc<App>) {
         let its = items.clone();
         match gio::spawn_blocking(move || look(&its)).await {
             Ok(Ok(f)) => show(&app, items, f),
-            Ok(Err(e)) => app.say(&format!("Couldn't read the properties: {e}")),
+            Ok(Err(e)) => app.say(&format!("Couldn't read the properties: {}", ops::why(&e))),
             Err(_) => app.say("Couldn't read the properties"),
         }
     });
@@ -240,7 +301,8 @@ fn show(app: &Rc<App>, items: Vec<PathBuf>, facts: Facts) {
     if facts.files + facts.folders > 0 {
         permissions(app, &win, &page, items.clone(), &facts);
     }
-    if items.len() == 1 && facts.files == 1 {
+    // ponytail: for a file of a server all of it would have to come here first.
+    if items.len() == 1 && facts.files == 1 && remote::split(&items[0]).is_none() {
         checksums(&page, items[0].clone(), closed);
     }
     let scroll = gtk::ScrolledWindow::builder()
@@ -256,6 +318,7 @@ fn show(app: &Rc<App>, items: Vec<PathBuf>, facts: Facts) {
 fn measure(items: Arc<Vec<PathBuf>>, cancel: Arc<AtomicBool>, size: gtk::Label, text: gtk::Label) {
     use futures_util::StreamExt;
     let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let far = items.iter().any(|p| remote::split(p).is_some());
     gio::spawn_blocking(move || {
         let mut last = std::time::Instant::now();
         let all = ops::count(&items, &cancel, &mut |c| {
@@ -268,7 +331,7 @@ fn measure(items: Arc<Vec<PathBuf>>, cancel: Arc<AtomicBool>, size: gtk::Label, 
     });
     glib::spawn_future_local(async move {
         while let Some((c, busy)) = rx.next().await {
-            size.set_text(&size_text(&c, busy));
+            size.set_text(&size_text(&c, far, busy));
             text.set_text(&content_text(&c));
         }
     });

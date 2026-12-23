@@ -84,6 +84,9 @@ fn stopped(cancel: &AtomicBool) -> bool {
 
 /// Counts the items and all they contain. `tell` hears about it now and then.
 pub fn count(paths: &[PathBuf], cancel: &AtomicBool, tell: &mut dyn FnMut(&Count)) -> Count {
+    if paths.iter().any(|p| crate::far::is_far(p)) {
+        return crate::far::count_far(paths, cancel, tell);
+    }
     let mut c = Count::default();
     for p in paths {
         if stopped(cancel) {
@@ -157,6 +160,10 @@ pub fn change(paths: &[PathBuf], how: Change, inside: bool, cancel: &AtomicBool)
         if stopped(cancel) {
             break;
         }
+        if crate::far::is_far(p) {
+            crate::far::change_modes(p, how, inside, cancel, &mut out);
+            continue;
+        }
         let r = hold_path(p).and_then(|h| Ok((rfs::fstat(&h)?, h)));
         match r {
             Ok((st, h)) => change_one(&h, &st, st.st_dev, how, inside, cancel, &mut out),
@@ -168,7 +175,7 @@ pub fn change(paths: &[PathBuf], how: Change, inside: bool, cancel: &AtomicBool)
 }
 
 impl Changed {
-    fn fail(&mut self, e: &io::Error) {
+    pub(crate) fn fail(&mut self, e: &io::Error) {
         self.failed += 1;
         self.error.get_or_insert_with(|| e.to_string());
     }

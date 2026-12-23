@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the rest of P3-10: permissions on a server. Still open before it: P3-05 (saved answers), P3-09 (going on after an interruption), P3-13 (connecting again by itself).
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-09 (going on with a file after an interruption). P3-10 is done. Also still open: P3-05 (saved answers), P3-13 (connecting again by itself).
 
 | Task | State |
 |---|---|
@@ -500,7 +500,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - A folder of a server is named `/dev/null/<server>/<path>` inside the app (`place.rs`). `/dev/null` is not a folder, so a local file call that gets such a name by mistake always fails and can never touch a local file. People see and type `ssh://server/path`.
 - Links are listed as links and followed only when opened, as with local folders.
 - The last 16 folders stay in memory and are shown at once while they are read again. If the connection is lost, the rows stay and a message says so.
-- Everything that is not built for servers says so and does nothing: opening files, links, duplicates, properties, search.
+- Everything that is not built for servers says so and does nothing: opening files, links, duplicates, checksums, search.
 - Known limits: no live updates (F5), no free space shown, dates and sizes as the server gives them.
 - Tests against real servers on 127.0.0.1: folders, odd names, links, no permission, a server without SFTP, 10,000 files with 150 ms each way (first rows after two round trips), and a made-up hostile server. Looked at in the window: list and columns, two panes, typed address, lost connection, restart with a server tab open.
 - Not tested: a server other than OpenSSH, a real distant server, a folder with hundreds of thousands of files on a server, a screen reader.
@@ -538,3 +538,13 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Not built, and said so: moving from one place on a server to another, also on the same server.
 - Tests, in the sandbox above: there and back, taken names both ways, onto itself (also through a link and a mounted folder), into itself, a lost connection when sending, something changed or added on the server meanwhile, no permission, cancelled before it begins. Each guard was switched off once to see the tests fail. In the window: F8, cut and paste, dragging with Shift, "Keep both", undo.
 - Not tested: losing the connection while bringing from a server or while the original is removed, cancel in the middle, the note after a crash, a real shared drive (NFS, `sshfs`), a server other than OpenSSH.
+
+## Permissions and properties on a server (P3-10)
+- Alt+Enter works for items of a server: size, contents, type (by name), location, where a link leads, time, owner and permissions. The owner is shown as numbers, SFTP version 3 has no names. No checksums: the whole file would have to come here.
+- Changing permissions follows the rules for local files (`change_modes` in `far.rs`): special bits stay, files inside a folder keep their own "run", permissions are added before going into a folder and taken away after. The question before changing everything inside counts first, "Cancel" is the default. Cannot be undone, and says so.
+- **Links:** the plain request of SFTP follows links, so a link could lead a change to a file elsewhere. Servers with `lsetstat@openssh.com` are asked with that, which never follows. For others only a look just before each change protects, and it is slower (three waits for each item).
+- The result is read back from the server; what it did not keep is reported as such. The top of a server is refused.
+- Known limits: the server does not say before whether the change is allowed, a refusal is reported after; other drives mounted inside a folder on the server are not noticed and are changed too; a running change cannot be cancelled, as here.
+- Tests: `permissions` in `crates/ops/tests/far.rs`, with and without the addition, in the sandbox. Three guards were switched off once to see it fail. In the window: a folder, a file and a link; one change; everything inside, with Enter (nothing happens) and "Change".
+- To run `crates/remote/tests/connect.rs` in the sandbox, also give it `--perms 0700 --tmpfs $XDG_RUNTIME_DIR`.
+- Not tested: a file of someone else, a server that does not say permissions or does not keep them, losing the connection during a change, many thousands of files, several items at once in the window.

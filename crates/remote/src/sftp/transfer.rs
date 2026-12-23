@@ -16,6 +16,8 @@ const DEEPEST: usize = 1000;
 
 const FSYNC: &[u8] = b"fsync@openssh.com";
 const REPLACE: &[u8] = b"posix-rename@openssh.com";
+/// Changes a link itself, never what it leads to.
+const LSETSTAT: &[u8] = b"lsetstat@openssh.com";
 const LIMITS: &[u8] = b"limits@openssh.com";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +296,52 @@ impl Sftp {
         self.act(kind::SETSTAT, how, stop)
     }
 
+    /// Sets the permissions of files and folders, never through a link. Gives those that each
+    /// has afterwards.
+    pub fn set_modes(&self, all: &[(PathBuf, u32)], stop: &AtomicBool) -> Vec<io::Result<u32>> {
+        let mut out = vec![];
+        for some in all.chunks(AT_ONCE) {
+            let ask = |(p, mode): &(PathBuf, u32)| {
+                let how = Body::default().text(LSETSTAT).text(bytes(p));
+                let set = self.ask_with(kind::EXTENDED, how.u32(4).u32(mode & 0o7777))?;
+                Ok((set, self.ask(kind::LSTAT, &[bytes(p)])?))
+            };
+            let asked: Vec<Option<io::Result<_>>> = some
+                .iter()
+                .map(|i| self.has(LSETSTAT).then(|| ask(i)))
+                .collect();
+            for ((p, mode), a) in some.iter().zip(asked) {
+                let r = a.map(|a| {
+                    let (set, now) = a?;
+                    done(&set, stop)?;
+                    attrs(&now, stop)
+                });
+                let r = match r {
+                    // Servers on an older system have the addition, but it always fails.
+                    None => self.set_mode(p, *mode, stop),
+                    Some(Err(e)) if e.kind() == io::ErrorKind::Other => {
+                        self.set_mode(p, *mode, stop)
+                    }
+                    Some(r) => r,
+                };
+                out.push(r.and_then(|a| a.mode.ok_or_else(odd)));
+            }
+        }
+        out
+    }
+
+    /// The plain way, which follows links.
+    // ponytail: only the look just before protects from a link, and it waits three times for
+    // each item. SFTP has nothing better for such servers.
+    fn set_mode(&self, p: &Path, mode: u32, stop: &AtomicBool) -> io::Result<Attrs> {
+        if !matches!(self.stat(p, stop)?.kind(), Kind::File | Kind::Folder) {
+            return Err(io::Error::other("it is no file or folder any more"));
+        }
+        let how = Body::default().text(bytes(p)).u32(4).u32(mode & 0o7777);
+        self.act(kind::SETSTAT, how, stop)?;
+        self.stat(p, stop)
+    }
+
     /// Fails if `to` is taken. `Ok(false)` says that this was the reason.
     pub fn rename(&self, from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<bool> {
         // ponytail: the standard says the server refuses a taken name, and OpenSSH does. For one
@@ -397,7 +445,11 @@ impl Sftp {
 pub struct Inside {
     /// Everything that is no folder. Links are counted, not followed.
     pub files: u64,
+    /// How many of these are links, and how many are devices, pipes or sockets.
+    pub links: u64,
+    pub special: u64,
     pub folders: u64,
+    /// In ordinary files.
     pub bytes: u64,
     /// Folders that could not be read.
     pub unread: u64,
@@ -413,7 +465,11 @@ pub fn count(paths: &[PathBuf], stop: &AtomicBool, tell: impl Fn(Inside)) -> io:
         while let Some((path, a)) = todo.pop() {
             if a.kind() != Kind::Folder {
                 n.files += 1;
-                n.bytes += a.size;
+                match a.kind() {
+                    Kind::Link => n.links += 1,
+                    Kind::Other => n.special += 1,
+                    _ => n.bytes += a.size,
+                }
                 continue;
             }
             n.folders += 1;

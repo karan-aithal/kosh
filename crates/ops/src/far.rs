@@ -389,6 +389,7 @@ fn up(
         size: st.st_size as u64,
         mode: Some(st.st_mode),
         mtime: st.st_mtime as i64,
+        owner: None,
     };
     match sort {
         FileType::Symlink => {
@@ -509,6 +510,144 @@ fn up_children(
     Ok(())
 }
 
+// ---- permissions -----------------------------------------------------------
+
+/// As `count`, on a server. It does not say what belongs to someone else.
+pub(crate) fn count_far(
+    paths: &[PathBuf],
+    cancel: &AtomicBool,
+    tell: &mut dyn FnMut(&Count),
+) -> Count {
+    let last = std::cell::RefCell::new((Count::default(), tell));
+    let words = |n: remote::Inside| Count {
+        files: n.files - n.links - n.special,
+        folders: n.folders,
+        links: n.links,
+        special: n.special,
+        unread: n.unread,
+        bytes: n.bytes,
+        ..Count::default()
+    };
+    let r = remote::count(paths, cancel, |n| {
+        let (last, tell) = &mut *last.borrow_mut();
+        *last = words(n);
+        tell(last);
+    });
+    match r {
+        Ok(n) => words(n),
+        Err(_) => {
+            let mut c = last.into_inner().0;
+            c.unread += 1;
+            c
+        }
+    }
+}
+
+const RWX: u32 = 0o777;
+
+/// As `perms::change_one`, for an item of a server.
+pub(crate) fn change_modes(
+    p: &Path,
+    how: Change,
+    inside: bool,
+    cancel: &AtomicBool,
+    out: &mut Changed,
+) {
+    let found = remote::for_copying(p).and_then(|(files, p)| {
+        not_the_top(&p)?;
+        let a = files.stat(&p, cancel)?;
+        Ok((files, p, a))
+    });
+    match found {
+        Ok((files, p, a)) => change_each(&files, vec![(p, a)], how, inside, cancel, out),
+        Err(e) => out.fail(&e),
+    }
+}
+
+fn change_each(
+    files: &Sftp,
+    items: Vec<(PathBuf, Attrs)>,
+    how: Change,
+    inside: bool,
+    cancel: &AtomicBool,
+    out: &mut Changed,
+) {
+    let tally = |out: &mut Changed, want: u32, r: io::Result<u32>| match r {
+        Ok(now) if now & RWX == want & RWX => out.done += 1,
+        Ok(_) => out.ignored += 1,
+        Err(e) => out.fail(&e),
+    };
+    let (mut now, mut enter) = (vec![], vec![]);
+    for (p, a) in items {
+        let folder = a.kind() == Sort::Folder;
+        if !folder && a.kind() != Sort::File {
+            continue; // a link has no permissions of its own
+        }
+        let Some(old) = a.mode.map(|m| m & 0o7777) else {
+            out.fail(&msg("the server does not say what permissions it has"));
+            continue;
+        };
+        let new = (old | how.set) & !how.clear;
+        if folder && inside {
+            enter.push((p, old, new));
+        } else if new == old {
+            out.same += 1;
+        } else {
+            now.push((p, new));
+        }
+    }
+    // In parts, so that stopping takes effect soon.
+    for some in now.chunks(256) {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        for ((_, want), r) in some.iter().zip(files.set_modes(some, cancel)) {
+            tally(out, *want, r);
+        }
+    }
+    let one = |p: &Path, mode| {
+        let r = files.set_modes(&[(p.to_owned(), mode)], cancel).pop();
+        r.unwrap_or_else(|| Err(msg("no answer")))
+    };
+    for (p, old, new) in enter {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        // Permissions are added before going in and taken away after, so the way in stays open.
+        let first = old | how.set;
+        let mut last = Ok(old);
+        if first != old {
+            last = one(&p, first);
+            if let Err(e) = last {
+                out.fail(&e);
+                continue;
+            }
+        }
+        match files.list(&p, cancel) {
+            Err(e) => out.fail(&e),
+            Ok(all) => {
+                let all = all.into_iter().map(|(n, a)| (p.join(n), a));
+                let (folders, others): (Vec<_>, Vec<_>) =
+                    all.partition(|i| i.1.kind() == Sort::Folder);
+                // Files keep their own "run" permission, as here.
+                let keep = Change {
+                    set: how.set & !0o111,
+                    clear: how.clear & !0o111,
+                };
+                change_each(files, others, keep, true, cancel, out);
+                change_each(files, folders, how, true, cancel, out);
+            }
+        }
+        if new != first {
+            last = one(&p, new);
+        }
+        match new == old {
+            true if last.is_ok() => out.same += 1,
+            _ => tally(out, new, last),
+        }
+    }
+}
+
 /// Refuses the top of a server, which no action here may touch.
 fn not_the_top(there: &Path) -> io::Result<()> {
     match there.file_name() {
@@ -571,6 +710,7 @@ impl Ops {
                 size: 0,
                 mode: Some(0o666),
                 mtime: now as i64,
+                owner: None,
             };
             let made = match kind {
                 "mkdir" => files.make_dir(p, 0o777, &never),

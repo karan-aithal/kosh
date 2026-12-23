@@ -130,7 +130,7 @@ impl<'a> Parts<'a> {
             a.size = u64::from(self.u32()?) << 32 | u64::from(self.u32()?);
         }
         if has & 2 != 0 {
-            self.take(8)?; // the numbers of user and group
+            a.owner = Some((self.u32()?, self.u32()?));
         }
         if has & 4 != 0 {
             a.mode = Some(self.u32()?);
@@ -155,6 +155,8 @@ pub struct Attrs {
     /// With the kind of file, as in `st_mode`. Some servers do not say.
     pub mode: Option<u32>,
     pub mtime: i64,
+    /// The numbers of user and group. They mean something only on the server.
+    pub owner: Option<(u32, u32)>,
 }
 
 impl Attrs {

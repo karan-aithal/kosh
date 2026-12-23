@@ -36,6 +36,7 @@ impl Action {
             "trash",
             "delete",
             "copy-path",
+            "properties",
             "open-tab",
             "reveal",
             "menu",
