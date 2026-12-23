@@ -1,5 +1,6 @@
 //! GTK4 front end. All file logic lives in the `listing` and `ops` crates.
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
+mod address;
 mod history;
 mod keys;
 mod look;
@@ -1724,7 +1725,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             glib::timeout_future(std::time::Duration::from_millis(300)).await;
             let empty = rss_mb();
             let t = Instant::now();
-            pane.load(first, false).await;
+            pane.load(first, pane::Go::Here).await;
             let n = pane.0.model.list().len();
             let loaded = t.elapsed();
             next_frame(&pane.0.scroll).await;

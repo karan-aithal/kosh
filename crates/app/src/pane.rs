@@ -1,6 +1,7 @@
 //! One folder view: its address bar (shown in the window header while the view is active),
 //! type-to-filter, history and the file list.
 use crate::{
+    address::Address,
     look,
     model::{FileModel, RowObject},
     sides::{self, Side},
@@ -267,10 +268,34 @@ impl Orders {
     }
 }
 
+/// A folder that was open and how it was left.
+#[derive(Clone, Default)]
+struct Place {
+    dir: PathBuf,
+    /// The row to go to there. An empty name means the first.
+    item: Option<Vec<u8>>,
+    /// Select it too.
+    select: bool,
+    scroll: Option<f64>,
+}
+
+/// What a load means for back and forward.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Go {
+    /// Reads the open folder again.
+    Here,
+    New,
+    /// To this one of the places visited.
+    To(usize),
+}
+
 struct State {
     path: PathBuf,
-    back: Vec<PathBuf>,
-    forward: Vec<PathBuf>,
+    visited: Vec<Place>,
+    /// Which of them is open.
+    at: usize,
+    /// Which of them is being read.
+    going: Option<usize>,
     hidden: bool,
     /// Folders among the files.
     mixed: bool,
@@ -322,12 +347,13 @@ pub struct Inner {
     above: gtk::Box,
     below: gtk::Box,
     sides: RefCell<Vec<Rc<Side>>>,
-    /// A name to select in a folder on the way to it. An empty name means the first one.
-    arrival: RefCell<Option<(PathBuf, Vec<u8>)>>,
+    /// What to select, and how far to scroll, in a folder on the way to it.
+    arrival: RefCell<Option<Place>>,
     pub scroll: gtk::ScrolledWindow,
     pub model: FileModel,
     sel: gtk::MultiSelection,
     addr: gtk::Entry,
+    typing: std::cell::OnceCell<Rc<Address>>,
     search_bar: gtk::SearchBar,
     back_btn: gtk::Button,
     fwd_btn: gtk::Button,
@@ -614,6 +640,7 @@ impl Pane {
             model,
             sel,
             addr: addr.clone(),
+            typing: std::cell::OnceCell::new(),
             search_bar,
             back_btn: back_btn.clone(),
             fwd_btn: fwd_btn.clone(),
@@ -621,8 +648,12 @@ impl Pane {
             setting_arrow: Cell::new(false),
             state: RefCell::new(State {
                 path: start.to_owned(),
-                back: vec![],
-                forward: vec![],
+                visited: vec![Place {
+                    dir: start.to_owned(),
+                    ..Place::default()
+                }],
+                at: 0,
+                going: None,
                 hidden: false,
                 mixed: false,
                 query: String::new(),
@@ -688,7 +719,7 @@ impl Pane {
                 (Key::Left | Key::KP_Left, Some(p)) => p.up(),
                 (Key::Right | Key::KP_Right, Some(p)) => {
                     if let Some(dir) = p.selected_folder() {
-                        *p.0.arrival.borrow_mut() = Some((dir.clone(), vec![]));
+                        p.expect(&dir, vec![]);
                         p.navigate(dir);
                     }
                 }
@@ -753,6 +784,9 @@ impl Pane {
             let shown = p.0.state.borrow().shown_addr.clone();
             p.0.addr.set_text(&shown);
             p.0.place.set_visible_child_name("crumbs");
+            if let Some(t) = p.0.typing.get() {
+                t.left();
+            }
         });
         addr.add_controller(left);
         let p = pane.clone();
@@ -771,19 +805,19 @@ impl Pane {
             }
         });
         pane.0.scroll.add_controller(click);
-        let p = pane.clone();
-        addr.connect_activate(move |e| {
-            let t = e.text().to_string();
-            if t == p.0.state.borrow().shown_addr {
-                // Untouched; the shown text may be a lossy form of the real path.
-                return p.focus_list();
-            }
-            let t = match t.strip_prefix('~') {
-                Some(rest) => format!("{}{rest}", glib::home_dir().display()),
-                None => t,
-            };
-            p.navigate(PathBuf::from(t));
-        });
+        let (p, q) = (pane.clone(), pane.clone());
+        let typing = Address::new(
+            &addr,
+            move || {
+                let st = p.0.state.borrow();
+                (st.shown_addr.clone(), st.path.clone())
+            },
+            move |to| match to {
+                Some(to) => q.navigate(to),
+                None => q.focus_list(),
+            },
+        );
+        let _ = pane.0.typing.set(typing);
         let p = pane.clone();
         let activate = move |pos: u32| {
             // GTK names one row, but Enter means all that are selected. A double click has
@@ -950,37 +984,87 @@ impl Pane {
         }
         let sel = i.sel.selection();
         if !sel.is_empty() {
-            self.reveal(sel.nth(0));
+            self.reveal(Some(sel.nth(0)), None);
         }
         self.count_soon();
     }
 
-    /// Scrolls to a row and makes it the one the arrow keys start from.
-    fn reveal(&self, at: u32) {
+    /// Scrolls to a row and makes it the one the arrow keys start from. `scroll` counts more
+    /// than having the row in sight.
+    fn reveal(&self, at: Option<u32>, scroll: Option<f64>) {
         let p = self.clone();
         glib::spawn_future_local(async move {
             next_frame(&p.0.scroll).await; // new rows have no height yet
-            let Some(rows) = p.rows() else { return };
-            let _ = rows.activate_action("list.scroll-to-item", Some(&at.to_variant()));
-            next_frame(&p.0.scroll).await;
-            let mut row = rows.first_child();
-            while let Some(r) = row {
-                if cell_of(&r).is_some_and(|c| c.1 == at) {
-                    if has_focus_inside(&p.0.scroll) {
-                        r.grab_focus();
+            let at = at.filter(|i| *i < p.0.model.n_items());
+            if let Some((rows, at)) = p.rows().zip(at) {
+                let _ = rows.activate_action("list.scroll-to-item", Some(&at.to_variant()));
+                next_frame(&p.0.scroll).await;
+                let mut row = rows.first_child();
+                while let Some(r) = row {
+                    if cell_of(&r).is_some_and(|c| c.1 == at) {
+                        if has_focus_inside(&p.0.scroll) {
+                            r.grab_focus();
+                        }
+                        break;
                     }
-                    return;
+                    row = r.next_sibling();
                 }
-                row = r.next_sibling();
+            }
+            if let Some(y) = scroll {
+                p.0.scroll.vadjustment().set_value(y);
             }
         });
     }
 
+    fn expect(&self, dir: &Path, name: Vec<u8>) {
+        *self.0.arrival.borrow_mut() = Some(Place {
+            dir: dir.to_owned(),
+            item: Some(name),
+            select: true,
+            scroll: None,
+        });
+    }
+
+    /// How the open folder looks now, to come back to it.
+    fn place(&self) -> Place {
+        let sel = self.0.sel.selection();
+        let l = self.0.model.list();
+        // Of several selected, the one with the focus.
+        let focus = self.rows().and_then(|r| r.focus_child());
+        let at = focus.and_then(|r| cell_of(&r)).map(|f| f.1);
+        let at = match sel.is_empty() {
+            true => at,
+            false => at.filter(|i| sel.contains(*i)).or_else(|| Some(sel.nth(0))),
+        };
+        Place {
+            dir: self.path(),
+            item: at
+                .filter(|i| (*i as usize) < l.len())
+                .map(|i| l.name(i as usize).to_vec()),
+            select: !sel.is_empty(),
+            scroll: Some(self.0.scroll.vadjustment().value()),
+        }
+    }
+
     /// Goes to a folder and selects a name in it.
     fn go_to(&self, dir: &Path, name: Vec<u8>) {
-        *self.0.arrival.borrow_mut() = Some((dir.to_owned(), name));
+        self.expect(dir, name);
         self.focus_list();
         self.navigate(dir.to_owned());
+    }
+
+    /// Takes a place that cannot be opened any more out of back and forward.
+    fn forget(&self, go: Go) {
+        if let Go::To(i) = go {
+            let mut st = self.0.state.borrow_mut();
+            st.visited.remove(i);
+            if i < st.at {
+                st.at -= 1;
+            }
+            st.going = None;
+        }
+        self.0.arrival.take();
+        self.update_buttons();
     }
 
     /// Selects something just made or renamed here, if its folder is still the open one.
@@ -990,7 +1074,7 @@ impl Pane {
         };
         if dir == self.path() {
             self.0.sel.unselect_all();
-            *self.0.arrival.borrow_mut() = Some((dir.to_owned(), name.as_encoded_bytes().to_vec()));
+            self.expect(dir, name.as_encoded_bytes().to_vec());
             self.reload();
         }
     }
@@ -998,21 +1082,28 @@ impl Pane {
     /// Selects the name this folder was opened for, once it is there.
     fn arrive(&self, all_read: bool) {
         let wanted = self.0.arrival.borrow().clone();
-        let Some((_, name)) = wanted.filter(|w| w.0 == self.path()) else {
+        let Some(wanted) = wanted.filter(|w| w.dir == self.path()) else {
             return;
         };
-        let at = if name.is_empty() {
-            (all_read && self.0.model.n_items() > 0).then_some(0)
-        } else {
-            self.0.model.list().position_of(&name)
+        let at = match &wanted.item {
+            None => None,
+            Some(name) if name.is_empty() => (all_read && self.0.model.n_items() > 0).then_some(0),
+            Some(name) => self.0.model.list().position_of(name),
         };
-        if at.is_some() || all_read {
-            self.0.arrival.take();
+        // The first rows are too few to scroll in.
+        if !all_read && (at.is_none() || wanted.scroll.is_some()) {
+            return;
         }
+        self.0.arrival.take();
         // A choice made while the folder was being read counts more.
-        if let Some(at) = at.filter(|_| self.0.sel.selection().is_empty()) {
+        if !self.0.sel.selection().is_empty() || self.0.scroll.vadjustment().value() > 0.0 {
+            return;
+        }
+        if let Some(at) = at.filter(|_| wanted.select) {
             self.0.sel.select_item(at as u32, true);
-            self.reveal(at as u32);
+        }
+        if at.is_some() || wanted.scroll.is_some_and(|y| y > 0.0) {
+            self.reveal(at.map(|i| i as u32), wanted.scroll);
         }
     }
 
@@ -1183,6 +1274,9 @@ impl Pane {
     /// Frees what a closed view holds: its running load, its watch and its rows. The widgets'
     /// handlers refer to each other, so the rest (small) stays until the window closes.
     pub fn close(&self) {
+        if let Some(t) = self.0.typing.get() {
+            t.close();
+        }
         {
             let mut st = self.0.state.borrow_mut();
             st.cancel.store(true, Ordering::Relaxed);
@@ -1440,8 +1534,8 @@ impl Pane {
 
     fn update_buttons(&self) {
         let st = self.0.state.borrow();
-        self.0.back_btn.set_sensitive(!st.back.is_empty());
-        self.0.fwd_btn.set_sensitive(!st.forward.is_empty());
+        self.0.back_btn.set_sensitive(st.at > 0);
+        self.0.fwd_btn.set_sensitive(st.at + 1 < st.visited.len());
     }
 
     pub fn path_at(&self, i: usize) -> PathBuf {
@@ -1463,34 +1557,37 @@ impl Pane {
     pub fn navigate(&self, to: PathBuf) {
         self.message("");
         let p = self.clone();
-        glib::spawn_future_local(async move { p.load(to, true).await });
+        glib::spawn_future_local(async move { p.load(to, Go::New).await });
     }
     pub fn reload(&self) {
         let (p, to) = (self.clone(), self.path());
-        glib::spawn_future_local(async move { p.load(to, false).await });
+        glib::spawn_future_local(async move { p.load(to, Go::Here).await });
     }
     pub fn back(&self) {
-        let prev = self.0.state.borrow_mut().back.pop();
-        if let Some(prev) = prev {
-            let cur = self.path();
-            self.0.state.borrow_mut().forward.push(cur);
-            let p = self.clone();
-            glib::spawn_future_local(async move { p.load(prev, false).await });
-        }
+        self.step(|i| i.checked_sub(1));
     }
     pub fn forward(&self) {
-        let next = self.0.state.borrow_mut().forward.pop();
-        if let Some(next) = next {
-            let cur = self.path();
-            self.0.state.borrow_mut().back.push(cur);
-            let p = self.clone();
-            glib::spawn_future_local(async move { p.load(next, false).await });
+        self.step(|i| i.checked_add(1));
+    }
+    /// Pressed again before the folder is there, it goes one further.
+    fn step(&self, to: impl Fn(usize) -> Option<usize>) {
+        let next = {
+            let st = self.0.state.borrow();
+            to(st.going.unwrap_or(st.at)).and_then(|i| Some((i, st.visited.get(i)?.clone())))
+        };
+        if let Some((i, place)) = next {
+            self.message("");
+            // Now, for the next press; the load itself starts a little later.
+            self.0.state.borrow_mut().going = Some(i);
+            let (p, dir) = (self.clone(), place.dir.clone());
+            *self.0.arrival.borrow_mut() = Some(place);
+            glib::spawn_future_local(async move { p.load(dir, Go::To(i)).await });
         }
     }
     pub fn up(&self) {
         let here = self.path();
         if let (Some(parent), Some(name)) = (here.parent(), here.file_name()) {
-            *self.0.arrival.borrow_mut() = Some((parent.to_owned(), name.as_bytes().to_vec()));
+            self.expect(parent, name.as_bytes().to_vec());
             self.navigate(parent.to_owned());
         }
     }
@@ -1585,23 +1682,34 @@ impl Pane {
     }
 
     /// First batch of a folder: switch to it (history, address, title).
-    fn install(&self, mut l: listing::Listing, to: &Path, record: bool) {
+    fn install(&self, mut l: listing::Listing, to: &Path, go: Go) {
         let order = self.0.orders.get(to).order;
         let same = to == self.path();
         let view = self.view_for(to);
+        let left = self.place();
         let new_order;
         let shown = {
             let mut st = self.0.state.borrow_mut();
             new_order = std::mem::replace(&mut st.order, order) != order;
             l.set_order(order);
             l.set_view(st.hidden, &st.query);
-            if record && st.path != to {
-                let old = std::mem::replace(&mut st.path, to.to_owned());
-                st.back.push(old);
-                st.forward.clear();
-            } else {
-                st.path = to.to_owned();
+            let mut at = st.at;
+            st.visited[at] = left;
+            if let Go::To(i) = go {
+                at = i;
+            } else if !same {
+                if go == Go::New {
+                    at += 1;
+                }
+                st.visited.truncate(at);
+                st.visited.push(Place {
+                    dir: to.to_owned(),
+                    ..Place::default()
+                });
             }
+            st.at = at;
+            st.going = None;
+            st.path = to.to_owned();
             st.shown_addr = to.to_string_lossy().into_owned();
             st.shown_addr.clone()
         };
@@ -1625,12 +1733,13 @@ impl Pane {
                 self.keep_selection(|m| m.replace(l));
             } else {
                 self.0.model.replace(l);
+                self.0.scroll.vadjustment().set_value(0.0);
             }
         });
         if new_order {
             self.show_arrow(order);
         }
-        if record && (has_focus_inside(&self.0.root) || has_focus_inside(&self.0.bar)) {
+        if go != Go::Here && (has_focus_inside(&self.0.root) || has_focus_inside(&self.0.bar)) {
             self.focus_list(); // so Ctrl+V works right after going somewhere
         }
         self.arrive(false);
@@ -1719,13 +1828,17 @@ impl Pane {
 
     /// Reads a folder off the UI thread: the first screen appears at once, then
     /// the whole folder takes its place. A newer navigation cancels this one.
-    pub async fn load(&self, to: PathBuf, record: bool) {
+    pub async fn load(&self, to: PathBuf, go: Go) {
         let t0 = Instant::now();
         let (cancel, generation, mixed) = {
             let mut st = self.0.state.borrow_mut();
             st.cancel.store(true, Ordering::Relaxed);
             st.cancel = Arc::new(AtomicBool::new(false));
             st.generation += 1;
+            st.going = match go {
+                Go::To(i) => Some(i),
+                _ => None,
+            };
             (st.cancel.clone(), st.generation, st.mixed)
         };
         self.0.busy.set(true);
@@ -1758,7 +1871,7 @@ impl Pane {
         let mut installed = false;
         // A refresh swaps the rows once, when all are read. Going through a short first screen
         // would lose the selection and the place in the list.
-        let refresh = !record && to == self.path() && !self.0.model.list().is_empty();
+        let refresh = go == Go::Here && to == self.path() && !self.0.model.list().is_empty();
         let mut fresh = None;
         while let Some(batch) = brx.next().await {
             if self.0.state.borrow().generation != generation {
@@ -1777,7 +1890,7 @@ impl Pane {
                 self.complete(batch).await;
             } else {
                 installed = true;
-                self.install(batch, &to, record);
+                self.install(batch, &to, go);
                 self.0.first_rows.set(Some(t0.elapsed()));
                 let pane = self.clone();
                 glib::spawn_future_local(async move {
@@ -1799,12 +1912,12 @@ impl Pane {
         // Not after an error: part of a folder must not replace all of it.
         if let Some(all) = fresh.filter(|_| matches!(r, Ok(Ok(true)))) {
             installed = true;
-            self.install(all, &to, record);
+            self.install(all, &to, go);
         }
         match r {
             Ok(Ok(true)) => {
                 if !installed {
-                    self.install(listing::Listing::default(), &to, record);
+                    self.install(listing::Listing::default(), &to, go);
                 }
                 self.arrive(true);
                 let watch = match watch {
@@ -1830,9 +1943,10 @@ impl Pane {
                 };
                 if !installed && to == self.path() {
                     // This view has nothing else to show.
-                    self.install(listing::Listing::default(), &to, false);
+                    self.install(listing::Listing::default(), &to, Go::Here);
                     *self.0.trouble.borrow_mut() = Some(why);
                 } else if !installed {
+                    self.forget(go);
                     let shown = self.0.state.borrow().shown_addr.clone();
                     self.0.addr.set_text(&shown);
                     let at = to.display();

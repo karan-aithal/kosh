@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-05, 07, 12.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-07, 12.
 
 | Task | State |
 |---|---|
@@ -13,7 +13,7 @@
 | P0-09 | owner has not tried it for a minute and commented yet |
 | P1-01 | done, see "Window" below; "drive removed" and "server offline" states are not there |
 | P1-02, 03, 04, 06, 08 | done; not checked: 100 quick switches (P1-03), filter time per key (P1-06) |
-| P1-05 | no completion in the address bar; history does not restore scroll position |
+| P1-05 | done, see "Address and history of places (P1-05)" at the end |
 | P1-07 | tabs and sort restored; the second pane, scroll position and nearest parent are not |
 | P1-09 | done except that plugging and ejecting a real USB stick was not tried |
 | P1-10 | done |
@@ -301,3 +301,12 @@ New window:
 - 500,000 files, X11, 5 runs: first painted 36-40 ms, jump p95 17-19 ms, 149 MB empty, 193-194 MB loaded.
 - Limits: the journal is never shortened; undoing or redoing a very large job shows no progress and cannot be cancelled; if redo replaces a file again, a change made to that file since goes to the trash with it.
 - Moved to the end: a crash during redo, redo between two real drives, history with a million entries, screen reader in the history window.
+
+## Address and history of places (P1-05)
+
+- Typing in the address entry (Ctrl+L) lists matching folders, at most 100, read off the UI thread. Up/Down choose, Enter opens, Tab writes the folder and goes on inside it, Escape closes the list. Case and accents do not matter; hidden folders appear after a dot. `~`, `..` and names relative to the open folder work.
+- Back and forward restore scroll position and the focused or selected item. Only one item is selected again, not a whole selection. A place that cannot be opened is dropped from back and forward.
+- Tried 2026-12-23 in a hidden window (list and grid, keyboard and mouse, a non-UTF-8 name, deleted folders). 500,000 files, X11, 5 runs: first painted 35-41 ms, jump p95 17-18 ms, 149-150 MB empty, 193-194 MB loaded.
+- Known limit: an item that has the focus but is not selected is not found again if the folder was left through the address entry; the scroll position is.
+- Not tried: slow or hanging network folders, a real screen reader, back and forward in the columns view, restoring the scroll position in a very large folder.
+- Test note: without a D-Bus session GTK 4.6 starts `dbus-launch` for every row, so a sealed test needs a bus of its own (`dbus-run-session`).

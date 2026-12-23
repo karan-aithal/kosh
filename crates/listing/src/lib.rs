@@ -108,7 +108,7 @@ pub struct Listing {
 }
 
 /// Lowercase and drop accents, so "Café" matches "cafe".
-fn fold(name: &[u8]) -> String {
+pub fn fold(name: &[u8]) -> String {
     use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
     String::from_utf8_lossy(name)
         .nfd()
