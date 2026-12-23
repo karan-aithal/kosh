@@ -478,9 +478,12 @@ fn folders_of_a_server() {
     let shut = d.at("shut");
     fs::create_dir(&shut).unwrap();
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
-    let refused = read(&remote::at(&web, &shut)).unwrap_err().kind();
+    let refused = read(&remote::at(&web, &shut));
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(refused, ErrorKind::PermissionDenied);
+    // Root may read every folder, and the checks on GitHub run as root.
+    if !rustix::process::getuid().is_root() {
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
     fs::create_dir(d.at("empty")).unwrap();
     assert_eq!(read(&remote::at(&web, &d.at("empty"))).unwrap().0, [0]);
     let stopped = std::sync::atomic::AtomicBool::new(true);
