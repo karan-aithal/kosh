@@ -1,0 +1,455 @@
+//! `settings.toml` and the window that edits it.
+//! A wrong value falls back alone, unknown keys and comments are kept, and a file that is not
+//! TOML at all is set aside, never overwritten.
+use crate::{look, App};
+use gtk::{gio, glib, prelude::*};
+use std::{
+    fs,
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+use toml_edit::{DocumentMut, Item, Table, Value};
+
+/// Key, label, and each value with its label. The first value is the default.
+type Pick = (
+    &'static str,
+    &'static str,
+    [(&'static str, &'static str); 3],
+);
+const PICKS: [Pick; 2] = [
+    (
+        "theme",
+        "Colours",
+        [
+            ("system", "Same as the desktop"),
+            ("light", "Light"),
+            ("dark", "Dark"),
+        ],
+    ),
+    (
+        "row_height",
+        "Row height",
+        [
+            ("normal", "Normal"),
+            ("compact", "Compact"),
+            ("comfortable", "Comfortable"),
+        ],
+    ),
+];
+/// Key, label, default.
+const FLAGS: [(&str, &str, bool); 3] = [
+    ("folders_first", "Folders before files", true),
+    ("show_hidden", "Show hidden files", false),
+    ("confirm_trash", "Ask before moving to the trash", false),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prefs {
+    picks: [usize; PICKS.len()],
+    flags: [bool; FLAGS.len()],
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            picks: [0; PICKS.len()],
+            flags: FLAGS.map(|f| f.2),
+        }
+    }
+}
+
+impl Prefs {
+    pub fn theme(&self) -> usize {
+        self.picks[0]
+    }
+    /// The style class of the chosen row height.
+    pub fn row_class(&self) -> &'static str {
+        ["rows-normal", "rows-compact", "rows-comfortable"][self.picks[1]]
+    }
+    pub fn folders_first(&self) -> bool {
+        self.flags[0]
+    }
+    pub fn show_hidden(&self) -> bool {
+        self.flags[1]
+    }
+    pub fn confirm_trash(&self) -> bool {
+        self.flags[2]
+    }
+
+    /// The settings, and what was wrong with single lines. `Err` if the file makes no sense.
+    fn parse(text: &str) -> Result<(Prefs, Vec<String>), String> {
+        let doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+            let line = e
+                .span()
+                .and_then(|s| text.get(..s.start))
+                .map_or(1, |t| t.matches('\n').count() + 1);
+            format!("line {line} is not valid")
+        })?;
+        let mut p = Prefs::default();
+        let mut wrong = Vec::new();
+        for (key, item) in doc.iter() {
+            match key {
+                "version" => {}
+                "view" if item.is_table_like() => {}
+                "view" => return Err("\"view\" must be a section".into()),
+                _ => wrong.push(format!("\"{key}\" is not known")),
+            }
+        }
+        let view = doc.get("view").and_then(Item::as_table_like);
+        for (key, item) in view.iter().flat_map(|v| v.iter()) {
+            let known = if let Some(i) = PICKS.iter().position(|x| x.0 == key) {
+                let at = item
+                    .as_str()
+                    .and_then(|s| PICKS[i].2.iter().position(|v| v.0 == s));
+                at.map(|v| p.picks[i] = v)
+            } else if let Some(i) = FLAGS.iter().position(|x| x.0 == key) {
+                item.as_bool().map(|v| p.flags[i] = v)
+            } else {
+                wrong.push(format!("\"view.{key}\" is not known"));
+                continue;
+            };
+            if known.is_none() {
+                wrong.push(format!("\"view.{key}\" has a value that is not allowed"));
+            }
+        }
+        Ok((p, wrong))
+    }
+
+    /// `text` with these settings in it. Everything that need not change stays as it was.
+    fn put_into(&self, text: &str) -> Result<String, String> {
+        let (old, _) = Prefs::parse(text)?;
+        let mut doc: DocumentMut = text.parse().map_err(|_| "not valid")?;
+        if doc.is_empty() {
+            doc["version"] = toml_edit::value(1);
+        }
+        let view = doc.entry("view").or_insert(Item::Table(Table::new()));
+        let view = view.as_table_like_mut().ok_or("not a section")?;
+        let mut set = |key: &str, new: Value| match view.get_mut(key).and_then(Item::as_value_mut) {
+            Some(v) => {
+                let around = v.decor().clone(); // the comment behind it
+                *v = new;
+                *v.decor_mut() = around;
+            }
+            None => {
+                view.insert(key, toml_edit::value(new));
+            }
+        };
+        for (i, p) in PICKS.iter().enumerate() {
+            if self.picks[i] != old.picks[i] {
+                set(p.0, p.2[self.picks[i]].0.into());
+            }
+        }
+        for (i, f) in FLAGS.iter().enumerate() {
+            if self.flags[i] != old.flags[i] {
+                set(f.0, self.flags[i].into());
+            }
+        }
+        Ok(doc.to_string())
+    }
+}
+
+pub fn file() -> PathBuf {
+    glib::user_config_dir()
+        .join("filemanager-dev")
+        .join("settings.toml")
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        r => r,
+    }
+}
+
+/// The settings, and a message if something is wrong with the file.
+/// `Err` holds the message when nothing in it can be used.
+pub fn load(path: &Path) -> Result<(Prefs, String), String> {
+    let bad = |why: String| format!("The settings file can't be used: {why}. It was left as it is");
+    let text = read(path).map_err(|e| bad(e.to_string()))?;
+    let (p, wrong) = Prefs::parse(&text).map_err(bad)?;
+    let note = match wrong.as_slice() {
+        [] => String::new(),
+        [one] => format!("In the settings file, {one}"),
+        [one, more @ ..] => format!("In the settings file, {one}, and {} more", more.len()),
+    };
+    Ok((p, note))
+}
+
+/// Writes through a temporary file. Returns where a file that could not be used was put.
+fn save(p: &Prefs, path: &Path) -> io::Result<Option<PathBuf>> {
+    // A link to a file kept elsewhere stays a link.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if let Some(dir) = path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let mut aside = None;
+    let text = match read(&path).map(|t| p.put_into(&t)) {
+        Ok(Ok(t)) => t,
+        // Only when the content is the problem. Another error, such as a failing drive, is
+        // no reason to replace the file.
+        Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err(e),
+        _ => {
+            aside = Some(set_aside(&path)?);
+            p.put_into("").map_err(io::Error::other)?
+        }
+    };
+    let tmp = path.with_extension("toml.new");
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(&tmp, &path)?;
+    Ok(aside)
+}
+
+/// Copies the file to a free name beside it, so the broken one survives being replaced.
+fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let bytes = fs::read(path)?;
+    for i in 1.. {
+        let to = path.with_extension(format!("broken-{i}.toml"));
+        let new = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&to);
+        match new {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            r => {
+                let mut f = r?;
+                f.write_all(&bytes)?;
+                f.sync_all()?;
+                return Ok(to);
+            }
+        }
+    }
+    Err(io::Error::other("no free name"))
+}
+
+impl App {
+    /// Uses new settings at once. The file is written by `save_prefs`.
+    pub fn use_prefs(&self, new: Prefs) {
+        let old = self.prefs.replace(new);
+        if old.row_class() != new.row_class() {
+            self.win.remove_css_class(old.row_class());
+        }
+        self.win.add_css_class(new.row_class());
+        look::set_theme(new.theme());
+        for p in self.all_panes() {
+            if old.show_hidden() != new.show_hidden() {
+                p.show_hidden(new.show_hidden());
+            }
+            p.folders_first(new.folders_first());
+        }
+    }
+
+    /// One write at a time; a change made meanwhile is written after it.
+    fn save_prefs(self: &Rc<Self>) {
+        self.prefs_dirty.set(true);
+        if self.prefs_saving.replace(true) {
+            return;
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            while app.prefs_dirty.replace(false) {
+                let p = *app.prefs.borrow();
+                match gio::spawn_blocking(move || save(&p, &file())).await {
+                    Ok(Ok(None)) => {}
+                    Ok(Ok(Some(old))) => app.say(&format!(
+                        "The old settings file could not be used. It is kept as {}",
+                        old.display()
+                    )),
+                    Ok(Err(e)) => app.say(&format!("The settings could not be saved: {e}")),
+                    Err(_) => app.say("The settings could not be saved"),
+                }
+            }
+            app.prefs_saving.set(false);
+        });
+    }
+
+    /// Picks up changes made to the file in an editor. Called when the window comes to the front:
+    /// that needs no file watch, and those are often used up on this kind of machine.
+    pub fn check_prefs(self: &Rc<Self>) {
+        if self.prefs_saving.get() {
+            return;
+        }
+        let (app, before) = (self.clone(), *self.prefs.borrow());
+        glib::spawn_future_local(async move {
+            let Ok(found) = gio::spawn_blocking(|| load(&file())).await else {
+                return;
+            };
+            if app.prefs_saving.get() || *app.prefs.borrow() != before {
+                return; // changed here in the meantime, which is newer
+            }
+            let note = match found {
+                Ok((p, note)) => {
+                    if p != before {
+                        app.use_prefs(p);
+                    }
+                    note
+                }
+                Err(e) => e, // half-written, perhaps: keep what is in use
+            };
+            app.tell_prefs(note);
+        });
+    }
+
+    /// Says each problem once, not every time the window comes to the front.
+    pub fn tell_prefs(self: &Rc<Self>, note: String) {
+        if !note.is_empty() && *self.prefs_note.borrow() != note {
+            self.say(&note);
+        }
+        *self.prefs_note.borrow_mut() = note;
+    }
+}
+
+/// Ctrl+comma. Every change counts at once, so there is no Save button.
+pub fn open(app: &Rc<App>) {
+    let win = gtk::Window::builder()
+        .transient_for(&app.win)
+        .modal(true)
+        .title("Settings")
+        .default_width(460)
+        .resizable(false)
+        .build();
+    let grid = gtk::Grid::builder()
+        .row_spacing(12)
+        .column_spacing(18)
+        .build();
+    let label = |text: &str, y: i32, control: &gtk::Widget| {
+        let l = gtk::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .hexpand(true)
+            .mnemonic_widget(control)
+            .build();
+        control.set_halign(gtk::Align::End);
+        control.set_valign(gtk::Align::Center);
+        control.set_tooltip_text(Some(text));
+        grid.attach(&l, 0, y, 1, 1);
+        grid.attach(control, 1, y, 1, 1);
+    };
+    let now = *app.prefs.borrow();
+    let mut y = 0;
+    for (i, (key, what, values)) in PICKS.iter().enumerate() {
+        let d = gtk::DropDown::from_strings(&values.map(|v| v.1));
+        d.set_selected(now.picks[i] as u32);
+        if *key == "theme" && !look::own_colours() {
+            d.set_sensitive(false); // a high-contrast desktop theme is left alone
+        }
+        label(what, y, d.upcast_ref());
+        let app = Rc::downgrade(app);
+        d.connect_selected_notify(move |d| {
+            if let Some(app) = app.upgrade() {
+                let mut p = *app.prefs.borrow();
+                p.picks[i] = (d.selected() as usize).min(2);
+                app.use_prefs(p);
+                app.save_prefs();
+            }
+        });
+        y += 1;
+    }
+    for (i, (_, what, _)) in FLAGS.iter().enumerate() {
+        let s = gtk::Switch::builder().active(now.flags[i]).build();
+        label(what, y, s.upcast_ref());
+        let app = Rc::downgrade(app);
+        s.connect_active_notify(move |s| {
+            if let Some(app) = app.upgrade() {
+                let mut p = *app.prefs.borrow();
+                p.flags[i] = s.is_active();
+                app.use_prefs(p);
+                app.save_prefs();
+            }
+        });
+        y += 1;
+    }
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    page.add_css_class("props");
+    page.append(&grid);
+    let keys = gtk::Button::with_label("Keyboard shortcuts");
+    keys.set_halign(gtk::Align::Start);
+    let (a, w) = (Rc::downgrade(app), win.downgrade());
+    keys.connect_clicked(move |_| {
+        if let (Some(a), Some(w)) = (a.upgrade(), w.upgrade()) {
+            w.close();
+            crate::keys::open(&a);
+        }
+    });
+    page.append(&keys);
+    let foot = |text: &str| {
+        let l = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .width_chars(44)
+            .max_width_chars(44)
+            .build();
+        l.set_text(text);
+        l.add_css_class("dim-label");
+        page.append(&l);
+    };
+    foot(&format!("Kept in {}", file().display()));
+    let note = app.prefs_note.borrow();
+    if !note.is_empty() {
+        foot(&note);
+    }
+    win.set_child(Some(&page));
+    let esc = gtk::EventControllerKey::new();
+    let w = win.downgrade();
+    esc.connect_key_pressed(move |_, key, _, _| match (key, w.upgrade()) {
+        (gtk::gdk::Key::Escape, Some(w)) => {
+            w.close();
+            glib::Propagation::Stop
+        }
+        _ => glib::Propagation::Proceed,
+    });
+    win.add_controller(esc);
+    win.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_file_is_kept_and_a_good_one_keeps_its_comments() {
+        let d = std::env::temp_dir().join(format!("fm-prefs-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("settings.toml");
+        let mut p = Prefs::default();
+        assert_eq!(load(&f).unwrap(), (p, String::new()), "no file");
+
+        let text = "# mine\n[view]\ntheme = \"dark\" # night\nshow_hidden = 7\n[later]\nx = 1\n";
+        fs::write(&f, text).unwrap();
+        let (got, note) = load(&f).unwrap();
+        assert_eq!((got.theme(), got.show_hidden()), (2, false));
+        assert!(note.contains("later") && note.contains("1 more"), "{note}");
+        p = got;
+        p.picks[0] = 1;
+        p.flags[2] = true;
+        assert_eq!(save(&p, &f).unwrap(), None);
+        let now = fs::read_to_string(&f).unwrap();
+        for part in ["# mine", "\"light\" # night", "show_hidden = 7", "x = 1"] {
+            assert!(now.contains(part), "{now}");
+        }
+        assert_eq!(load(&f).unwrap().0, p);
+
+        for broken in [&b"[view\ntheme="[..], b"\xff\xfe", b"view = 3"] {
+            fs::write(&f, broken).unwrap();
+            assert!(load(&f).is_err());
+            assert_eq!(fs::read(&f).unwrap(), broken, "reading must not touch it");
+            let kept = save(&p, &f).unwrap().unwrap();
+            assert_eq!(fs::read(kept).unwrap(), broken);
+            assert_eq!(load(&f).unwrap(), (p, String::new()));
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+}

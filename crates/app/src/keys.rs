@@ -71,6 +71,7 @@ pub const ACTIONS: &[Action] = &[
     act("send-move", "Move to the other pane", "F8", false, |a| a.send_to_other(true)),
     act("sidebar", "Show or hide the sidebar", "F9", false, |a| a.side_box.set_visible(!a.side_box.is_visible())),
     act("palette", "Find a command", "<Shift><Control>p", false, open_palette),
+    act("settings", "Settings", "<Control>comma", false, crate::prefs::open),
     act("keys", "Keyboard shortcuts", "F1", false, open),
 ];
 

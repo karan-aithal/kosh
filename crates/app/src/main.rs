@@ -5,6 +5,7 @@ mod look;
 mod model;
 mod pane;
 mod picker;
+mod prefs;
 mod props;
 mod share;
 mod sidebar;
@@ -71,6 +72,10 @@ struct App {
     /// Rename, new folder and undo, so they do not wait for a long copy.
     quick: Arc<Mutex<ops::Ops>>,
     orders: Rc<pane::Orders>,
+    prefs: RefCell<prefs::Prefs>,
+    prefs_note: RefCell<String>,
+    prefs_saving: Cell<bool>,
+    prefs_dirty: Cell<bool>,
     queue: Arc<Mutex<ops::Queue>>,
     pause: Arc<AtomicBool>,
     running: Cell<bool>,
@@ -454,6 +459,9 @@ impl App {
 
     fn make_pane(self: &Rc<Self>, path: &Path) -> Pane {
         let pane = Pane::new(path, self.orders.clone());
+        let p = *self.prefs.borrow();
+        pane.show_hidden(p.show_hidden());
+        pane.folders_first(p.folders_first());
         let app = Rc::downgrade(self);
         *pane.0.on_message.borrow_mut() = Some(Box::new({
             let app = app.clone();
@@ -773,9 +781,29 @@ impl App {
     fn trash_sel(self: &Rc<Self>) {
         if let Some(p) = self.current() {
             let items = p.selected();
-            if !items.is_empty() {
-                self.enqueue(Kind::Trash, plain(items), p.path());
+            if items.is_empty() {
+                return;
             }
+            if !self.prefs.borrow().confirm_trash() {
+                return self.enqueue(Kind::Trash, plain(items), p.path());
+            }
+            let d = gtk::MessageDialog::builder()
+                .transient_for(&self.win)
+                .modal(true)
+                .message_type(gtk::MessageType::Question)
+                .text(format!("Move {} item(s) to the trash?", items.len()))
+                .build();
+            d.add_button("Cancel", gtk::ResponseType::Cancel);
+            d.add_button("Move to trash", gtk::ResponseType::Accept);
+            d.set_default_response(gtk::ResponseType::Accept);
+            let app = self.clone();
+            d.connect_response(move |d, r| {
+                d.close();
+                if r == gtk::ResponseType::Accept {
+                    app.enqueue(Kind::Trash, plain(items.clone()), p.path());
+                }
+            });
+            d.present();
         }
     }
 
@@ -1235,7 +1263,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     for ids in [
         ["new-folder", "undo", "reopen-tab"],
         ["hidden", "refresh", "jump"],
-        ["palette", "keys", "sidebar"],
+        ["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();
         for a in ids
@@ -1298,6 +1326,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         worker: Arc::new(Mutex::new(journal)),
         quick: Arc::new(Mutex::new(quick)),
         orders: pane::Orders::new(folders),
+        prefs: RefCell::default(),
+        prefs_note: RefCell::default(),
+        prefs_saving: Cell::new(false),
+        prefs_dirty: Cell::new(false),
         queue: Arc::new(Mutex::new(queue)),
         running: Cell::new(false),
         again: Cell::new(false),
@@ -1305,10 +1337,14 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         keys: RefCell::new(keys::Keys::load()),
         file_keys: RefCell::default(),
     });
-    if !notes.is_empty() {
-        eprintln!("{}", notes.join("\n"));
-        state.say(&format!("Recovered after an interrupted run: {}", notes[0]));
-    }
+    let (p, note) = prefs::load(&prefs::file()).unwrap_or_else(|e| (Default::default(), e));
+    state.use_prefs(p);
+    let a = Rc::downgrade(&state);
+    win.connect_is_active_notify(move |w| {
+        if let Some(a) = a.upgrade().filter(|_| w.is_active()) {
+            a.check_prefs();
+        }
+    });
     let a = state.clone();
     stop.connect_clicked(move |_| a.cancel_or_dismiss());
     let a = state.clone();
@@ -1449,6 +1485,13 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     }
     state.at.set(0);
     state.sync();
+    // Only now: opening a folder clears the message before it.
+    state.tell_prefs(note.clone());
+    if !notes.is_empty() {
+        eprintln!("{}", notes.join("\n"));
+        let m = format!("Recovered after an interrupted run: {}\n{note}", notes[0]);
+        state.say(m.trim_end());
+    }
     if !bench {
         let a = state.clone();
         win.connect_close_request(move |_| {

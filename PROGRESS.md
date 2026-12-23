@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-24.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-25.
 
 | Task | State |
 |---|---|
@@ -25,7 +25,8 @@
 | P1-19 | undo done; no redo, no history list |
 | P1-21 | done; short test on X11 passed 2026-12-23, the rest is in "Tests moved to the end" |
 | P1-22 | done; tried once by hand on a small folder, the rest is in "Tests moved to the end". Not undoable |
-| P1-24, 25 | not started |
+| P1-24 | done for the settings that exist: colours, row height, folders first, hidden files, ask before trash. Others come with their features. Keys stay in their own file |
+| P1-25 | not started |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
 | P1-26 | default app only |
 
@@ -239,6 +240,11 @@ Refresh now swaps the rows once and keeps the selection (found by the test above
 P1-22, properties. Seen working once: details, mixed boxes, recursive change of 4 items with links skipped, all three checksums equal to the system tools. Still open:
 - Unit tests for `ops::count` and `ops::change`: links to outside, items swapped while running, other owners, FAT, other drives inside, setuid kept, taking away one's own access, very deep folders.
 - Box to compare a checksum, big file, closing the window halfway, a file that changes meanwhile, a link, a pipe, `/`, 500,000 selected files.
+
+P1-24, settings. Unit test passes: broken file kept, wrong values fall back alone, comments and unknown keys kept. Seen working: window, start with a broken file, start with changed settings, edits to the file picked up when the window comes to the front. Still open:
+- Choosing colours and row height by hand in the window; `settings.toml` as a link; read-only or full drive; many quick changes; high-contrast theme.
+- Folders among files: 500,000 files, live changes under each order (add `mixed` to `every_order_survives_live_changes`).
+- Message at the start after an interrupted run: it was never visible before, because opening the first folder cleared it. Moved, not tried.
 
 New window:
 - All file work and focus checks from the window of P1-01 again, now with tabs in both panes; session with both panes; closing the last right tab; Alt+1 to 9 in each half; changed keys reach both.

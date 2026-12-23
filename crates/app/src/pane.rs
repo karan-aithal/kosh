@@ -173,6 +173,8 @@ struct State {
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
     hidden: bool,
+    /// Folders among the files.
+    mixed: bool,
     query: String,
     order: Order,
     cancel: Arc<AtomicBool>,
@@ -421,6 +423,7 @@ impl Pane {
                 back: vec![],
                 forward: vec![],
                 hidden: false,
+                mixed: false,
                 query: String::new(),
                 order: Order::default(),
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -907,13 +910,27 @@ impl Pane {
         }
     }
 
+    /// For this tab only; the settings say how tabs start.
     pub fn toggle_hidden(&self) {
-        let (on, q) = {
+        let on = !self.0.state.borrow().hidden;
+        self.show_hidden(on);
+    }
+    pub fn show_hidden(&self, on: bool) {
+        let q = {
             let mut st = self.0.state.borrow_mut();
-            st.hidden = !st.hidden;
-            (st.hidden, st.query.clone())
+            if std::mem::replace(&mut st.hidden, on) == on {
+                return;
+            }
+            st.query.clone()
         };
         self.keep_selection(|m| m.set_view(on, &q));
+    }
+    /// Sorting a big folder again takes long, so it is read again instead, off the UI thread.
+    pub fn folders_first(&self, first: bool) {
+        let old = std::mem::replace(&mut self.0.state.borrow_mut().mixed, !first);
+        if old == first && (self.0.busy.get() || self.0.model.list().total() > 0) {
+            self.reload();
+        }
     }
     /// Points the header arrow at the order in use.
     fn show_arrow(&self, order: Order) {
@@ -1100,12 +1117,12 @@ impl Pane {
     /// the whole folder takes its place. A newer navigation cancels this one.
     pub async fn load(&self, to: PathBuf, record: bool) {
         let t0 = Instant::now();
-        let (cancel, generation) = {
+        let (cancel, generation, mixed) = {
             let mut st = self.0.state.borrow_mut();
             st.cancel.store(true, Ordering::Relaxed);
             st.cancel = Arc::new(AtomicBool::new(false));
             st.generation += 1;
-            (st.cancel.clone(), st.generation)
+            (st.cancel.clone(), st.generation, st.mixed)
         };
         self.0.busy.set(true);
         self.0.slow.set(false);
@@ -1126,7 +1143,12 @@ impl Pane {
             let mut watch = None;
             // Applying a change that the second read already saw is harmless.
             let start = || watch = Some(listing::watch(&p, move |b| tx.unbounded_send(b).is_ok()));
-            let r = listing::read_streaming(&p, &cancel, start, |b| btx.unbounded_send(b).is_ok());
+            let r = listing::read_streaming(&p, &cancel, start, |mut b| {
+                if mixed {
+                    b.mix_folders();
+                }
+                btx.unbounded_send(b).is_ok()
+            });
             (r, watch)
         });
         let mut installed = false;

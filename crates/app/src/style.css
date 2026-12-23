@@ -47,6 +47,8 @@ notebook.active > header tab:checked { background: @tab; box-shadow: inset 0 -2p
 .files listview row:selected { background: @picked; color: @ink; }
 .files listview row.drop-here { background: alpha(@accent, 0.25); box-shadow: inset 0 0 0 1px @accent; }
 .files listview row cell { padding: 3px 8px; border: none; }
+.rows-compact .files listview row cell { padding-top: 0; padding-bottom: 0; }
+.rows-comfortable .files listview row cell { padding-top: 7px; padding-bottom: 7px; }
 .number { font-feature-settings: "tnum"; }
 .files .note { color: @dim; }
 .kind { min-width: 16px; min-height: 16px; padding: 3px; border-radius: 5px; color: @dim; background: alpha(@ink, 0.08); }

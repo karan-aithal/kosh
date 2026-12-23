@@ -100,6 +100,8 @@ pub struct Listing {
     /// live changes and lookups rely on that.
     visible: Option<Vec<u32>>,
     order: Order,
+    /// Folders are sorted among the files instead of before them.
+    mixed: bool,
     show_hidden: bool,
     words: Vec<String>,
 }
@@ -181,7 +183,11 @@ impl Listing {
             // Flipping the sign bit makes dates before 1970 sort first.
             SortBy::Modified => (r.mtime as u64) ^ (1 << 63),
         };
-        (!r.is_dir, if self.order.descending { !k } else { k }, i)
+        (
+            !r.is_dir && !self.mixed,
+            if self.order.descending { !k } else { k },
+            i,
+        )
     }
 
     fn rebuild_view(&mut self) {
@@ -211,13 +217,21 @@ impl Listing {
         self.vis_pos(i)
     }
 
-    /// Position of a name among the sorted rows (folders first, then natural order).
+    /// Position of a name among the sorted rows (folders first unless mixed, then natural order).
     fn find(&self, is_dir: bool, name: &[u8]) -> Result<usize, usize> {
-        self.rows.binary_search_by(|r| {
-            is_dir
-                .cmp(&r.is_dir)
-                .then_with(|| natural::cmp(name_of(&self.names, r), name))
-        })
+        let i = self.rows.binary_search_by(|r| {
+            let by_name = natural::cmp(name_of(&self.names, r), name);
+            if self.mixed {
+                by_name
+            } else {
+                is_dir.cmp(&r.is_dir).then(by_name)
+            }
+        })?;
+        if self.rows[i].is_dir == is_dir {
+            Ok(i)
+        } else {
+            Err(i)
+        }
     }
 
     /// Applies one live change, keeping the order and the view. Returns what
@@ -334,25 +348,33 @@ impl Listing {
         pos.map(Change::Removed)
     }
 
-    /// Folders first, then by name in natural order.
+    /// Sorts folders among the files from now on. Slow: call it where the folder is read.
+    pub fn mix_folders(&mut self) {
+        self.mixed = true;
+        self.sort_by_name();
+        self.rebuild_view();
+    }
+
+    /// Folders first unless mixed, then by name in natural order.
     pub fn sort_by_name(&mut self) {
         self.visible = None;
-        let names = &self.names;
+        let (names, mixed) = (&self.names, self.mixed);
         if names.is_ascii() {
-            self.rows.sort_unstable_by(|a, b| row_cmp(names, a, b));
+            self.rows
+                .sort_unstable_by(|a, b| row_cmp(names, mixed, a, b));
         } else {
             // Folding accents is slow, so do it once per name, not once per comparison.
             self.rows.sort_by_cached_key(|r| {
                 let n = name_of(names, r);
-                (!r.is_dir, natural::key(n), n)
+                (!r.is_dir && !mixed, natural::key(n), n)
             });
         }
     }
 }
 
-fn row_cmp(names: &[u8], a: &Row, b: &Row) -> std::cmp::Ordering {
-    b.is_dir
-        .cmp(&a.is_dir)
+fn row_cmp(names: &[u8], mixed: bool, a: &Row, b: &Row) -> std::cmp::Ordering {
+    (b.is_dir && !mixed)
+        .cmp(&(a.is_dir && !mixed))
         .then_with(|| natural::cmp(name_of(names, a), name_of(names, b)))
 }
 
@@ -543,6 +565,29 @@ mod tests {
         assert_eq!(l.row(2).size, 3);
         assert!(read(&d, &AtomicBool::new(true)).unwrap().is_none());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn mixed_folders_sort_among_files_and_follow_changes() {
+        let mut l = Listing {
+            mixed: true,
+            ..Listing::default()
+        };
+        l.set_view(true, "");
+        let put = |name: &str, is_dir| Delta::Upsert {
+            name: name.into(),
+            is_dir,
+            size: 1,
+            mtime: 0,
+        };
+        for (n, d) in [("b", true), ("c", false), ("a", false), ("c", true)] {
+            l.apply(&put(n, d));
+        }
+        let all: Vec<_> = (0..l.len()).map(|i| (l.name(i), l.row(i).is_dir)).collect();
+        assert_eq!(all, [(&b"a"[..], false), (b"b", true), (b"c", true)]);
+        assert_eq!(l.position_of(b"b"), Some(1));
+        l.apply(&Delta::Remove(b"b".to_vec()));
+        assert_eq!((l.len(), l.position_of(b"c")), (2, Some(1)));
     }
 
     #[test]
