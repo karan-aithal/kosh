@@ -14,7 +14,7 @@
 //! while we work is therefore refused instead of followed, whether it is in
 //! the source tree, the destination tree or the staging area. Strings are kept
 //! only for messages, the journal and trash info files.
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{
@@ -64,11 +64,30 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
+/// One line of the history: a single action, or a whole job.
+#[derive(Clone, Debug)]
+pub struct Past {
+    /// For `undo_group` and `redo_group`.
+    pub group: i64,
+    /// copy, move, trash, delete, mkdir, new file, link, restore.
+    pub kind: String,
+    /// Unix time; `None` for entries from before this was kept.
+    pub at: Option<i64>,
+    pub items: i64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// From and to of the first item.
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
 pub struct Ops {
     db: Connection,
     cfg: TrashCfg,
     /// The queue job and item being worked on. Actions of one job undo together.
     job: Option<(i64, i64)>,
+    /// Groups whose undo was refused: the next undo goes to the one before.
+    refused: Vec<i64>,
     /// While true, a running copy waits. Cancel still works.
     pause: Arc<AtomicBool>,
     /// Shared while we run. Whoever gets it exclusively is alone and may repair.
@@ -744,12 +763,21 @@ impl Ops {
         ))?;
         let _ = conn.execute("ALTER TABLE journal ADD COLUMN grp INTEGER", []); // older journals
         let _ = conn.execute("ALTER TABLE journal ADD COLUMN item INTEGER", []);
+        // When it was done, where undo put the item, and the order of the undoing.
+        for c in ["at INTEGER", "back BLOB", "turn INTEGER"] {
+            let _ = conn.execute(&format!("ALTER TABLE journal ADD COLUMN {c}"), []);
+        }
+        db(conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS journal_grp ON journal(grp);
+             CREATE INDEX IF NOT EXISTS journal_turn ON journal(turn) WHERE turn IS NOT NULL;",
+        ))?;
         db(queue::create_tables(&conn))?;
         db(folders::create_table(&conn))?;
         let mut ops = Ops {
             db: conn,
             cfg,
             job: None,
+            refused: Vec::new(),
             pause: Arc::default(),
             _lock: None,
         };
@@ -773,6 +801,7 @@ impl Ops {
             db: conn,
             cfg: self.cfg.clone(),
             job: None,
+            refused: Vec::new(),
             pause: Arc::default(),
             _lock: None,
         })
@@ -786,7 +815,7 @@ impl Ops {
         type Row = (i64, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>, String);
         let rows: Vec<Row> = {
             let mut q = db(self.db.prepare(
-                "SELECT id,kind,a,b,stage,state FROM journal WHERE state IN ('intent','undoing')",
+                "SELECT id,kind,a,b,stage,state FROM journal WHERE state IN ('intent','undoing','redoing')",
             ))?;
             let it = db(q.query_map([], |r| {
                 Ok((
@@ -802,7 +831,14 @@ impl Ops {
         };
         let mut notes = Vec::new();
         for (id, kind, a, b, stage, state) in rows {
-            if let Some(dir) = stage.and_then(|s| open_dir_path(&path(s)).ok()) {
+            let (a, b) = (path(a), path(b));
+            // An undone move is copied back next to where it came from.
+            let back = a
+                .parent()
+                .filter(|_| state == "undoing")
+                .map(Path::to_owned);
+            let dirs = stage.map(path).into_iter().chain(back);
+            for dir in dirs.filter_map(|d| open_dir_path(&d).ok()) {
                 // Only our own staging folders: right prefix, a real folder, owned by us.
                 let prefix = format!(".fm-tmp-{id}-");
                 for (n, _) in names_in(&dir).unwrap_or_default() {
@@ -813,7 +849,6 @@ impl Ops {
                     }
                 }
             }
-            let (a, b) = (path(a), path(b));
             let both = |p: &Path| split(p).and_then(|(d, n)| Ok((open_dir_path(&d)?, n)));
             let present_at = |p: &Path| both(p).is_ok_and(|(d, n)| present(&d, &n));
             if matches!(kind.as_str(), "move" | "restore") && present_at(&a) && present_at(&b) {
@@ -828,10 +863,10 @@ impl Ops {
                     a.display()
                 ));
             }
-            let next = if state == "undoing" {
-                "done"
-            } else {
-                "aborted"
+            let next = match state.as_str() {
+                "undoing" => "done",
+                "redoing" => "undone",
+                _ => "aborted",
             };
             db(self
                 .db
@@ -842,8 +877,16 @@ impl Ops {
     }
 
     fn begin(&self, kind: &str, a: &Path, b: &Path, stage_dir: &Path) -> io::Result<i64> {
+        // After something new, the redo key has nothing to go on with.
+        db(self
+            .db
+            .execute("UPDATE journal SET turn=NULL WHERE turn IS NOT NULL", []))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
         db(self.db.execute(
-            "INSERT INTO journal(kind,a,b,stage,state,grp,item) VALUES(?1,?2,?3,?4,'intent',?5,?6)",
+            "INSERT INTO journal(kind,a,b,stage,state,grp,item,at)
+             VALUES(?1,?2,?3,?4,'intent',?5,?6,?7)",
             params![
                 kind,
                 blob(a),
@@ -851,7 +894,8 @@ impl Ops {
                 blob(stage_dir),
                 // Negative, so a job never shares a group with a single action.
                 self.job.map(|j| -j.0),
-                self.job.map(|j| j.1)
+                self.job.map(|j| j.1),
+                now
             ],
         ))?;
         let id = self.db.last_insert_rowid();
@@ -1187,123 +1231,300 @@ impl Ops {
     }
 
     /// Undoes the latest action (or the whole latest batch). Refuses, with a
-    /// reason, if anything changed since.
+    /// reason, if anything changed since. After a refusal the next call goes to the action before.
     pub fn undo(&mut self) -> io::Result<String> {
-        let ids: Vec<i64> = {
-            let mut q = db(self.db.prepare(
-                "SELECT id FROM journal WHERE state='done' AND grp=
-                   (SELECT grp FROM journal WHERE state='done' ORDER BY id DESC LIMIT 1)
-                 ORDER BY id DESC",
-            ))?;
-            let it = db(q.query_map([], |r| r.get(0)))?;
-            it.filter_map(Result::ok).collect()
-        };
-        if ids.is_empty() {
-            return Err(msg("nothing to undo"));
-        }
-        let mut last = String::new();
-        let n = ids.len();
-        for id in ids {
-            last = self.undo_one(id)?;
-        }
-        Ok(if n > 1 {
-            format!("undid {n} actions")
-        } else {
-            last
+        let not: Vec<_> = self.refused.iter().map(i64::to_string).collect();
+        let sql = format!(
+            "SELECT grp FROM journal WHERE state='done' AND grp NOT IN ({})
+             ORDER BY id DESC LIMIT 1",
+            not.join(",")
+        );
+        let group = db(self.db.query_row(&sql, [], |r| r.get(0)).optional())?;
+        let group = group.ok_or_else(|| msg("nothing to undo"))?;
+        self.undo_group(group).map_err(|e| {
+            self.refused.push(group);
+            msg(format!("{e}. Undo again takes the action before it"))
         })
     }
 
-    fn undo_one(&mut self, id: i64) -> io::Result<String> {
-        let row = db(self.db.query_row(
-            "SELECT id,kind,a,b,extra,sig FROM journal WHERE id=?1",
+    /// Does again what was undone last, unless something new was done since.
+    pub fn redo(&mut self) -> io::Result<String> {
+        let group = db(self
+            .db
+            .query_row(
+                "SELECT grp FROM journal WHERE turn IS NOT NULL ORDER BY turn DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional())?;
+        self.redo_group(group.ok_or_else(|| msg("nothing to redo"))?)
+    }
+
+    /// Undoes one entry of the history. Items that changed since stay as they are.
+    pub fn undo_group(&mut self, group: i64) -> io::Result<String> {
+        let turn: i64 = db(self.db.query_row(
+            "SELECT COALESCE(MAX(turn),0)+1 FROM journal WHERE turn IS NOT NULL",
+            [],
+            |r| r.get(0),
+        ))?;
+        let ids = self.rows_of(group, "done", "DESC")?;
+        self.each(&ids, "Undone", |o, id| o.undo_one(id, turn))
+    }
+
+    /// Does an undone entry of the history again.
+    pub fn redo_group(&mut self, group: i64) -> io::Result<String> {
+        let ids = self.rows_of(group, "undone", "ASC")?;
+        let r = self.each(&ids, "Done again", Self::redo_one);
+        if r.is_err() {
+            // The redo key should not stay stuck on it. The history still offers it.
+            db(self
+                .db
+                .execute("UPDATE journal SET turn=NULL WHERE grp=?1", [group]))?;
+        }
+        r
+    }
+
+    fn rows_of(&self, group: i64, state: &str, order: &str) -> io::Result<Vec<i64>> {
+        let mut q = db(self.db.prepare(&format!(
+            "SELECT id FROM journal WHERE grp=?1 AND state=?2 ORDER BY id {order}"
+        )))?;
+        let it = db(q.query_map(params![group, state], |r| r.get(0)))?;
+        db(it.collect())
+    }
+
+    /// One item that cannot be done does not hold up the others.
+    fn each(
+        &mut self,
+        ids: &[i64],
+        word: &str,
+        f: impl Fn(&mut Self, i64) -> io::Result<String>,
+    ) -> io::Result<String> {
+        let (mut last, mut good, mut why) = (String::new(), 0, None);
+        for &id in ids {
+            match f(self, id) {
+                Ok(m) => (last, good) = (m, good + 1),
+                Err(e) => why = why.or(Some(e)),
+            }
+        }
+        match (why, ids.len()) {
+            (None, 0) => Err(msg("there is nothing left of it to do")),
+            (None, 1) => Ok(format!("{word}: {last}")),
+            (None, n) => Ok(format!("{word}: {n} items")),
+            (Some(e), 1) => Err(e),
+            (Some(e), n) => Err(msg(format!("{word}: {good} of {n} items. {e}"))),
+        }
+    }
+
+    /// The latest actions, newest first.
+    pub fn history(&self, limit: u32) -> io::Result<Vec<Past>> {
+        // ponytail: reads the whole journal, which is never shortened; fine up to about a
+        // million items, then drop old rows at the start.
+        let mut q = db(self.db.prepare(
+            "WITH g AS (
+               SELECT grp, MIN(id) AS first, MAX(id) AS last, COUNT(*) AS n,
+                      SUM(state='done' AND sig IS NOT NULL) AS u, SUM(state='undone' AND (back IS NOT NULL
+                        OR kind IN ('move','trash','mkdir'))) AS r
+               FROM journal WHERE state IN ('done','undone','final') AND grp IS NOT NULL
+               GROUP BY grp ORDER BY last DESC LIMIT ?1)
+             SELECT g.grp, j.kind, j.at, g.n, g.u>0, g.r>0, j.a, j.b
+             FROM g JOIN journal j ON j.id=g.first ORDER BY g.last DESC",
+        ))?;
+        let it = db(q.query_map([limit], |r| {
+            Ok(Past {
+                group: r.get(0)?,
+                kind: r.get(1)?,
+                at: r.get(2)?,
+                items: r.get(3)?,
+                can_undo: r.get(4)?,
+                can_redo: r.get(5)?,
+                from: path(r.get(6)?),
+                to: path(r.get(7)?),
+            })
+        }))?;
+        db(it.collect())
+    }
+
+    fn row(&self, id: i64) -> io::Result<Row> {
+        db(self.db.query_row(
+            "SELECT kind,a,b,extra,sig,back FROM journal WHERE id=?1",
             [id],
             |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
-                    r.get::<_, Option<Vec<u8>>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                ))
+                Ok(Row {
+                    kind: r.get(0)?,
+                    a: path(r.get(1)?),
+                    b: path(r.get(2)?),
+                    extra: r.get::<_, Option<Vec<u8>>>(3)?.map(path),
+                    sig: r.get(4)?,
+                    back: r.get::<_, Option<Vec<u8>>>(5)?.map(path),
+                })
             },
-        ))?;
-        let (id, kind, a, b, extra, sig) = row;
-        let (a, b, extra) = (path(a), path(b), extra.map(path));
-        let Some(sig) = sig else {
-            self.state(id, "final");
-            return Err(msg(format!(
-                "the last action ({kind} {}) cannot be undone; press undo again for the one before",
-                a.display()
-            )));
-        };
-        let subject = if kind == "mkdir" { &a } else { &b };
-        let current = split(subject)
-            .and_then(|(d, n)| tree_sig(&open_dir_path(&d)?, &n))
-            .ok();
-        if current.as_deref() != Some(&sig) {
-            return Err(msg(format!(
-                "{} has changed since, so undo was refused",
-                subject.display()
-            )));
+        ))
+    }
+
+    fn move_between(&self, id: i64, from: &Path, to: &Path) -> io::Result<()> {
+        let (fdir, fname) = open_parent(from)?;
+        let (tdir, tname) = open_parent(to)?;
+        if present(&tdir, &tname) {
+            return Err(msg(format!("{} is occupied again", to.display())));
         }
-        self.state(id, "undoing");
         let cancel = AtomicBool::new(false);
-        let r: io::Result<()> = (|| {
+        let mut ctx = self.ctx(id, &tdir, Policy::Skip, &cancel)?;
+        let (src, dst) = (
+            At {
+                dir: &fdir,
+                name: &fname,
+            },
+            At {
+                dir: &tdir,
+                name: &tname,
+            },
+        );
+        let moved = move_item(&mut ctx, src, dst, to);
+        ctx.cleanup();
+        moved?
+            .map(drop)
+            .ok_or_else(|| msg("could not move it back"))
+    }
+
+    fn undo_one(&mut self, id: i64, turn: i64) -> io::Result<String> {
+        let row = self.row(id)?;
+        let what = row.words();
+        let Row {
+            kind, a, b, extra, ..
+        } = row;
+        let Some(sig) = row.sig else {
+            self.state(id, "final");
+            return Err(msg(format!("{what} cannot be undone")));
+        };
+        unchanged(&b, &sig, "undo")?;
+        self.state(id, "undoing");
+        let r: io::Result<Option<PathBuf>> = (|| {
             let (bdir, bname) = open_parent(&b)?;
+            let mut back = None;
             match kind.as_str() {
                 "copy" | "new file" | "link" | "restore" => {
-                    trash::trash_at(&self.cfg, &bdir, &bname, &std::path::absolute(&b)?)?;
+                    let abs = std::path::absolute(&b)?;
+                    back = Some(trash::trash_at(&self.cfg, &bdir, &bname, &abs)?);
                 }
-                "move" => {
-                    let (adir, aname) = open_parent(&a)?;
-                    if present(&adir, &aname) {
-                        return Err(msg(format!("{} is occupied again", a.display())));
-                    }
-                    let mut ctx = self.ctx(id, &adir, Policy::Skip, &cancel)?;
-                    let moved = move_item(
-                        &mut ctx,
-                        At {
-                            dir: &bdir,
-                            name: &bname,
-                        },
-                        At {
-                            dir: &adir,
-                            name: &aname,
-                        },
-                        &a,
-                    );
-                    ctx.cleanup();
-                    if moved?.is_none() {
-                        return Err(msg("could not move it back"));
-                    }
-                }
+                "move" => self.move_between(id, &b, &a)?,
                 "trash" => {
                     let (adir, aname) = open_parent(&a)?;
-                    return trash::restore(&b, &adir, &aname);
+                    trash::restore(&b, &adir, &aname)?;
                 }
-                "mkdir" => {
-                    let (adir, aname) = open_parent(&a)?;
-                    return Ok(rfs::unlinkat(&adir, &aname, AtFlags::REMOVEDIR)?);
-                }
+                "mkdir" => rfs::unlinkat(&bdir, &bname, AtFlags::REMOVEDIR)?,
                 _ => return Err(msg("cannot undo this")),
             }
             if let Some(old) = &extra {
                 trash::restore(old, &bdir, &bname)?;
             }
-            Ok(())
+            Ok(back)
         })();
         match r {
-            Ok(()) => {
-                self.state(id, "undone");
-                let what = if kind == "restore" { &b } else { &a };
-                Ok(format!("undid {kind} of {}", what.display()))
+            Ok(back) => {
+                db(self.db.execute(
+                    "UPDATE journal SET state='undone', back=?1, turn=?2 WHERE id=?3",
+                    params![back.as_deref().map(blob), turn, id],
+                ))?;
+                Ok(what)
             }
             Err(e) => {
                 self.state(id, "done");
                 Err(e)
             }
         }
+    }
+
+    /// The exact reverse of `undo_one`. The item must still be as the undo left it.
+    fn redo_one(&mut self, id: i64) -> io::Result<String> {
+        let row = self.row(id)?;
+        let what = row.words();
+        let Row { kind, a, mut b, .. } = row;
+        let sig = row.sig.unwrap_or_default();
+        match (kind.as_str(), &row.back) {
+            ("mkdir", _) => {}
+            ("move" | "trash", _) => unchanged(&a, &sig, "redo")?,
+            (_, Some(back)) => unchanged(back, &sig, "redo")?,
+            _ => return Err(msg("cannot redo this")),
+        }
+        self.state(id, "redoing");
+        let mut old = None;
+        let r: io::Result<()> = (|| {
+            if kind == "trash" {
+                let (adir, aname) = open_parent(&a)?;
+                b = trash::trash_at(&self.cfg, &adir, &aname, &std::path::absolute(&a)?)?;
+                return Ok(());
+            }
+            let (bdir, bname) = open_parent(&b)?;
+            // It replaced something the first time.
+            if row.extra.is_some() && present(&bdir, &bname) {
+                let abs = std::path::absolute(&b)?;
+                old = Some(trash::trash_at(&self.cfg, &bdir, &bname, &abs)?);
+            }
+            let r = match (kind.as_str(), &row.back) {
+                ("mkdir", _) => {
+                    rfs::mkdirat(&bdir, &bname, Mode::from_raw_mode(0o777)).map_err(Into::into)
+                }
+                ("move", _) => self.move_between(id, &a, &b),
+                (_, Some(back)) => trash::restore(back, &bdir, &bname),
+                _ => Err(msg("cannot redo this")),
+            };
+            if let (Err(_), Some(o)) = (&r, old.take_if(|_| r.is_err())) {
+                trash::restore(&o, &bdir, &bname)?;
+            }
+            r
+        })();
+        match r {
+            Ok(()) => {
+                db(self.db.execute(
+                    "UPDATE journal SET state='done', b=?1, extra=?2, back=NULL, turn=NULL
+                     WHERE id=?3",
+                    params![blob(&b), old.as_deref().map(blob), id],
+                ))?;
+                Ok(what)
+            }
+            Err(e) => {
+                self.state(id, "undone");
+                Err(e)
+            }
+        }
+    }
+}
+
+/// A journal row, as undo and redo need it.
+struct Row {
+    kind: String,
+    a: PathBuf,
+    b: PathBuf,
+    extra: Option<PathBuf>,
+    sig: Option<String>,
+    /// Where undo put the item, if it went to the trash.
+    back: Option<PathBuf>,
+}
+
+impl Row {
+    fn words(&self) -> String {
+        let (word, p) = match self.kind.as_str() {
+            "mkdir" => ("new folder", &self.a),
+            "restore" => ("restore", &self.b),
+            k => (k, &self.a),
+        };
+        format!("{word} {}", p.display())
+    }
+}
+
+/// An error unless the item is still there and as it was.
+fn unchanged(p: &Path, sig: &str, what: &str) -> io::Result<()> {
+    let now = split(p).and_then(|(d, n)| tree_sig(&open_dir_path(&d)?, &n));
+    match now {
+        Ok(now) if now == sig => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(msg(format!(
+            "{} is no longer there, so {what} was refused",
+            p.display()
+        ))),
+        _ => Err(msg(format!(
+            "{} has changed since, so {what} was refused",
+            p.display()
+        ))),
     }
 }
 

@@ -37,6 +37,16 @@ fn go(q: &Mutex<Queue>, ops: &mut Ops) -> Vec<Event> {
 fn add(q: &Mutex<Queue>, k: Kind, dst: &Path, items: &[(PathBuf, Policy)]) {
     q.lock().unwrap().add(k, dst, items).unwrap();
 }
+/// How many files are below `d` while a copy is moving them about.
+fn count_now(d: &Path) -> usize {
+    let entries = fs::read_dir(d).into_iter().flatten().flatten();
+    entries
+        .map(|e| match e.path() {
+            p if p.is_dir() => count_now(&p),
+            _ => 1,
+        })
+        .sum()
+}
 /// Every file below `d` with its contents.
 fn tree(d: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(d: &Path, base: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
@@ -113,7 +123,7 @@ fn cancelled_folder_copy_leaves_nothing_and_pause_holds() {
             .unwrap()
         });
         // Wait until files are really being written, then pause.
-        while tree(&d.join("dst")).len() < 3 {
+        while count_now(&d.join("dst")) < 3 {
             std::thread::yield_now();
         }
         pause.store(true, Ordering::Relaxed);

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-05, 07, 12, 19.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-05, 07, 12.
 
 | Task | State |
 |---|---|
@@ -22,7 +22,7 @@
 | P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
 | P1-16 | done, see "New things and the trash" below |
 | P1-17 | done, see "New things and the trash" below |
-| P1-19 | undo done; no redo, no history list |
+| P1-19 | done, see "Redo and history" below; no undo for merges and permission changes |
 | P1-21 | done; short test on X11 passed 2026-12-23, the rest is in "Tests moved to the end" |
 | P1-22 | done; tried once by hand on a small folder, the rest is in "Tests moved to the end". Not undoable |
 | P1-24 | done for the settings that exist: colours, row height, folders first, hidden files, ask before trash. Others come with their features. Keys stay in their own file |
@@ -288,3 +288,16 @@ New window:
 - 500,000 files, X11, 5 runs: first painted 33-42 ms (limit 50), jump p95 17-18 ms (limit 25), 149-151 MB empty (limit 150: one run over), 193-196 MB loaded.
 - Limits: the trash is a window of its own, not a folder view; it opens no files and does not update when another program changes the trash (F5 does); its columns show no sort arrow (cause not found; sorting works); a folder without write permission inside the trash cannot be deleted; links to folders have a file icon in lists; nothing can be dropped on "Trash" in the sidebar.
 - Moved to the end: trash shared with GNOME Files both ways, real USB sticks (FAT, NTFS), a network drive that does not answer, 100,000 items in the trash, a crash while restoring or emptying, screen reader in the trash window.
+
+## Redo and history (P1-19)
+- Redo (Ctrl+Shift+Z) is the exact reverse of undo: nothing is copied again, the item comes back out of the trash or is moved again. It works for copy (also with replace), move, rename, trash, restore, new folder, new file and link. After a new action the key has nothing to redo; the history still offers it.
+- History window (Ctrl+Shift+H, menu, command list): the latest 200 actions, each with Undo or Redo, in any order. Survives a restart, like the journal it reads.
+- Undo and redo refuse an item that changed since, with the reason; the other items of the same job are still done. After a refusal the next Ctrl+Z takes the action before it (it used to get stuck there).
+- After a crash during the undo of a move between drives, its staging folder is now removed too. No test for it.
+- The journal got three columns; one from the version before opened without loss. Actions undone before that cannot be redone.
+- The file keys work right after the start; before, a click into the list was needed.
+- Tests: 2 new in `ops.rs` (every kind undone and redone twice, comparing both folders each time; refusals, order, history). All `ops` and `app` tests pass. One queue test tripped over a file that was being moved while it counted; its counting now allows for that. The 3 live-update tests could not run: the system's inotify limit (128) is used up.
+- Tried by script in a hidden window: four undos and three redos in a row, the buttons in the history, restart, undo after it.
+- 500,000 files, X11, 5 runs: first painted 36-40 ms, jump p95 17-19 ms, 149 MB empty, 193-194 MB loaded.
+- Limits: the journal is never shortened; undoing or redoing a very large job shows no progress and cannot be cancelled; if redo replaces a file again, a change made to that file since goes to the trash with it.
+- Moved to the end: a crash during redo, redo between two real drives, history with a million entries, screen reader in the history window.

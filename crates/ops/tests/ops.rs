@@ -370,3 +370,98 @@ fn restore_keeps_both_and_purge_is_final() {
     assert!(e.ops.purge(&f).is_err(), "purge outside a trash");
     assert!(e.ops.undo().is_err());
 }
+
+#[test]
+fn redo_brings_back_every_kind_of_action() {
+    let mut e = Env::new("redo");
+    let (src, dst) = (e.p("src"), e.p("dst"));
+    let (a, m) = (e.w("src/a.txt", "a"), e.w("src/m/in.txt", "m"));
+    e.w("dst/a.txt", "old");
+    let t = e.w("src/t.txt", "t");
+    fn all(e: &Env) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        fn walk(d: &Path, out: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+            for f in fs::read_dir(d).unwrap() {
+                let p = f.unwrap().path();
+                let dir = p.symlink_metadata().unwrap().is_dir();
+                out.push((p.clone(), fs::read(&p).ok()));
+                if dir {
+                    walk(&p, out);
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(&e.p("src"), &mut out);
+        walk(&e.p("dst"), &mut out);
+        out.sort();
+        out
+    }
+    let mut states = vec![all(&e)];
+    e.ops.copy(&a, &dst, Policy::Replace, &NO).unwrap();
+    states.push(all(&e));
+    e.ops
+        .mv(m.parent().unwrap(), &dst, Policy::Skip, &NO)
+        .unwrap();
+    states.push(all(&e));
+    let gone = e.ops.trash(&t).unwrap();
+    states.push(all(&e));
+    e.ops.restore(&gone, &NO).unwrap();
+    states.push(all(&e));
+    e.ops.mkdir(&src, OsStr::new("new")).unwrap();
+    states.push(all(&e));
+    e.ops.mkfile(&src, OsStr::new("empty")).unwrap();
+    states.push(all(&e));
+    e.ops.link(&a, &dst).unwrap();
+    states.push(all(&e));
+    assert!(e.ops.redo().is_err());
+    // Twice, because the second undo works with what the redo wrote down.
+    for _ in 0..2 {
+        for s in states.iter().rev().skip(1) {
+            e.ops.undo().unwrap();
+            assert_eq!(&all(&e), s);
+        }
+        assert!(e.ops.undo().is_err());
+        for s in &states[1..] {
+            e.ops.redo().unwrap();
+            assert_eq!(&all(&e), s);
+        }
+        assert!(e.ops.redo().is_err());
+    }
+    let h = e.ops.history(3).unwrap();
+    let kinds: Vec<_> = h.iter().map(|p| (p.kind.as_str(), p.can_undo)).collect();
+    assert_eq!(kinds, [("link", true), ("new file", true), ("mkdir", true)]);
+}
+
+#[test]
+fn redo_refuses_what_changed_and_a_refused_undo_lets_older_ones_through() {
+    let mut e = Env::new("redo2");
+    let a = e.w("src/a.txt", "a");
+    let first = e.ops.mkdir(&e.p("dst"), OsStr::new("d")).unwrap();
+    let b = e.ops.rename(&a, OsStr::new("b.txt")).unwrap();
+    e.ops.undo().unwrap();
+    fs::write(&a, "changed").unwrap();
+    assert!(e.ops.redo().is_err());
+    assert_eq!(fs::read(&a).unwrap(), b"changed");
+    assert!(!b.exists());
+
+    // Something new: the redo key forgets, the history does not.
+    e.w("src/x.txt", "x");
+    let y = e
+        .ops
+        .rename(&e.p("src/x.txt"), OsStr::new("y.txt"))
+        .unwrap();
+    e.ops.undo().unwrap();
+    let c = e.ops.mkfile(&e.p("src"), OsStr::new("c")).unwrap();
+    assert!(e.ops.redo().is_err());
+    let h = e.ops.history(10).unwrap();
+    let old = h.iter().find(|p| p.to == y).unwrap();
+    assert!(old.can_redo && !old.can_undo);
+    e.ops.redo_group(old.group).unwrap();
+    assert!(y.exists());
+
+    fs::write(&c, "mine now").unwrap();
+    assert!(e.ops.undo().is_err());
+    e.ops.undo().unwrap(); // the rename to y
+    assert!(!y.exists() && c.exists());
+    e.ops.undo().unwrap(); // the folder
+    assert!(!first.exists());
+}

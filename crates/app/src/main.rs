@@ -1,5 +1,6 @@
 //! GTK4 front end. All file logic lives in the `listing` and `ops` crates.
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
+mod history;
 mod keys;
 mod look;
 mod model;
@@ -88,6 +89,7 @@ struct App {
     cancel: Arc<AtomicBool>,
     keys: RefCell<keys::Keys>,
     trash: trash::Shown,
+    history: history::Shown,
     /// The file keys attached to each open list, so a changed key reaches all of them.
     file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
@@ -173,11 +175,12 @@ impl App {
         });
     }
 
-    fn reload_all(&self) {
+    fn reload_all(self: &Rc<Self>) {
         for p in self.all_panes() {
             p.refresh();
         }
         self.trash.refresh();
+        history::refresh(self);
     }
 
     /// Ctrl+K: type a few letters of a folder you use, Enter goes there.
@@ -366,6 +369,7 @@ impl App {
                     "new-file",
                     "terminal",
                     "undo",
+                    "redo",
                     "refresh",
                     "hidden",
                 ]
@@ -1465,7 +1469,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     side_box.append(&sidebar::shelf());
     let menu = gio::Menu::new();
     for ids in [
-        &["new-folder", "new-file", "undo", "reopen-tab"][..],
+        &["new-folder", "new-file"][..],
+        &["undo", "redo", "history", "reopen-tab"],
         &["hidden", "refresh", "jump", "trash-open"],
         &["palette", "keys", "settings"],
     ] {
@@ -1540,6 +1545,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         cancel: Arc::default(),
         keys: RefCell::new(keys::Keys::load()),
         trash: Default::default(),
+        history: Default::default(),
         file_keys: RefCell::default(),
     });
     let (p, note) = prefs::load(&prefs::file()).unwrap_or_else(|e| (Default::default(), e));
@@ -1708,6 +1714,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         });
     }
     win.present();
+    // So that the file keys work without a click first.
+    state.with_pane(|p| p.focus_list());
 
     if bench {
         let pane = panes.remove(0);
