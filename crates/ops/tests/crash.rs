@@ -101,15 +101,23 @@ fn killing_at_random_points_loses_nothing() {
     if std::env::var_os("CRASH_WORK").is_some() {
         return;
     }
-    // Independent workers, each with its own folder and its own time measurement.
-    let caught: usize = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..WORKERS).map(|w| s.spawn(move || rounds(w))).collect();
-        hs.into_iter().map(|h| h.join().unwrap()).sum()
-    });
-    eprintln!(
-        "{} kills, {caught} operations caught mid-flight; no file lost",
-        all_rounds()
-    );
+    let (mut kills, mut caught) = (0, 0);
+    // Where a kill lands is luck, above all on a busy machine: too few in the middle of an
+    // operation prove little, so then there are more, at other points.
+    for _ in 0..3 {
+        // Independent workers, each with its own folder and its own time measurement.
+        caught += std::thread::scope(|s| {
+            let hs: Vec<_> = (0..WORKERS)
+                .map(|w| s.spawn(move || rounds(w, kills)))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).sum::<usize>()
+        });
+        kills += all_rounds();
+        if caught >= 10 {
+            break;
+        }
+    }
+    eprintln!("{kills} kills, {caught} operations caught mid-flight; no file lost");
     assert!(caught >= 10, "kills rarely landed mid-operation: weak test");
 }
 
@@ -120,7 +128,8 @@ fn all_rounds() -> u64 {
 }
 const WORKERS: u64 = 5;
 
-fn rounds(worker: u64) -> usize {
+/// `all_rounds` rounds after the first `done`, shared among the workers.
+fn rounds(worker: u64, done: u64) -> usize {
     let work = std::env::temp_dir().join(format!("ops-crash-{}-{worker}", std::process::id()));
     let exe = std::env::current_exe().unwrap();
     let run = |kill_after: Option<Duration>| {
@@ -147,7 +156,7 @@ fn rounds(worker: u64) -> usize {
     check(&work, 0, true);
 
     let mut interrupted = 0;
-    for round in (1..=all_rounds()).filter(|r| r % WORKERS == worker) {
+    for round in (done + 1..=done + all_rounds()).filter(|r| r % WORKERS == worker) {
         reset(&work);
         let frac = ((round * 2654435761) % 1000) as f64 / 1000.0;
         run(Some(full.mul_f64(0.05 + 0.9 * frac)));
