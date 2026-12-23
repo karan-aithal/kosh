@@ -55,7 +55,7 @@ impl Address {
     }
 
     /// The end of a command line for `ssh`.
-    fn args(&self) -> Vec<String> {
+    pub(crate) fn args(&self) -> Vec<String> {
         let port = self.port.map(|p| ["-p".into(), p.to_string()]);
         let mut all: Vec<String> = port.into_iter().flatten().collect();
         all.extend(["--".into(), self.to.clone()]);
@@ -206,6 +206,8 @@ pub struct Settings {
     /// A command of the user that makes the connection.
     pub command: Option<String>,
     pub keys: Vec<String>,
+    /// Unknown servers are refused without a question.
+    pub strict: bool,
 }
 
 /// Asks `ssh`. May take up to ten seconds, and runs the user's `Match exec` commands.
@@ -241,6 +243,7 @@ pub fn settings(a: &Address, config: Option<&Path>) -> io::Result<Settings> {
             "user" => s.user = v,
             "proxyjump" if v != "none" => s.jump = Some(v),
             "proxycommand" if v != "none" => s.command = Some(v),
+            "stricthostkeychecking" => s.strict = v == "true" || v == "yes",
             "identityfile" => s.keys.push(v),
             _ => {}
         }

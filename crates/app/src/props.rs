@@ -153,6 +153,10 @@ pub fn text(s: &str) -> gtk::Label {
         .hexpand(true)
         .build();
     l.set_text(s);
+    // A broken line must not get a hyphen that is not in the name.
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+    l.set_attributes(Some(&attrs));
     l.set_can_focus(false);
     l
 }

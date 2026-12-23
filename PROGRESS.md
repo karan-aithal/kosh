@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-03 and P3-04, connecting and its questions.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-06 and P3-07, SFTP and showing folders of a server.
 
 | Task | State |
 |---|---|
@@ -41,8 +41,9 @@
 | P2-10 | done, see "Kept text of documents (P2-10)" at the end |
 | P2-11 | done, see "Saved searches (P2-11)" at the end |
 | P2-12 | done, see "Lists of names (P2-12)" at the end |
-| P3-01 | started: `scripts/check-ssh.sh` runs in CI against a throwaway server. Jump host and delay are missing |
+| P3-01 | done except the server with added delay: `crates/remote/tests/connect.rs` starts its own servers, one of them behind a jump host |
 | P3-02 | done, see "Servers (P3-02)" at the end |
+| P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05 |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -476,7 +477,16 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Servers added here are in `~/.local/share/filemanager-dev/servers`, one address on each line. Other lines stay.
 - Names that start with `-`, or hold spaces, control characters or characters with a meaning to a shell, are refused, and left out if they stand in the settings.
 - The list is read again each time the window becomes the active one.
-- Opening a server only shows its settings so far; nothing is sent to it.
 - Known limits: `Include ~user/...` is not followed. A home folder set through `$HOME` is used here, while `ssh` takes the one of the account.
 - Tried in a window with made-up settings: list, open, add, refuse, twice, remove, a command that hangs, a damaged file. Not tried: hundreds of servers, a screen reader.
-- `openssh-server` is still not installed on this machine, so `scripts/check-ssh.sh` has only run in CI.
+
+## Connecting (P3-03, P3-04)
+- `remote::connect` runs `ssh -N` as the shared connection, with one thread that sleeps in `poll`. "Ready" is the moment `ssh` makes its control socket. Dropping the `Connection` ends `ssh`; if the app is killed, the kernel ends it (`setpriv --pdeathsig`).
+- The options in `connect.rs::ALWAYS` win over the user's settings. None makes `ssh` less strict; `StrictHostKeyChecking yes` stays. Known limit: they do not reach the `ssh` that OpenSSH starts for a jump host, which follows the user's settings alone.
+- Questions come through the program `askpass`, which has to lie beside `app`, and a socket in a folder of its own (mode 0700) in `$XDG_RUNTIME_DIR`. The random token of the plan is left out: only this user can enter the folder.
+- Cancel ends the connection, because `ssh` takes a missing answer for an empty password and tries it. "Cancel" has the focus when a server is unknown.
+- `UpdateHostKeys=no`: only a key the user agreed to is written to `known_hosts`.
+- New dependency for `remote`: `zeroize` 1.9.2 (Apache-2.0 or MIT, RustCrypto), already used by another library here. It wipes answers from memory in both programs; copies inside GTK remain.
+- Line breaks in the properties window no longer add a hyphen to names.
+- Tests against real servers on 127.0.0.1: unknown, refused, trusted, changed key, locked key, jump host, wrong key, no such name, no answer, strict, dropped line, killed program. Passwords and questions of the server need a user with a password, so they are tested only in CI (`FM_TEST_LOGIN`).
+- Not tested: agent, security keys, one-time codes from a real server, `ProxyCommand`, a screen reader. After a crash an empty folder `fm-*` stays in `$XDG_RUNTIME_DIR` until the user logs out.

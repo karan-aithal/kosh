@@ -166,8 +166,11 @@ impl Sidebar {
 
     fn server(&self, app: &Rc<App>, s: &servers::Server) {
         let (name, to) = (s.address.to_string(), s.address.clone());
-        let (row, _) = self.row("fm-globe-symbolic", &name, Target::Server(to.clone()));
-        speak(&row, &format!("Server {name}"));
+        let (row, small) = self.row("fm-globe-symbolic", &name, Target::Server(to.clone()));
+        let state = app.links.word(&to);
+        speak(&row, &format!("Server {name} {state}"));
+        small.set_text(state);
+        small.set_visible(!state.is_empty());
         row.set_tooltip_text(Some(&name));
         if s.added {
             let b = look::button("fm-x-symbolic", &format!("Remove {name}"), "");

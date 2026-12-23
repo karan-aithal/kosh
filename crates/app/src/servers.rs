@@ -1,9 +1,11 @@
 //! Servers: those named in the user's SSH settings, and those added here. The SSH settings
 //! themselves are never written.
 use crate::{data_dir, look, props, session, App};
+use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
-use remote::{Address, Settings};
+use remote::{Address, Connection, End, Event, Failure, Question, Reply, Settings};
 use std::{
+    cell::{Cell, RefCell},
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -130,6 +132,254 @@ pub fn ask_remove(app: &Rc<App>, address: &Address) {
     d.present();
 }
 
+/// One server that was asked for since the start of the program.
+struct Link {
+    address: Address,
+    state: RefCell<State>,
+    /// Dropping it ends the connection.
+    connection: RefCell<Option<Connection>>,
+    /// To see that an answer was not accepted.
+    asked: RefCell<Vec<Question>>,
+    dialogs: RefCell<Vec<(u64, gtk::MessageDialog)>>,
+}
+
+enum State {
+    Connecting,
+    Ready,
+    /// Failed or lost, and why.
+    Over(String),
+}
+
+type Shown = (glib::WeakRef<gtk::Window>, Box<dyn Fn()>);
+
+/// At most one connection to each server, whoever asks for it.
+#[derive(Default)]
+pub struct Links {
+    all: RefCell<Vec<Rc<Link>>>,
+    /// Brings the open server window up to date.
+    window: RefCell<Option<Shown>>,
+}
+
+impl Links {
+    fn get(&self, a: &Address) -> Option<Rc<Link>> {
+        self.all.borrow().iter().find(|l| l.address == *a).cloned()
+    }
+
+    /// For the sidebar.
+    pub fn word(&self, a: &Address) -> &'static str {
+        match self.get(a).as_deref().map(|l| l.state.borrow()).as_deref() {
+            None => "",
+            Some(State::Connecting) => "Connecting…",
+            Some(State::Ready) => "Connected",
+            Some(State::Over(_)) => "Not connected",
+        }
+    }
+
+    pub fn finish(&self) {
+        let all = self.all.take();
+        Connection::finish(all.iter().filter_map(|l| l.connection.take()).collect());
+    }
+
+    fn end(&self, a: &Address) {
+        if let Some(l) = self.get(a) {
+            self.all.borrow_mut().retain(|o| !Rc::ptr_eq(o, &l));
+            l.connection.take();
+            for (_, d) in l.dialogs.take() {
+                d.destroy();
+            }
+        }
+    }
+}
+
+fn changed(app: &Rc<App>) {
+    app.side.fill(app);
+    app.sync();
+    if let Some((_, f)) = &*app.links.window.borrow() {
+        f();
+    }
+}
+
+fn failure(name: &Address, f: Failure) -> String {
+    match f {
+        Failure::NoSuchName => format!("Couldn't find a server called {name}."),
+        Failure::NoAnswer => format!("{name} didn't answer. It may be switched off, or something in between blocks it."),
+        Failure::ChangedKey => format!("Connection blocked. {name} is identifying itself with a different key than before. The server may have been reinstalled, or someone may be intercepting the connection.\n\nAsk the server's owner whether the key was changed. Only then remove the old one from ~/.ssh/known_hosts."),
+        Failure::UnknownKey => format!("{name} is not a known server, and your SSH settings say to refuse those without asking."),
+        Failure::Refused(ways) => format!("{name} didn't accept the sign-in. Methods it allows: {ways}."),
+        Failure::Other(why) => format!("Couldn't connect to {name}: {why}"),
+    }
+}
+
+/// Does nothing if there is a connection, or one is being made.
+fn connect(app: &Rc<App>, address: &Address) {
+    let old = app.links.get(address);
+    if old.is_some_and(|l| !matches!(*l.state.borrow(), State::Over(_))) {
+        return;
+    }
+    app.links.end(address);
+    let link = Rc::new(Link {
+        address: address.clone(),
+        state: RefCell::new(State::Connecting),
+        connection: RefCell::default(),
+        asked: RefCell::default(),
+        dialogs: RefCell::default(),
+    });
+    let helper = std::env::current_exe()
+        .unwrap_or_default()
+        .with_file_name("askpass");
+    let (tx, mut rx) = futures_channel::mpsc::unbounded();
+    let tell = move |e| drop(tx.unbounded_send(e));
+    match remote::connect(address, None, helper, tell) {
+        Ok(c) => drop(link.connection.replace(Some(c))),
+        Err(e) => return app.say(&format!("Couldn't connect to {address}: {e}")),
+    }
+    app.links.all.borrow_mut().push(link.clone());
+    changed(app);
+    let (app, link) = (Rc::downgrade(app), Rc::downgrade(&link));
+    glib::spawn_future_local(async move {
+        while let Some(e) = rx.next().await {
+            // Without the link the user has ended it, and an open question is dropped here.
+            let (Some(app), Some(link)) = (app.upgrade(), link.upgrade()) else {
+                return;
+            };
+            let name = &link.address;
+            match e {
+                Event::Ask(n, q, reply) => ask(&app, &link, n, q, reply),
+                Event::Over(n) => {
+                    let mut all = link.dialogs.borrow_mut();
+                    if let Some(i) = all.iter().position(|d| d.0 == n) {
+                        let (_, d) = all.swap_remove(i);
+                        drop(all);
+                        d.destroy();
+                    }
+                }
+                Event::Ready(_) => {
+                    link.state.replace(State::Ready);
+                    app.say(&format!("Connected to {name}"));
+                    changed(&app);
+                }
+                Event::Ended(end) => {
+                    let why = match end {
+                        End::Stopped => return,
+                        End::Lost(why) => format!("The connection to {name} was lost: {why}"),
+                        End::Failed(f) => failure(name, f),
+                    };
+                    app.say(why.lines().next().unwrap_or_default());
+                    link.state.replace(State::Over(why));
+                    changed(&app);
+                }
+            }
+        }
+    });
+}
+
+/// Shows what `ssh` or the server asks. "Cancel" ends the connection: `ssh` would take a
+/// missing answer for an empty one, and try to sign in with it.
+fn ask(app: &Rc<App>, link: &Rc<Link>, n: u64, q: Question, reply: Reply) {
+    let again = link.asked.borrow().contains(&q);
+    link.asked.borrow_mut().push(q.clone());
+    let name = link.address.to_string();
+    let (title, mut text, button) = match &q {
+        Question::HostKey { host, .. } => (
+            format!("First time connecting to {host}"),
+            "Check that this fingerprint matches one from the server's owner:".to_owned(),
+            "Trust and connect",
+        ),
+        Question::Passphrase(key) => (
+            "This key is locked".into(),
+            format!("Type the passphrase of {key}"),
+            "Unlock",
+        ),
+        Question::Password(who) => (format!("Password for {who}"), String::new(), "Sign in"),
+        Question::Server { who, text } => (
+            format!("Signing in as {who}"),
+            format!("The server asks:\n{text}"),
+            "Answer",
+        ),
+        Question::Note(text) => (format!("Connecting to {name}"), text.clone(), ""),
+        Question::Unknown(text) => (
+            format!("A question while connecting to {name}"),
+            text.clone(),
+            "Answer",
+        ),
+    };
+    if again && !button.is_empty() {
+        text = format!("That wasn't accepted. Try again.\n{text}");
+    }
+    // The server chooses the length.
+    let text: String = text.trim().chars().take(1000).collect();
+    let win = app.win.application().and_then(|a| a.active_window());
+    let d = gtk::MessageDialog::builder()
+        .transient_for(win.as_ref().unwrap_or(app.win.upcast_ref()))
+        .modal(true)
+        .text(title.chars().take(300).collect::<String>())
+        .secondary_text(text.as_str())
+        .build();
+    d.add_button("Cancel", gtk::ResponseType::Cancel);
+    let area = d.message_area().downcast::<gtk::Box>().ok();
+    let add = |w: &gtk::Widget| area.iter().for_each(|a| a.append(w));
+    let mut entry = None;
+    if !button.is_empty() {
+        d.add_button(button, gtk::ResponseType::Accept);
+    }
+    match &q {
+        Question::HostKey {
+            kind,
+            fingerprint,
+            others,
+            ..
+        } => {
+            let l = props::text(&format!("{kind}\n{fingerprint}"));
+            l.add_css_class("monospace");
+            l.set_wrap(false);
+            l.set_max_width_chars(-1);
+            add(l.upcast_ref());
+            if !others.is_empty() {
+                add(props::text(others).upcast_ref());
+            }
+            d.set_default_response(gtk::ResponseType::Cancel);
+        }
+        Question::Note(_) => {}
+        _ => {
+            let e = gtk::PasswordEntry::builder()
+                .show_peek_icon(true)
+                .activates_default(true)
+                .build();
+            look::name(&e, &format!("{title}. {text}"));
+            add(e.upcast_ref());
+            d.set_default_response(gtk::ResponseType::Accept);
+            entry = Some(e);
+        }
+    }
+    let (a, l) = (Rc::downgrade(app), Rc::downgrade(link));
+    let (reply, e) = (Cell::new(Some(reply)), entry.clone());
+    d.connect_response(move |d, r| {
+        let (Some(app), Some(link)) = (a.upgrade(), l.upgrade()) else {
+            return;
+        };
+        link.dialogs.borrow_mut().retain(|o| o.0 != n);
+        if r == gtk::ResponseType::Accept {
+            let text = e.as_ref().map_or("yes".into(), |e| e.text());
+            // If it fails, `ssh` is gone, and that is reported by itself.
+            let _ = reply.take().map(|r| r.answer(&text));
+            if let Some(e) = &e {
+                e.set_text("");
+            }
+            d.destroy();
+        } else {
+            d.destroy();
+            app.links.end(&link.address);
+            changed(&app);
+        }
+    });
+    link.dialogs.borrow_mut().push((n, d.clone()));
+    d.present();
+    // Without an entry on "Cancel": Enter pressed by habit must not trust a server.
+    let first = entry.map(|e| e.upcast());
+    let first = first.or_else(|| d.widget_for_response(gtk::ResponseType::Cancel));
+    first.map(|w| w.grab_focus());
+}
+
 fn rows(s: Settings) -> Vec<(&'static str, String)> {
     let mut rows = vec![("Address", s.host), ("Port", s.port), ("User", s.user)];
     rows.extend(s.jump.map(|j| ("Goes through", j)));
@@ -142,7 +392,7 @@ fn rows(s: Settings) -> Vec<(&'static str, String)> {
     rows
 }
 
-/// Shows what `ssh` would use for this server. Nothing is sent to it.
+/// Shows what `ssh` would use for this server, and connects when asked to.
 pub fn open(app: &Rc<App>, address: &Address) {
     let win = gtk::Window::builder()
         .transient_for(&app.win)
@@ -154,16 +404,68 @@ pub fn open(app: &Rc<App>, address: &Address) {
     page.add_css_class("props");
     let head = props::text(&address.to_string());
     head.add_css_class("state-title");
-    let note = props::text("Reading your SSH settings…");
     let grid = gtk::Grid::builder()
         .row_spacing(5)
         .column_spacing(12)
         .build();
-    page.append(&head);
-    page.append(&grid);
-    page.append(&note);
+    let note = props::text("");
+    let button = gtk::Button::builder().halign(gtk::Align::End).build();
+    for w in [
+        head.upcast_ref::<gtk::Widget>(),
+        grid.upcast_ref(),
+        note.upcast_ref(),
+        button.upcast_ref(),
+    ] {
+        page.append(w);
+    }
     win.set_child(Some(&page));
+
+    let (a, to, b, l) = (
+        Rc::downgrade(app),
+        address.clone(),
+        button.clone(),
+        note.clone(),
+    );
+    let show = move || {
+        let Some(link) = a.upgrade().map(|a| a.links.get(&to)) else {
+            return;
+        };
+        let state = link.as_deref().map(|l| l.state.borrow());
+        let (text, label) = match state.as_deref() {
+            None => ("Not connected.", "Connect"),
+            Some(State::Connecting) => ("Connecting…", "Cancel"),
+            Some(State::Ready) => (
+                "Connected. Showing its files isn't built yet.",
+                "Disconnect",
+            ),
+            Some(State::Over(why)) => (why.as_str(), "Try again"),
+        };
+        l.set_text(text);
+        look::spoken(&l, text);
+        b.set_label(label);
+    };
+    show();
+    // One server window at a time.
+    let old = app
+        .links
+        .window
+        .replace(Some((win.downgrade(), Box::new(show))));
+    if let Some(old) = old.and_then(|(w, _)| w.upgrade()) {
+        old.close();
+    }
+    let (a, to) = (Rc::downgrade(app), address.clone());
+    button.connect_clicked(move |_| {
+        let Some(app) = a.upgrade() else { return };
+        match app.links.get(&to) {
+            Some(l) if !matches!(*l.state.borrow(), State::Over(_)) => {
+                app.links.end(&to);
+                changed(&app);
+            }
+            _ => connect(&app, &to),
+        }
+    });
     win.present();
+    button.grab_focus();
     let address = address.clone();
     glib::spawn_future_local(async move {
         let asked = gio::spawn_blocking(move || {
@@ -176,15 +478,13 @@ pub fn open(app: &Rc<App>, address: &Address) {
             });
             io::Result::Ok(s)
         });
-        match asked.await {
-            Ok(Ok(s)) => {
-                for (y, (label, value)) in (0..).zip(rows(s)) {
-                    props::row(&grid, y, label, &props::text(&value));
-                }
-                note.set_text("Opening its files isn't built yet. Nothing was sent to the server.");
-            }
-            Ok(Err(e)) => note.set_text(&format!("Your SSH settings can't be used: {e}")),
-            Err(_) => note.set_text("Your SSH settings can't be read"),
+        let rows = match asked.await {
+            Ok(Ok(s)) => rows(s),
+            Ok(Err(e)) => vec![("SSH settings", format!("Can't be used: {e}"))],
+            Err(_) => vec![("SSH settings", "Can't be read".into())],
+        };
+        for (y, (label, value)) in (0..).zip(rows) {
+            props::row(&grid, y, label, &props::text(&value));
         }
     });
 }

@@ -97,6 +97,7 @@ struct App {
     keys: RefCell<keys::Keys>,
     trash: trash::Shown,
     history: history::Shown,
+    links: servers::Links,
     /// The file keys attached to each open list, so a changed key reaches all of them.
     file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
@@ -1562,6 +1563,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         keys: RefCell::new(keys::Keys::load()),
         trash: Default::default(),
         history: Default::default(),
+        links: Default::default(),
         file_keys: RefCell::default(),
     });
     search::keep_lists(glib::user_cache_dir().join("filemanager-dev/names"));
@@ -1677,6 +1679,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             glib::Propagation::Proceed
         });
     }
+    let a = state.clone();
+    app.connect_shutdown(move |_| a.links.finish());
     win.present();
     // So that the file keys work without a click first.
     state.with_pane(|p| p.focus_list());
