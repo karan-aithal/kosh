@@ -127,16 +127,8 @@ impl App {
                 while let Some(c) = list.first_child() {
                     list.remove(&c);
                 }
-                // Folders that no longer exist are dropped from the history as they show up.
-                let mut hits = Vec::new();
-                for p in app.jump.borrow().find(q, unix_now(), 40) {
-                    if p.is_dir() {
-                        hits.push(p);
-                    } else {
-                        app.jump.borrow_mut().forget(&p);
-                    }
-                }
-                hits.truncate(12);
+                // No disk access here: a dead network drive must not freeze typing.
+                let hits = app.jump.borrow().find(q, unix_now(), 12);
                 for p in &hits {
                     let l = gtk::Label::new(None);
                     l.set_text(&p.to_string_lossy());
@@ -149,7 +141,8 @@ impl App {
             }
         };
         fill("");
-        entry.connect_search_changed(move |e| fill(&e.text()));
+        // Not search_changed: that one is delayed, so a fast Enter would open the old top row.
+        entry.connect_changed(move |e| fill(&e.text()));
 
         let go = {
             let (app, win, found) = (Rc::downgrade(self), win.clone(), found.clone());
@@ -158,9 +151,20 @@ impl App {
                     return;
                 };
                 win.close();
-                if let Some(pane) = app.current() {
-                    pane.navigate(p);
-                }
+                glib::spawn_future_local(async move {
+                    let q = p.clone();
+                    // Gone for good only if its parent is still there; else a drive is unplugged.
+                    let gone = gio::spawn_blocking(move || {
+                        !q.exists() && q.parent().is_some_and(Path::exists)
+                    });
+                    if gone.await.unwrap_or(false) {
+                        app.jump.borrow_mut().forget(&p);
+                        app.jump.borrow().save(&data_dir().join("jump"));
+                        app.say(&format!("{} no longer exists", p.display()));
+                    } else if let Some(pane) = app.current() {
+                        pane.navigate(p);
+                    }
+                });
             }
         };
         let g = go.clone();
@@ -183,7 +187,9 @@ impl App {
                 _ => return glib::Propagation::Proceed,
             };
             let i = l.selected_row().map_or(0, |r| r.index());
-            l.select_row(l.row_at_index((i + step).max(0)).as_ref());
+            if let Some(r) = l.row_at_index((i + step).max(0)) {
+                l.select_row(Some(&r));
+            }
             glib::Propagation::Stop
         });
         entry.add_controller(keys);
