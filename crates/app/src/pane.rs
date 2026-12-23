@@ -584,15 +584,14 @@ impl Pane {
         });
         let p = pane.clone();
         view.connect_activate(move |_, pos| {
-            let target = p.path_at(pos as usize);
-            if std::fs::metadata(&target).is_ok_and(|m| m.is_dir()) {
-                p.navigate(target);
-            } else if let Err(e) = gio::AppInfo::launch_default_for_uri(
-                &gio::File::for_path(&target).uri(),
-                None::<&gio::AppLaunchContext>,
-            ) {
-                p.message(&format!("Cannot open: {e}"));
-            }
+            // GTK names one row, but Enter means all that are selected. A double click has
+            // already reduced the selection to its row.
+            let items = if p.0.sel.is_selected(pos) {
+                p.selected()
+            } else {
+                vec![p.path_at(pos as usize)]
+            };
+            crate::open::open(&p, items);
         });
         pane.update_buttons();
         pane
@@ -915,12 +914,7 @@ impl Pane {
 
     /// Opens the selected folder here, or the selected files with their programs.
     pub fn open_selected(&self) {
-        let sel = self.0.sel.selection();
-        if sel.size() == 1 {
-            self.0.view.emit_by_name::<()>("activate", &[&sel.nth(0)]);
-        } else {
-            self.message("Select exactly one item to open");
-        }
+        crate::open::open(self, self.selected());
     }
     pub fn message(&self, m: &str) {
         if let Some(f) = &*self.0.on_message.borrow() {
@@ -1365,6 +1359,8 @@ fn toolbar() -> gtk::Box {
     }
     let more = [
         ("Open in new tab", "win.open-tab"),
+        ("Open with…", "win.open-with"),
+        ("Open a terminal here", "win.terminal"),
         ("Copy path", "win.copy-path"),
         ("Undo", "win.undo"),
         ("Refresh", "win.refresh"),

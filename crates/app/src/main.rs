@@ -3,6 +3,7 @@
 mod keys;
 mod look;
 mod model;
+mod open;
 mod pane;
 mod picker;
 mod prefs;
@@ -331,7 +332,11 @@ impl App {
         let any = !pane.selected().is_empty();
         let menu = gio::Menu::new();
         let groups: [&[&str]; 5] = [
-            if any { &["open", "open-tab"] } else { &[] },
+            if any {
+                &["open", "open-with", "open-tab"]
+            } else {
+                &[]
+            },
             if any {
                 &["cut", "copy", "paste", "copy-path"]
             } else {
@@ -340,7 +345,7 @@ impl App {
             if any {
                 &["rename", "new-folder"]
             } else {
-                &["new-folder", "undo", "refresh", "hidden"]
+                &["new-folder", "terminal", "undo", "refresh", "hidden"]
             },
             if any { &["trash", "delete"] } else { &[] },
             &["properties"],
@@ -1346,6 +1351,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         "Filter this folder",
         "win.filter",
     ));
+    gtk::Window::set_default_icon_name("filemanager-dev");
     let win = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Files")
@@ -1590,6 +1596,8 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
 
 fn main() -> glib::ExitCode {
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    // The window class: how the desktop finds the launcher that belongs to a window.
+    glib::set_prgname(Some("filemanager-dev"));
     let app = gtk::Application::builder()
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();

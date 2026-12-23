@@ -9,9 +9,12 @@ fn main() {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     names.sort();
+    let app_icon = [32, 48, 128, 256].map(|s| format!("{s}x{s}/apps/filemanager-dev.png"));
     let files: String = names
         .iter()
-        .map(|n| format!("<file>scalable/actions/{n}</file>"))
+        .map(|n| format!("scalable/actions/{n}"))
+        .chain(app_icon)
+        .map(|f| format!("<file>{f}</file>"))
         .collect();
     let out = env::var("OUT_DIR").expect("OUT_DIR");
     let xml = Path::new(&out).join("icons.xml");

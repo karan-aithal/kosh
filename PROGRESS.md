@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-26.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** P1-11.
 
 | Task | State |
 |---|---|
@@ -28,7 +28,7 @@
 | P1-24 | done for the settings that exist: colours, row height, folders first, hidden files, ask before trash. Others come with their features. Keys stay in their own file |
 | P1-25 | done as far as GTK 4.6 allows; tried with Orca 42 (text output, no sound), high contrast, double text size. One `unsafe` call, see `look::spoken` |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
-| P1-26 | default app only |
+| P1-26 | done; tried with stand-in programs and six odd names. The real `gnome-terminal` was not started |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -240,6 +240,12 @@ Refresh now swaps the rows once and keeps the selection (found by the test above
 P1-22, properties. Seen working once: details, mixed boxes, recursive change of 4 items with links skipped, all three checksums equal to the system tools. Still open:
 - Unit tests for `ops::count` and `ops::change`: links to outside, items swapped while running, other owners, FAT, other drives inside, setuid kept, taking away one's own access, very deep folders.
 - Box to compare a checksum, big file, closing the window halfway, a file that changes meanwhile, a link, a pipe, `/`, 500,000 selected files.
+
+App icon: `folder.png` from the owner's `icons/` folder, made smaller. **Its author and licence are not known: settle this before anything is published.**
+
+P1-26, opening files. Still open:
+- Real programs and the real terminal; several files of different types; more than 20; no program for a type; a program that fails to start; a file on a drive that is asleep or gone.
+- `scripts/install-launcher.sh` was run only in a throwaway home folder.
 
 P1-25, accessibility. Orca read out: rows with name, type, size, date and position; buttons, tabs, settings, messages, the chosen result in Ctrl+K and the command list. Tab leaves the list. Still open:
 - A person who uses a screen reader. Orca with real speech, on Wayland, with live updates, in 500,000 files; Properties and dialogs; the card of a running job.
