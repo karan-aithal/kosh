@@ -7,7 +7,11 @@
 //!   and symlinks while resolving folders;
 //! * `renameat2` with NOREPLACE cannot cross filesystems and cannot overwrite.
 //!
-//! There is deliberately no copy-and-delete fallback.
+//! ntfs-3g (Windows drives) rejects NOREPLACE. There we hard-link the new name
+//! and then remove the old one. `linkat` has the same two properties, and a crash
+//! in between leaves one file with two names, never a lost file.
+//!
+//! There is deliberately no copy-and-delete fallback and no plain `rename`.
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
@@ -19,6 +23,8 @@ use std::path::{Component, Path, PathBuf};
 
 pub struct Drive {
     root: OwnedFd,
+    /// FAT and exFAT invent inode numbers, so they may change after a remount.
+    stable_inodes: bool,
 }
 
 /// A destination the user allowed, relative to the drive root.
@@ -68,8 +74,13 @@ impl Drive {
     /// `mount_point` is the drive's root, taken from the mount table.
     pub fn open(mount_point: &Path) -> io::Result<Self> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let root = fs::open(mount_point, flags, Mode::empty())?;
+        const FAT: u64 = 0x4d44;
+        const EXFAT: u64 = 0x2011_bab0;
+        let kind = fs::fstatfs(&root)?.f_type as u64;
         Ok(Self {
-            root: fs::open(mount_point, flags, Mode::empty())?,
+            root,
+            stable_inodes: kind != FAT && kind != EXFAT,
         })
     }
 
@@ -134,21 +145,37 @@ impl Drive {
 
     fn rename(
         &self,
-        from: &Path,
-        to: &Path,
-        ino: u64,
-        stamp: Option<(i64, i64)>,
+        m: &Move,
+        undoing: bool,
         before: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        let ((fp, fname), (tp, tname)) = (split(from)?, split(to)?);
+        let ((fp, fname), (tp, tname)) = (split(&m.from)?, split(&m.to)?);
         let src = self.dir(fp)?;
         let st = fs::statat(&src, fname, AtFlags::SYMLINK_NOFOLLOW)?;
-        if st.st_ino != ino || stamp.is_some_and(|s| s != (st.st_size, st.st_mtime)) {
-            return Err(io::Error::other("file changed since you reviewed it"));
+        let same = (m.size, m.mtime) == (st.st_size, st.st_mtime)
+            && (!self.stable_inodes || m.ino == st.st_ino);
+        if !same || !fs::FileType::from_raw_mode(st.st_mode).is_file() {
+            return Err(io::Error::other("file changed since then"));
         }
         let dst = self.make_dirs(tp)?;
         before()?;
-        fs::renameat_with(&src, fname, &dst, tname, RenameFlags::NOREPLACE)?;
+        match fs::renameat_with(&src, fname, &dst, tname, RenameFlags::NOREPLACE) {
+            Err(Errno::INVAL | Errno::NOSYS) => {
+                match fs::linkat(&src, fname, &dst, tname, AtFlags::empty()) {
+                    // An earlier run was cut off between link and unlink.
+                    Err(Errno::EXIST) if undoing && self.stable_inodes => {
+                        let t = fs::statat(&dst, tname, AtFlags::SYMLINK_NOFOLLOW)?;
+                        if (t.st_dev, t.st_ino) != (st.st_dev, st.st_ino) {
+                            return Err(Errno::EXIST.into());
+                        }
+                    }
+                    r => r?,
+                }
+                fs::fsync(&dst)?;
+                fs::unlinkat(&src, fname, AtFlags::empty())?;
+            }
+            r => r?,
+        }
         // Make the move durable before reporting success.
         fs::fsync(&dst)?;
         fs::fsync(&src)?;
@@ -161,11 +188,13 @@ impl Drive {
         let mut out = Vec::with_capacity(moves.len());
         for m in moves {
             let mut journal_failed = None;
-            let r = self.rename(&m.from, &m.to, m.ino, Some((m.size, m.mtime)), || {
+            let r = self.rename(m, false, || {
                 writeln!(
                     journal,
-                    "{} {} {}",
+                    "{} {} {} {} {}",
                     m.ino,
+                    m.size,
+                    m.mtime,
                     hex(m.from.as_os_str()),
                     hex(m.to.as_os_str())
                 )
@@ -182,7 +211,7 @@ impl Drive {
     }
 
     /// Reverses a journal, newest first. A move that never happened, or a file
-    /// replaced since, is skipped because the inode at `to` will not match.
+    /// edited or replaced since, no longer matches its record and is skipped.
     pub fn undo(&self, journal: &Path) -> io::Result<Vec<Outcome>> {
         let lines: Vec<String> = BufReader::new(File::open(journal)?)
             .lines()
@@ -191,10 +220,10 @@ impl Drive {
             .iter()
             .rev()
             .map(|l| {
-                let Some((ino, from, to)) = parse(l) else {
+                let Some(m) = parse(l) else {
                     return Outcome::Skipped("damaged journal line".into());
                 };
-                match self.rename(&to, &from, ino, None, || Ok(())) {
+                match self.rename(&m, true, || Ok(())) {
                     Ok(()) => Outcome::Moved,
                     Err(e) => Outcome::Skipped(e.to_string()),
                 }
@@ -217,11 +246,20 @@ fn unhex(s: &str) -> Option<PathBuf> {
         .collect();
     Some(PathBuf::from(OsString::from_vec(v?)))
 }
-fn parse(l: &str) -> Option<(u64, PathBuf, PathBuf)> {
+/// Reads a line as the move that undoes it: `from` and `to` are swapped.
+fn parse(l: &str) -> Option<Move> {
     let mut p = l.split(' ');
-    Some((
+    let (ino, size, mtime) = (
         p.next()?.parse().ok()?,
-        unhex(p.next()?)?,
-        unhex(p.next()?)?,
-    ))
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+    );
+    let (from, to) = (unhex(p.next()?)?, unhex(p.next()?)?);
+    p.next().is_none().then_some(Move {
+        from: to,
+        to: from,
+        ino,
+        size,
+        mtime,
+    })
 }

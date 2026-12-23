@@ -30,8 +30,12 @@ fn pick(f: impl AsRef<Path>) -> Vec<(PathBuf, Option<usize>)> {
 #[test]
 fn moves_and_undoes_even_odd_names() {
     let (t, j) = (Tmp::new("ok"), Tmp::new("okj"));
-    let odd = Path::new(std::ffi::OsStr::from_bytes(b"in\nv\xff.pdf"));
-    fs::write(t.0.join(odd), "x").unwrap();
+    let mut odd = Path::new(std::ffi::OsStr::from_bytes(b"in\nv\xff.pdf"));
+    // NTFS cannot store invalid UTF-8.
+    if fs::write(t.0.join(odd), "x").is_err() {
+        odd = Path::new("in v.pdf");
+        fs::write(t.0.join(odd), "x").unwrap();
+    }
     let d = Drive::open(&t.0).unwrap();
     let m = d.plan(&pick(odd), &cats("Documents/Invoices")).unwrap();
     assert!(t.0.join(odd).exists(), "planning must not touch files");
@@ -99,6 +103,27 @@ fn refuses_file_changed_after_review() {
         Outcome::Skipped(_)
     ));
     assert!(t.0.join("a").exists());
+}
+
+#[test]
+fn undo_leaves_edited_files_and_repairs_half_done_moves() {
+    let (t, j) = (Tmp::new("half"), Tmp::new("halfj"));
+    fs::write(t.0.join("a"), "x").unwrap();
+    let d = Drive::open(&t.0).unwrap();
+    let m = d.plan(&pick("a"), &cats("D")).unwrap();
+    let jp = j.0.join("j");
+    d.apply(&m, &mut File::create(&jp).unwrap()).unwrap();
+    fs::write(t.0.join("D/a"), "edited").unwrap();
+    assert!(matches!(d.undo(&jp).unwrap()[0], Outcome::Skipped(_)));
+    assert_eq!(fs::read_to_string(t.0.join("D/a")).unwrap(), "edited");
+
+    // As if the link fallback was killed before it removed the old name.
+    fs::write(t.0.join("b"), "keep").unwrap();
+    let m = d.plan(&pick("b"), &cats("D")).unwrap();
+    d.apply(&m, &mut File::create(&jp).unwrap()).unwrap();
+    fs::hard_link(t.0.join("D/b"), t.0.join("b")).unwrap();
+    d.undo(&jp).unwrap();
+    assert_eq!(fs::read_to_string(t.0.join("b")).unwrap(), "keep");
 }
 
 /// Needs a second filesystem mounted at $CROSS_MOUNT/other; see testing.md.
