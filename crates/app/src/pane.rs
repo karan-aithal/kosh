@@ -1289,6 +1289,39 @@ impl Pane {
         }
     }
 
+    /// The row the arrow keys start from.
+    fn focused_row(&self) -> Option<u32> {
+        let row = self.rows()?.focus_child()?;
+        cell_of(&row).map(|c| c.1)
+    }
+
+    /// Without a focused row, Enter and the arrow keys would do nothing after a refresh. Only
+    /// if the row is in sight: focusing another one would scroll the list.
+    fn focus_again(&self, name: Vec<u8>) {
+        let p = self.clone();
+        glib::spawn_future_local(async move {
+            next_frame(&p.0.scroll).await; // new rows have no height yet
+            if p.focused_row().is_some() || !has_focus_inside(&p.0.scroll) {
+                return;
+            }
+            let Some(at) = p.0.model.list().position_of(&name) else {
+                return;
+            };
+            let mut row = p.rows().and_then(|r| r.first_child());
+            while let Some(r) = row {
+                if cell_of(&r).is_some_and(|c| c.1 as usize == at) {
+                    let top = r.translate_coordinates(&p.0.scroll, 0.0, 0.0);
+                    let low = f64::from(p.0.scroll.height() - r.height());
+                    if r.is_mapped() && top.is_some_and(|(_, y)| (0.0..=low).contains(&y)) {
+                        r.grab_focus();
+                    }
+                    return;
+                }
+                row = r.next_sibling();
+            }
+        });
+    }
+
     /// Runs a change that may move rows and selects the same files again, by name.
     fn keep_selection(&self, change: impl FnOnce(&FileModel)) {
         let model = &self.0.model;
@@ -1301,7 +1334,16 @@ impl Pane {
         } else {
             vec![]
         };
+        let focused = self
+            .focused_row()
+            .filter(|_| has_focus_inside(&self.0.scroll));
+        let focused = focused
+            .filter(|i| (*i as usize) < model.list().len())
+            .map(|i| model.list().name(i as usize).to_vec());
         self.keep_focus(|| change(model));
+        if let Some(name) = focused {
+            self.focus_again(name);
+        }
         if picked.is_empty() {
             return;
         }

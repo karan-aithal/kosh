@@ -413,4 +413,5 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - The arrow, or Left and Right, close and open. Closed folders stay closed after F5.
 - A folder that was not found itself never counts for actions that change files: `Pane::selected` leaves it out, because it can hold much that the search does not show. Opening, new tab, copy path, terminal and properties use `Pane::aimed`, which includes it.
 - Fixed on the way: the cells for size, type and date used the row number from when the row object was made. After rows came or went above, this was another file's, or past the end, which ended the program. They use the position now, as the name did.
+- Also fixed: after a refresh (F5, or a file action) no row had the keyboard, so Enter and the arrow keys did nothing. `keep_selection` gives it back to the same file.
 - Tested: one test of the tree, and by hand in a hidden window: both kinds of search, 100,000 hits in `/usr`, sorting, grid, columns, right-click menu, trashing all hits and undo. Not tested: speed, screen reader, drag and drop with folder rows, two panes.

@@ -117,8 +117,7 @@ impl Pane {
     /// Right opens a folder of the tree, then goes into it. Left closes it, or goes to the one
     /// around it.
     pub(super) fn step_tree(&self, right: bool) {
-        let at = self.rows().and_then(|r| r.focus_child());
-        let Some(i) = at.and_then(|r| cell_of(&r)).map(|c| c.1) else {
+        let Some(i) = self.focused_row() else {
             return;
         };
         let to = {
