@@ -308,3 +308,65 @@ fn folder_sorts_survive_a_restart_with_any_name() {
         [(odd, "date-desc".to_owned(), String::new())]
     );
 }
+
+#[test]
+fn new_file_and_link_never_replace_and_can_be_undone() {
+    let mut e = Env::new("make");
+    let (dir, a) = (e.p("src"), OsStr::new("a.txt"));
+    let f = e.ops.mkfile(&dir, a).unwrap();
+    fs::write(&f, "mine").unwrap();
+    assert!(e.ops.mkfile(&dir, a).is_err());
+    assert_eq!(fs::read(&f).unwrap(), b"mine");
+    assert!(e.ops.mkfile(&dir, OsStr::new("a/b")).is_err());
+    assert!(e.ops.undo().is_err(), "a file with contents was undone");
+
+    let l = e.ops.link(&f, &dir).unwrap();
+    assert_eq!(fs::read_link(&l).unwrap(), f);
+    let l2 = e.ops.link(&f, &dir).unwrap();
+    assert_ne!(l, l2);
+    e.ops.undo().unwrap();
+    e.ops.undo().unwrap();
+    assert_eq!(e.names("src"), ["a.txt"]);
+    assert!(e.ops.link(&dir.join("gone"), &dir).is_err());
+}
+
+#[test]
+fn restore_keeps_both_and_purge_is_final() {
+    let mut e = Env::new("restore");
+    let f = e.w("src/d/a.txt", "old");
+    let t = e.ops.trash(&f).unwrap();
+    e.w("src/d/a.txt", "new");
+    let r = e.ops.restore(&t, &NO).unwrap();
+    assert_eq!(r.warnings.len(), 1);
+    assert_eq!(fs::read(r.dest.unwrap()).unwrap(), b"old");
+    assert_eq!(fs::read(&f).unwrap(), b"new");
+    assert!(e.names("trash/info").is_empty());
+    e.ops.undo().unwrap(); // back into the trash
+    assert_eq!(e.names("src/d"), ["a.txt"]);
+    assert_eq!(e.names("trash/files").len(), 1);
+
+    // The folder is gone too: it is made again.
+    let t = e.ops.trash(&f).unwrap();
+    fs::remove_dir(e.p("src/d")).unwrap();
+    e.ops.restore(&t, &NO).unwrap();
+    assert_eq!(fs::read(&f).unwrap(), b"new");
+
+    let t = e.ops.trash(&f).unwrap();
+    let mut all = vec![];
+    let cfg = TrashCfg {
+        home: e.p("trash"),
+        uid: 4_242_002, // no such trash on any drive
+    };
+    ops::trashed(&cfg, |part| {
+        all.extend(part.unwrap());
+        true
+    });
+    assert_eq!(all.len(), 2);
+    let one = all.iter().find(|i| i.path == t).unwrap();
+    assert_eq!(one.original.as_ref(), Some(&f));
+    e.ops.purge(&t).unwrap();
+    assert!(!t.exists());
+    assert_eq!(e.names("trash/info").len(), 1);
+    assert!(e.ops.purge(&f).is_err(), "purge outside a trash");
+    assert!(e.ops.undo().is_err());
+}

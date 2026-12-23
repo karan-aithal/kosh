@@ -82,6 +82,7 @@ popover modelbutton:hover { background: @accent; color: @on_accent; border-radiu
 popover modelbutton:hover accelerator { color: @on_accent; }
 entry { background: @page; color: @ink; border: 1px solid @line; border-radius: 8px; box-shadow: none; }
 entry:focus-within { border-color: @accent; outline: 1px solid @accent; }
+entry.error { border-color: @red; }
 list { background: @page; color: @ink; }
 .picker row { padding: 8px 10px; border-radius: 7px; margin: 1px 4px; }
 .picker row:selected { background: @picked; color: @ink; }

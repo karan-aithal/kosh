@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-05, 07, 12, 16, 17, 19.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 1. **Next task:** the open parts of P1-05, 07, 12, 19.
 
 | Task | State |
 |---|---|
@@ -20,8 +20,8 @@
 | P1-11 | done, see "Grid, columns, pictures" below; pictures only from the desktop's own cache until the worker exists (phase 2) |
 | P1-12 | own small tables, not `schema.sql`; no migrations yet |
 | P1-13 to 15, 18, 20 | done; no byte progress; crash test is 30 kills, the gate wants 100 runs |
-| P1-16 | rename and new folder done; new file, duplicate and link not |
-| P1-17 | trash and undo done; no trash view |
+| P1-16 | done, see "New things and the trash" below |
+| P1-17 | done, see "New things and the trash" below |
 | P1-19 | undo done; no redo, no history list |
 | P1-21 | done; short test on X11 passed 2026-12-23, the rest is in "Tests moved to the end" |
 | P1-22 | done; tried once by hand on a small folder, the rest is in "Tests moved to the end". Not undoable |
@@ -275,3 +275,16 @@ New window:
 - 500,000 files, X11: first painted 34-39 ms in all views (limit 50); jump p95 17-20 ms (limit 25) in 17 of 20 runs. Three runs one after another, one list and two grid, had 37-44 ms; 8 repeats of the grid did not show it again. Cause unknown. 148-150 MB empty (limit 150: no room left), 193-194 MB loaded. The folder has no pictures in the cache, so memory with many pictures is not measured.
 - Limits: side columns take no drops and have no right-click menu; the right column stays empty for a file (preview is phase 2); no zoom; the grid may jump once when scrolled while a large folder is still loading.
 - Moved to the end: live changes in the side columns (inotify was used up during the tries), pictures from the owner's real cache, double-pixel screens, high contrast and screen reader in the grid, a real desktop picking up a changed menu icon.
+
+## New things (P1-16) and the trash (P1-17)
+- New file (Ctrl+Alt+N), duplicate (Ctrl+Shift+D), make a link (Ctrl+Shift+L), also in the menus. All can be undone; what undo takes away goes to the trash. Several duplicates or links undo as one.
+- The name window refuses empty names, "/", "." and "..", and names over 255 bytes while typing. If the drive refuses (name taken, no permission) it stays open with the text. The new or renamed item is selected afterwards.
+- Trash window (sidebar, menu, command list): items of every drive, with where they were and when they were deleted. Restore, delete permanently, empty. Restoring never replaces: if the name is taken, both are kept. A missing folder is made again. Restoring can be undone.
+- Info files on other drives are not trusted: a path that leaves the drive is refused, so a USB stick cannot put files into the home folder.
+- A trash folder others can read is now used (USB sticks give all folders the same permissions; GNOME uses them too). One that others can write to is still refused, and named in the trash window.
+- A drive without a usable trash: nothing happens to the files, and a separate question offers to delete them permanently.
+- Tests: 2 new in `ops.rs` (new file and link; restore and purge), 1 in `trash.rs` (info files, mounts), 1 for names in the app. All `ops` and `app` tests pass.
+- Tried by script in a hidden window with a read-only system and two made-up drives: all of the above, except a missing permission, a missing folder and a refused trash folder.
+- 500,000 files, X11, 5 runs: first painted 33-42 ms (limit 50), jump p95 17-18 ms (limit 25), 149-151 MB empty (limit 150: one run over), 193-196 MB loaded.
+- Limits: the trash is a window of its own, not a folder view; it opens no files and does not update when another program changes the trash (F5 does); its columns show no sort arrow (cause not found; sorting works); a folder without write permission inside the trash cannot be deleted; links to folders have a file icon in lists; nothing can be dropped on "Trash" in the sidebar.
+- Moved to the end: trash shared with GNOME Files both ways, real USB sticks (FAT, NTFS), a network drive that does not answer, 100,000 items in the trash, a crash while restoring or emptying, screen reader in the trash window.

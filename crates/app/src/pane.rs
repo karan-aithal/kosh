@@ -983,6 +983,18 @@ impl Pane {
         self.navigate(dir.to_owned());
     }
 
+    /// Selects something just made or renamed here, if its folder is still the open one.
+    pub fn show_new(&self, p: &Path) {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
+            return;
+        };
+        if dir == self.path() {
+            self.0.sel.unselect_all();
+            *self.0.arrival.borrow_mut() = Some((dir.to_owned(), name.as_encoded_bytes().to_vec()));
+            self.reload();
+        }
+    }
+
     /// Selects the name this folder was opened for, once it is there.
     fn arrive(&self, all_read: bool) {
         let wanted = self.0.arrival.borrow().clone();
@@ -1851,7 +1863,11 @@ fn toolbar() -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     b.add_css_class("tools");
     let gap = |width: i32| gtk::Box::builder().width_request(width).build();
-    let new = [("New folder", "win.new-folder"), ("New tab", "win.new-tab")];
+    let new = [
+        ("New folder", "win.new-folder"),
+        ("New file", "win.new-file"),
+        ("New tab", "win.new-tab"),
+    ];
     b.append(&look::menu_button("fm-plus-symbolic", "New", &menu(&new)));
     b.append(&look::button(
         "fm-clipboard-paste-symbolic",
@@ -1923,7 +1939,7 @@ fn toolbar() -> gtk::Box {
     b
 }
 
-fn has_focus_inside(w: &impl IsA<gtk::Widget>) -> bool {
+pub fn has_focus_inside(w: &impl IsA<gtk::Widget>) -> bool {
     w.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
 }
 

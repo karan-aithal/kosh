@@ -12,6 +12,7 @@ mod share;
 mod sidebar;
 mod sides;
 mod thumbs;
+mod trash;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -86,6 +87,7 @@ struct App {
     again: Cell<bool>,
     cancel: Arc<AtomicBool>,
     keys: RefCell<keys::Keys>,
+    trash: trash::Shown,
     /// The file keys attached to each open list, so a changed key reaches all of them.
     file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
@@ -115,6 +117,17 @@ fn rss_mb() -> u64 {
         })
         .unwrap_or(0)
         / 1024
+}
+
+/// Why a file cannot have this name; empty if it can.
+fn name_problem(name: &str) -> &'static str {
+    match name {
+        "" => "Type a name",
+        "." | ".." => "That name has a special meaning; choose another",
+        n if n.contains('/') => "A name can't contain “/”",
+        n if n.len() > 255 => "That name is too long",
+        _ => "",
+    }
 }
 
 /// Trash and delete meet no conflicts, so the policy does not matter.
@@ -164,6 +177,7 @@ impl App {
         for p in self.all_panes() {
             p.refresh();
         }
+        self.trash.refresh();
     }
 
     /// Ctrl+K: type a few letters of a folder you use, Enter goes there.
@@ -345,9 +359,16 @@ impl App {
                 &["paste", "copy-path"]
             },
             if any {
-                &["rename", "new-folder"]
+                &["rename", "duplicate", "link", "new-folder", "new-file"]
             } else {
-                &["new-folder", "terminal", "undo", "refresh", "hidden"]
+                &[
+                    "new-folder",
+                    "new-file",
+                    "terminal",
+                    "undo",
+                    "refresh",
+                    "hidden",
+                ]
             },
             if any { &["trash", "delete"] } else { &[] },
             &["properties"],
@@ -863,62 +884,141 @@ impl App {
     }
 
     fn delete_sel(self: &Rc<Self>) {
-        let Some(p) = self.current() else { return };
-        let items = p.selected();
-        if items.is_empty() {
-            return;
+        let items = self.current().map_or(vec![], |p| p.selected());
+        if !items.is_empty() {
+            self.ask_delete(
+                &self.win,
+                &format!("Permanently delete {} item(s)?", items.len()),
+                "They will not go to the trash and cannot be brought back.",
+                Kind::Delete,
+                items,
+            );
         }
+    }
+
+    /// The question before anything is deleted for good.
+    fn ask_delete(
+        self: &Rc<Self>,
+        over: &impl IsA<gtk::Window>,
+        title: &str,
+        more: &str,
+        kind: Kind,
+        items: Vec<PathBuf>,
+    ) {
         let d = gtk::MessageDialog::builder()
-            .transient_for(&self.win)
+            .transient_for(over)
             .modal(true)
             .message_type(gtk::MessageType::Warning)
-            .text(format!("Permanently delete {} item(s)?", items.len()))
-            .secondary_text("They will not go to the trash and cannot be brought back.")
+            .text(title)
+            .secondary_text(more)
             .build();
         d.add_button("Cancel", gtk::ResponseType::Cancel);
         d.add_button("Delete permanently", gtk::ResponseType::Accept);
         d.set_default_response(gtk::ResponseType::Cancel);
         let app = self.clone();
+        let items = Cell::new(items);
         d.connect_response(move |d, r| {
             d.close();
             if r == gtk::ResponseType::Accept {
-                app.enqueue(Kind::Delete, plain(items.clone()), p.path());
+                app.enqueue(kind, plain(items.take()), PathBuf::new());
             }
         });
         d.present();
     }
 
-    /// Asks for one line of text, then calls `then` with it.
-    fn ask(self: &Rc<Self>, title: &str, initial: &str, then: impl Fn(&Rc<App>, String) + 'static) {
+    /// Asks for a name and does `f` with it. The window stays open, with what was typed, until
+    /// it worked.
+    fn ask_name(
+        self: &Rc<Self>,
+        title: &str,
+        button: &str,
+        initial: &str,
+        f: impl Fn(&mut ops::Ops, &OsStr) -> io::Result<PathBuf> + Send + Sync + 'static,
+    ) {
+        let Some(pane) = self.current() else { return };
         let d = gtk::Dialog::with_buttons(
             Some(title),
             Some(&self.win),
             gtk::DialogFlags::MODAL,
             &[
                 ("Cancel", gtk::ResponseType::Cancel),
-                (title, gtk::ResponseType::Accept),
+                (button, gtk::ResponseType::Accept),
             ],
         );
         d.set_default_response(gtk::ResponseType::Accept);
+        d.set_default_width(420);
         let e = gtk::Entry::builder()
             .text(initial)
             .activates_default(true)
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(8)
-            .margin_end(8)
             .build();
         look::name(&e, title);
-        d.content_area().append(&e);
-        let app = self.clone();
-        d.connect_response(move |d, r| {
-            let t = e.text().to_string();
-            d.close();
-            if r == gtk::ResponseType::Accept {
-                then(&app, t);
+        let note = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["small"])
+            .build();
+        let page = d.content_area();
+        page.add_css_class("props");
+        page.set_spacing(6);
+        page.append(&e);
+        page.append(&note);
+        let show = {
+            let (d, e, note) = (d.downgrade(), e.clone(), note.clone());
+            move |problem: &str| {
+                note.set_text(problem);
+                look::spoken(&note, problem);
+                if problem.is_empty() {
+                    e.remove_css_class("error");
+                } else {
+                    e.add_css_class("error");
+                }
+                if let Some(d) = d.upgrade() {
+                    let ok = problem.is_empty() && !e.text().is_empty();
+                    d.set_response_sensitive(gtk::ResponseType::Accept, ok);
+                }
             }
+        };
+        let s = show.clone();
+        e.connect_changed(move |e| s(name_problem(&e.text())));
+        let (app, f) = (self.clone(), Arc::new(f));
+        let entry = e.clone();
+        d.connect_response(move |d, r| {
+            if r != gtk::ResponseType::Accept {
+                return d.close();
+            }
+            // Not twice while the first is under way.
+            d.set_response_sensitive(gtk::ResponseType::Accept, false);
+            let (ops, f, name) = (app.quick.clone(), f.clone(), entry.text());
+            let (app, d, show, pane) = (app.clone(), d.clone(), show.clone(), pane.clone());
+            glib::spawn_future_local(async move {
+                let r = gio::spawn_blocking(move || {
+                    let mut o = ops.lock().unwrap_or_else(|e| e.into_inner());
+                    f(&mut o, OsStr::new(name.as_str()))
+                });
+                match r.await {
+                    Ok(Ok(p)) => {
+                        d.close();
+                        app.reload_all();
+                        pane.show_new(&p);
+                    }
+                    Ok(Err(e)) => show(&match e.kind() {
+                        io::ErrorKind::AlreadyExists => "That name is already used here".into(),
+                        io::ErrorKind::PermissionDenied => {
+                            "You don't have permission to change this folder".into()
+                        }
+                        _ => format!("That didn't work: {e}"),
+                    }),
+                    Err(_) => show("That didn't work"),
+                }
+            });
         });
         d.present();
+        // For a new name, everything before the ending is what people want to replace.
+        let stem = initial
+            .rfind('.')
+            .filter(|&i| i > 0)
+            .map_or(-1, |i| initial[..i].chars().count() as i32);
+        e.select_region(0, stem);
     }
 
     fn rename_sel(self: &Rc<Self>) {
@@ -931,25 +1031,49 @@ impl App {
             return self.say("That name is not valid UTF-8, so it cannot be edited here");
         };
         let from = from.clone();
-        self.ask("Rename", name, move |a, new| {
-            let from = from.clone();
-            a.with_ops("Rename", move |o| {
-                o.rename(&from, OsStr::new(&new))
-                    .map(|p| format!("Renamed to {}", p.display()))
-            });
+        let old = name.to_owned();
+        self.ask_name("Rename", "Rename", name, move |o, new| {
+            if new == OsStr::new(&old) {
+                return Ok(from.clone());
+            }
+            o.rename(&from, new)
         });
     }
 
     fn new_folder(self: &Rc<Self>) {
-        let Some(p) = self.current() else { return };
-        let dir = p.path();
-        self.ask("New folder", "New folder", move |a, name| {
-            let dir = dir.clone();
-            a.with_ops("New folder", move |o| {
-                o.mkdir(&dir, OsStr::new(&name))
-                    .map(|p| format!("Created {}", p.display()))
-            });
+        let Some(dir) = self.current().map(|p| p.path()) else {
+            return;
+        };
+        self.ask_name("New folder", "Create", "New folder", move |o, name| {
+            o.mkdir(&dir, name)
         });
+    }
+
+    fn new_file(self: &Rc<Self>) {
+        let Some(dir) = self.current().map(|p| p.path()) else {
+            return;
+        };
+        self.ask_name("New file", "Create", "New file.txt", move |o, name| {
+            o.mkfile(&dir, name)
+        });
+    }
+
+    /// A copy of each selected item beside it.
+    fn duplicate(self: &Rc<Self>) {
+        let Some(p) = self.current() else { return };
+        match p.selected() {
+            none if none.is_empty() => self.say("Nothing is selected"),
+            items => self.paste_into(items, false, p.path()),
+        }
+    }
+
+    /// A link to each selected item beside it.
+    fn make_link(self: &Rc<Self>) {
+        let Some(p) = self.current() else { return };
+        match p.selected() {
+            none if none.is_empty() => self.say("Nothing is selected"),
+            items => self.enqueue(Kind::Link, plain(items), p.path()),
+        }
     }
 
     /// One short operation on a worker thread, then refresh and report.
@@ -1131,7 +1255,9 @@ impl App {
                     Kind::Copy => "Copying",
                     Kind::Move => "Moving",
                     Kind::Trash => "Trashing",
-                    Kind::Delete => "Deleting",
+                    Kind::Delete | Kind::Purge => "Deleting",
+                    Kind::Link => "Linking",
+                    Kind::Restore => "Restoring",
                 };
                 let name = src.file_name().unwrap_or_default().to_string_lossy();
                 let c = &self.card;
@@ -1146,16 +1272,25 @@ impl App {
                     .set_text(&format!("{} of {total} done", (n - 1).max(0)));
             }
             ops::Event::JobEnd {
+                kind,
                 done,
                 skipped,
                 failed,
                 cancelled,
                 notes,
-                ..
+                no_trash,
             } => {
+                let what = match kind {
+                    Kind::Copy => "copied",
+                    Kind::Move => "moved",
+                    Kind::Trash => "moved to the trash",
+                    Kind::Delete | Kind::Purge => "deleted permanently",
+                    Kind::Link => "linked",
+                    Kind::Restore => "restored",
+                };
                 let mut m = format!(
-                    "{}: {done} done",
-                    if cancelled { "Cancelled" } else { "Finished" }
+                    "{}{done} item(s) {what}",
+                    if cancelled { "Cancelled: " } else { "" }
                 );
                 for (n, what) in [(skipped, "skipped"), (failed, "failed")] {
                     if n > 0 {
@@ -1168,6 +1303,19 @@ impl App {
                 }
                 self.say(&m);
                 self.reload_all();
+                if !no_trash.is_empty() {
+                    self.ask_delete(
+                        &self.win,
+                        &format!("{} item(s) can't go to the trash", no_trash.len()),
+                        &format!(
+                            "{}\n\nNothing has happened to them. You can delete them permanently \
+                             instead; they can't be brought back then.",
+                            notes.first().map_or("", |n| n.as_str())
+                        ),
+                        Kind::Delete,
+                        no_trash,
+                    );
+                }
             }
         }
     }
@@ -1317,9 +1465,9 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     side_box.append(&sidebar::shelf());
     let menu = gio::Menu::new();
     for ids in [
-        ["new-folder", "undo", "reopen-tab"],
-        ["hidden", "refresh", "jump"],
-        ["palette", "keys", "settings"],
+        &["new-folder", "new-file", "undo", "reopen-tab"][..],
+        &["hidden", "refresh", "jump", "trash-open"],
+        &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();
         for a in ids
@@ -1391,6 +1539,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         again: Cell::new(false),
         cancel: Arc::default(),
         keys: RefCell::new(keys::Keys::load()),
+        trash: Default::default(),
         file_keys: RefCell::default(),
     });
     let (p, note) = prefs::load(&prefs::file()).unwrap_or_else(|e| (Default::default(), e));
@@ -1604,4 +1753,14 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_activate(move |app| activate(app, arg.clone()));
     app.run_with_args::<&str>(&[])
+}
+
+#[test]
+fn bad_names_are_noticed() {
+    for bad in ["", ".", "..", "a/b", "/", &"é".repeat(128)] {
+        assert_ne!(name_problem(bad), "", "{bad}");
+    }
+    for good in ["a", "...", ".hidden", "a b", &"é".repeat(127)] {
+        assert_eq!(name_problem(good), "", "{good}");
+    }
 }

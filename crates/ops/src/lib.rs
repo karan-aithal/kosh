@@ -42,7 +42,7 @@ mod trash;
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
-pub use trash::TrashCfg;
+pub use trash::{trashed, TrashCfg, Trashed};
 
 /// What to do when the destination name is taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +194,7 @@ fn tree_sig(dir: &impl AsFd, name: &OsStr) -> io::Result<String> {
 }
 
 /// Deletes by file descriptor, so a folder swapped for a link is unlinked, not entered.
-fn remove_at(dir: &impl AsFd, name: &OsStr) -> io::Result<()> {
+pub(crate) fn remove_at(dir: &impl AsFd, name: &OsStr) -> io::Result<()> {
     if kind(&lstat(dir, name)?) == FileType::Directory {
         let fd = open_dir_at(dir, name)?;
         for (n, _) in names_in(&fd)? {
@@ -816,13 +816,13 @@ impl Ops {
             let (a, b) = (path(a), path(b));
             let both = |p: &Path| split(p).and_then(|(d, n)| Ok((open_dir_path(&d)?, n)));
             let present_at = |p: &Path| both(p).is_ok_and(|(d, n)| present(&d, &n));
-            if kind == "move" && present_at(&a) && present_at(&b) {
+            if matches!(kind.as_str(), "move" | "restore") && present_at(&a) && present_at(&b) {
                 notes.push(format!(
                     "An interrupted move left both {} and {}. Both were kept; check them.",
                     a.display(),
                     b.display()
                 ));
-            } else if state == "intent" {
+            } else if state == "intent" && !matches!(kind.as_str(), "mkdir" | "new file" | "link") {
                 notes.push(format!(
                     "An interrupted {kind} of {} was cleaned up.",
                     a.display()
@@ -1017,12 +1017,19 @@ impl Ops {
         }
     }
 
-    pub fn mkdir(&mut self, parent: &Path, name: &OsStr) -> io::Result<PathBuf> {
+    /// Journals the making of one new thing with a name of its own.
+    fn make(
+        &mut self,
+        kind: &str,
+        parent: &Path,
+        name: &OsStr,
+        f: impl FnOnce(&OwnedFd) -> rustix::io::Result<()>,
+    ) -> io::Result<PathBuf> {
         valid_name(name)?;
         let dir = open_dir_path(parent)?;
         let p = parent.join(name);
-        let id = self.begin("mkdir", &p, &p, parent)?;
-        match rfs::mkdirat(&dir, name, Mode::from_raw_mode(0o777)) {
+        let id = self.begin(kind, &p, &p, parent)?;
+        match f(&dir) {
             Ok(()) => {
                 sync(&dir);
                 self.finish(id, &p, tree_sig(&dir, name).ok(), None)?;
@@ -1031,6 +1038,118 @@ impl Ops {
             Err(e) => {
                 self.state(id, "failed");
                 Err(e.into())
+            }
+        }
+    }
+
+    pub fn mkdir(&mut self, parent: &Path, name: &OsStr) -> io::Result<PathBuf> {
+        self.make("mkdir", parent, name, |d| {
+            rfs::mkdirat(d, name, Mode::from_raw_mode(0o777))
+        })
+    }
+
+    /// A new, empty file.
+    pub fn mkfile(&mut self, parent: &Path, name: &OsStr) -> io::Result<PathBuf> {
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        self.make("new file", parent, name, |d| {
+            rfs::openat(d, name, flags, Mode::from_raw_mode(0o666)).map(drop)
+        })
+    }
+
+    /// A symbolic link to `to`, named after it, in the folder `dir`.
+    pub fn link(&mut self, to: &Path, dir: &Path) -> io::Result<PathBuf> {
+        let (at, name) = open_parent(to)?;
+        lstat(&at, &name)?;
+        let to = std::path::absolute(to)?;
+        let mut base = OsString::from("Link to ");
+        base.push(&name);
+        for k in 0.. {
+            let n = if k == 0 {
+                base.clone()
+            } else {
+                keep_name(&base, k)
+            };
+            match self.make("link", dir, &n, |d| rfs::symlinkat(&to, d, &n)) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.raw_os_error() == Some(Errno::PERM.raw_os_error()) => {
+                    return Err(msg("this drive cannot store links"));
+                }
+                r => return r,
+            }
+        }
+        unreachable!("the loop ends only by returning")
+    }
+
+    /// Takes an item out of the trash, back to where it was. If the name is taken there, both
+    /// are kept.
+    pub fn restore(&mut self, trashed: &Path, cancel: &AtomicBool) -> io::Result<Report> {
+        let to = trash::origin(&self.cfg, trashed)?;
+        let (files, name, info) = trash::locate(trashed)?;
+        let (parent, to_name) = split(&to)?;
+        // The folder it was in may have been deleted after it.
+        std::fs::create_dir_all(&parent)?;
+        let dir = open_dir_path(&parent)?;
+        let id = self.begin("restore", trashed, &to, &parent)?;
+        let mut ctx = self.ctx(id, &dir, Policy::KeepBoth, cancel)?;
+        let (from, at) = (
+            At { dir: &files, name },
+            At {
+                dir: &dir,
+                name: &to_name,
+            },
+        );
+        let r = move_item(&mut ctx, from, at, &to);
+        ctx.cleanup();
+        let mut warnings = ctx.warnings;
+        match r {
+            Ok(Some(n)) => {
+                if !present(&files, name) {
+                    trash::drop_info(&info, name);
+                }
+                let dest = parent.join(&n);
+                if n != to_name {
+                    warnings.push(format!(
+                        "{} exists again, so it came back as {}",
+                        to.display(),
+                        n.to_string_lossy()
+                    ));
+                }
+                self.finish(id, &dest, tree_sig(&dir, &n).ok(), None)?;
+                Ok(Report {
+                    dest: Some(dest),
+                    warnings,
+                })
+            }
+            Ok(None) => {
+                self.state(id, "skipped");
+                Ok(Report {
+                    dest: None,
+                    warnings,
+                })
+            }
+            Err(e) => {
+                self.state(id, "failed");
+                Err(e)
+            }
+        }
+    }
+
+    /// Deletes an item in the trash for good. The caller must have asked.
+    pub fn purge(&mut self, trashed: &Path) -> io::Result<()> {
+        let parent = trashed.parent().unwrap_or(Path::new("/"));
+        let id = self.begin("delete", trashed, trashed, parent)?;
+        match trash::purge(trashed) {
+            Ok(()) => {
+                // Moving it to the trash can no longer be undone.
+                db(self.db.execute(
+                    "UPDATE journal SET state='final' WHERE kind='trash' AND state='done' AND b=?1",
+                    [blob(trashed)],
+                ))?;
+                self.finish(id, trashed, None, None)
+            }
+            Err(e) => {
+                self.state(id, "failed");
+                Err(e)
             }
         }
     }
@@ -1133,7 +1252,7 @@ impl Ops {
         let r: io::Result<()> = (|| {
             let (bdir, bname) = open_parent(&b)?;
             match kind.as_str() {
-                "copy" => {
+                "copy" | "new file" | "link" | "restore" => {
                     trash::trash_at(&self.cfg, &bdir, &bname, &std::path::absolute(&b)?)?;
                 }
                 "move" => {
@@ -1177,7 +1296,8 @@ impl Ops {
         match r {
             Ok(()) => {
                 self.state(id, "undone");
-                Ok(format!("undid {kind} of {}", a.display()))
+                let what = if kind == "restore" { &b } else { &a };
+                Ok(format!("undid {kind} of {}", what.display()))
             }
             Err(e) => {
                 self.state(id, "done");

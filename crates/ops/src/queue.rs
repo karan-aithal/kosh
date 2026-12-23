@@ -21,12 +21,21 @@ pub enum Kind {
     Move,
     Trash,
     Delete,
+    /// A symbolic link in `dst` to each item.
+    Link,
+    /// Items in the trash go back to where they were.
+    Restore,
+    /// Items in the trash are deleted for good.
+    Purge,
 }
-const KINDS: [(Kind, &str); 4] = [
+const KINDS: [(Kind, &str); 7] = [
     (Kind::Copy, "copy"),
     (Kind::Move, "move"),
     (Kind::Trash, "trash"),
     (Kind::Delete, "delete"),
+    (Kind::Link, "link"),
+    (Kind::Restore, "restore"),
+    (Kind::Purge, "purge"),
 ];
 const POLICIES: [(Policy, &str); 4] = [
     (Policy::Skip, "skip"),
@@ -60,6 +69,9 @@ pub enum Event {
         failed: i64,
         cancelled: bool,
         notes: Vec<String>,
+        /// Not moved to the trash because their drive has none. They are untouched, and
+        /// counted as skipped.
+        no_trash: Vec<PathBuf>,
     },
 }
 
@@ -121,7 +133,7 @@ impl Queue {
         })
     }
 
-    /// `dst` is ignored for trash and delete.
+    /// `dst` matters only for copy, move and link.
     pub fn add(&mut self, kind: Kind, dst: &Path, items: &[(PathBuf, Policy)]) -> io::Result<()> {
         let t = db(self.db.transaction())?;
         db(t.execute(
@@ -248,9 +260,9 @@ impl Queue {
                     .is_some_and(|(d, n)| present(&d, &n))
             };
             match kind {
-                Kind::Copy => false,
+                Kind::Copy | Kind::Link => false,
                 Kind::Move => gone && arrived(),
-                Kind::Trash | Kind::Delete => gone,
+                Kind::Trash | Kind::Delete | Kind::Restore | Kind::Purge => gone,
             }
         };
         let state = match logged.as_deref() {
@@ -334,7 +346,7 @@ pub fn run(
             return Ok(());
         };
         stop.store(false, Ordering::Relaxed);
-        let (mut n, mut notes) = (job.finished, Vec::new());
+        let (mut n, mut notes, mut no_trash) = (job.finished, Vec::new(), Vec::new());
         let cancelled = loop {
             wait_while_paused(&pause, stop);
             if stop.load(Ordering::Relaxed) {
@@ -357,6 +369,9 @@ pub fn run(
                 Kind::Move => ops.mv(&it.src, &job.dst, it.policy, stop).map(moved),
                 Kind::Trash => ops.trash(&it.src).map(|_| (true, vec![])),
                 Kind::Delete => ops.delete_permanently(&it.src).map(|()| (true, vec![])),
+                Kind::Link => ops.link(&it.src, &job.dst).map(|_| (true, vec![])),
+                Kind::Restore => ops.restore(&it.src, stop).map(moved),
+                Kind::Purge => ops.purge(&it.src).map(|()| (true, vec![])),
             };
             ops.job = None;
             let state = match r {
@@ -371,7 +386,13 @@ pub fn run(
                 Err(_) if stop.load(Ordering::Relaxed) => "todo",
                 Err(e) => {
                     notes.push(format!("{}: {e}", it.src.display()));
-                    "failed"
+                    // Trying again would not help: the user has to decide.
+                    if job.kind == Kind::Trash && e.kind() == io::ErrorKind::Unsupported {
+                        no_trash.push(it.src);
+                        "skipped"
+                    } else {
+                        "failed"
+                    }
                 }
             };
             lock(q).mark(it.id, state)?;
@@ -384,6 +405,7 @@ pub fn run(
             failed,
             cancelled,
             notes,
+            no_trash,
         });
     }
 }

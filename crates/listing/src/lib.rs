@@ -89,6 +89,7 @@ mod natural;
 mod watch;
 pub use jump::Jump;
 pub use kind::kind;
+pub use natural::cmp as natural_cmp;
 pub use watch::{watch, Watch};
 
 #[derive(Default, Debug)]

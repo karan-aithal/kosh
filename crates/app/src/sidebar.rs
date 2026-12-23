@@ -12,6 +12,7 @@ pub enum Target {
     Heading,
     Path(PathBuf),
     Volume(String, gio::Volume),
+    Trash,
 }
 
 pub struct Sidebar {
@@ -203,6 +204,7 @@ impl Sidebar {
                 small.set_visible(true);
             }
         }
+        self.row("fm-trash-2-symbolic", "Trash", Target::Trash);
     }
 
     /// The folder shown at a height of the list, for files dropped there.
@@ -229,6 +231,10 @@ impl Sidebar {
         let to = match self.targets.borrow().get(row.index() as usize) {
             Some(Target::Path(p)) => Ok(p.clone()),
             Some(Target::Volume(n, v)) => Err((n.clone(), v.clone())),
+            Some(Target::Trash) => {
+                crate::trash::open(app);
+                return app.sync(); // the mark goes back to the folder being shown
+            }
             _ => return,
         };
         match to {
