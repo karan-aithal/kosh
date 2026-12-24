@@ -9,6 +9,7 @@ mod name;
 mod pick;
 pub use inside::{lines, Line};
 use inside::{Inside, Look};
+pub use limits::Filter;
 #[doc(hidden)]
 pub use list::TEST_DRIVE;
 pub use list::{keep_lists, Drive, State};

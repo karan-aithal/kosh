@@ -1,5 +1,7 @@
 //! The built-in rules of sorting, row by row, with the real sandbox.
-use organizer::{starters, Category, Drive, How, Item, Note, Pick, Place, Reason, Rules, Takes};
+use organizer::{
+    starters, Category, Drive, How, Item, Note, Own, Pick, Place, Reason, Rule, Rules, Takes,
+};
 use std::{
     collections::HashSet,
     fs,
@@ -28,6 +30,9 @@ impl Tmp {
         fs::write(p, what).unwrap();
     }
     fn picks(&self, cats: &[Category]) -> Vec<(String, Pick)> {
+        self.picks_with(cats, &Own::default())
+    }
+    fn picks_with(&self, cats: &[Category], own: &Own) -> Vec<(String, Pick)> {
         let d = Drive::open(&self.0).unwrap();
         let how = How {
             inside: true,
@@ -41,6 +46,7 @@ impl Tmp {
         assert_eq!(found.skipped, []);
         let r = Rules {
             cats,
+            own,
             worker: Path::new(env!("CARGO_BIN_EXE_worker")),
             now: NOW,
         };
@@ -379,6 +385,7 @@ fn already_there_changed_and_no_sandbox() {
     let cats = all();
     let mut r = Rules {
         cats: &cats,
+        own: &Own::default(),
         worker: Path::new("/none"),
         now: NOW,
     };
@@ -411,6 +418,57 @@ fn already_there_changed_and_no_sandbox() {
     assert_eq!(one(&r, &item), Pick::NotSure(Note::Changed));
     let stopped = r.picks(&d, &[vec![item]], &AtomicBool::new(true));
     assert!(stopped.is_err());
+}
+
+#[test]
+fn own_rules_come_first() {
+    let t = Tmp::new("own");
+    let photo = jpeg(Some(camera_data("ACME", "2021:01:01 00:00:00")), (9, 9));
+    t.put("acme plan.jpg", &photo);
+    t.put("other.jpg", &photo);
+    t.put("Pictures/Old/acme.jpg", &photo);
+    t.put("odd acme.unknown", "x");
+    let mut cats = all();
+    cats.push(Category::new("Work"));
+    let rule = |text: &str, folder: &str| Rule {
+        folder: folder.into(),
+        from: PathBuf::new(),
+        query: search::Query {
+            text: text.into(),
+            ..Default::default()
+        },
+    };
+    let rules = [rule("acme", "Work"), rule("acme", "Videos")];
+    let got = t.picks_with(&cats, &Own::new(&rules, &cats));
+    let mut got: Vec<_> = got.iter().map(|(n, p)| (&n[..], say(&cats, p))).collect();
+    got.sort();
+    let mine = "Work: Your rule: acme".to_owned();
+    let want = [
+        ("Pictures/Old/acme.jpg", mine.clone()),
+        ("acme plan.jpg", mine.clone()),
+        ("odd acme.unknown", mine),
+        (
+            "other.jpg",
+            "Pictures/2021: Taken with a camera in 2021".into(),
+        ),
+    ];
+    assert_eq!(got, want);
+    // Where a rule wants them they stay, and no other rule gets them.
+    let rules = [rule("acme", "Pictures"), rule("acme", "Work")];
+    let got = t.picks_with(&cats, &Own::new(&rules, &cats));
+    let old = got.iter().find(|g| g.0.starts_with("Pictures")).unwrap();
+    assert_eq!(old.1, Pick::NotSure(Note::InPlace));
+    // With a rule that can't be used nothing is suggested at all.
+    let own = Own::new(&[rule("acme", "Gone")], &cats);
+    let r = Rules {
+        cats: &cats,
+        own: &own,
+        worker: Path::new("/none"),
+        now: NOW,
+    };
+    let d = Drive::open(&t.0).unwrap();
+    let e = r.picks(&d, &[], &AtomicBool::new(false)).unwrap_err();
+    assert!(e.to_string().starts_with("Rule 1: "), "{e}");
 }
 
 #[test]

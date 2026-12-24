@@ -13,7 +13,7 @@ use std::{
 };
 
 /// The usual folders of a person. In many languages they have other names.
-type Usual = Vec<(PathBuf, Option<Takes>)>;
+pub type Usual = Vec<(PathBuf, Option<Takes>)>;
 
 struct Known {
     drive: Found,
@@ -24,7 +24,7 @@ struct Known {
     new: HashSet<PathBuf>,
 }
 
-fn usual() -> Usual {
+pub fn usual() -> Usual {
     use glib::UserDirectory as U;
     let all = [
         (U::Documents, Some(Takes::Documents)),
@@ -39,7 +39,7 @@ fn usual() -> Usual {
 }
 
 /// The drive that this folder is on, if it can be sorted, and where new folders go.
-fn drive_of(folder: &Path, home: &Path) -> Result<(Found, PathBuf), String> {
+pub fn drive_of(folder: &Path, home: &Path) -> Result<(Found, PathBuf), String> {
     let text = |e: io::Error| format!("The drives could not be read: {e}");
     let mut all = organizer::drives().map_err(text)?;
     // The longest path is the drive itself and not the one it is mounted on.
@@ -357,13 +357,24 @@ fn show(app: &Rc<App>, known: Known) {
             let work = gio::spawn_blocking(move || {
                 let all = check(&part, typed)?;
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
-                ops.and_then(|o| ops::Sorting::open(&o)?.set_categories(&part.drive.uuid, &all))
+                let save = |o: ops::Ops| {
+                    let mut kept = ops::Sorting::open(&o)?;
+                    kept.set_categories(&part.drive.uuid, &all)?;
+                    let gone = |r: &ops::KeptRule| all.iter().all(|c| c.0 != r.folder);
+                    let rules = kept.rules(&part.drive.uuid)?;
+                    Ok(rules.iter().any(gone))
+                };
+                ops.and_then(save)
                     .map_err(|e| (None, format!("The choice was not saved: {e}")))
             });
             let done = work.await;
             save.set_sensitive(true);
             let (row, text) = match done {
-                Ok(Ok(())) => {
+                Ok(Ok(true)) => {
+                    w.close();
+                    return app.say("Saved. One of your rules needs a folder that is gone now");
+                }
+                Ok(Ok(false)) => {
                     w.close();
                     let s = if n == 1 { "" } else { "s" };
                     return app.say(&format!("Saved. {n} folder{s} to sort into"));

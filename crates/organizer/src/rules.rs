@@ -1,10 +1,10 @@
-//! The built-in rules: where a file belongs by its kind, its name, and what a picture or a piece
+//! Where each file belongs: first by the user's own rules (`own.rs`), then by the built-in ones: where a file belongs by its kind, its name, and what a picture or a piece
 //! of music says about itself. The kind comes from the contents too. This program only compares
 //! the first bytes; everything more is read by the worker in its sandbox.
 use crate::{
     cats::clean,
     scan::{is_number, parts},
-    split, Category, Drive, Item, Takes,
+    split, Category, Drive, Item, Own, Takes,
 };
 use rustix::fs::{self, Mode, OFlags};
 use std::{
@@ -48,6 +48,8 @@ impl Place {
 /// Which rule decided.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
+    /// A rule of the user, in a few words.
+    Own(String),
     /// With the year.
     Taken(u16),
     Camera,
@@ -62,6 +64,7 @@ impl Reason {
     /// Stands beside the name of the file.
     pub fn text(&self) -> String {
         match self {
+            Reason::Own(rule) => format!("Your rule: {rule}"),
             Reason::Taken(year) => format!("Taken with a camera in {year}"),
             Reason::Camera => "Taken with a camera".into(),
             Reason::NamedScreenshot => "Named like a screenshot".into(),
@@ -113,6 +116,8 @@ pub enum Pick {
 
 pub struct Rules<'a> {
     pub cats: &'a [Category],
+    /// Asked first. The first one that fits decides.
+    pub own: &'a Own,
     /// The program that reads pictures and music, see `worker::beside`.
     pub worker: &'a Path,
     /// Seconds since 1970.
@@ -292,13 +297,17 @@ impl Rules<'_> {
     }
 
     /// Where each group belongs, in the same order. Only looks. Blocks, for long if there are
-    /// many pictures. An error means that it was stopped.
+    /// many pictures. An error means that it was stopped, or that one of the user's rules can't be
+    /// used: without it others would take its files.
     pub fn picks(
         &self,
         drive: &Drive,
         groups: &[Vec<Item>],
         stop: &AtomicBool,
     ) -> io::Result<Vec<Pick>> {
+        if let Some((i, why)) = self.own.problems().next() {
+            return Err(io::Error::other(format!("Rule {}: {why}", i + 1)));
+        }
         let next = AtomicUsize::new(0);
         let all = Mutex::new(vec![None; groups.len()]);
         let lock = || all.lock().unwrap_or_else(PoisonError::into_inner);
@@ -320,6 +329,13 @@ impl Rules<'_> {
 
     /// One place for the whole group: that of the file that says most.
     fn pick(&self, drive: &Drive, group: &[Item], stop: &AtomicBool) -> Pick {
+        if let Some((category, rule)) = self.own.first(group) {
+            let folder = &self.cats[category].folder;
+            return match group.iter().all(|i| i.path.starts_with(folder)) {
+                true => Pick::NotSure(Note::InPlace),
+                false => Pick::To(category.into(), Reason::Own(rule)),
+            };
+        }
         let part = group.len() > 1;
         let all = group.iter().map(|i| self.one(drive, i, part, stop));
         let mut best = Pick::NotSure(Note::NoRule);

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-04, own rules, then P4-06, the review window. P4-01, 03 and 05 are done, P4-02 except for its window.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-06, the review window. P4-01, 03, 04 and 05 are done, P4-02 except for its window.
 
 | Task | State |
 |---|---|
@@ -51,7 +51,8 @@
 | P4-01 | done, see "Sorting: drives and files (P4-01, P4-02)" at the end. The probe has not run on the owner's drives |
 | P4-02 | the rules are done, the same section; choosing folders in a window comes with P4-06 |
 | P4-03 | done, see "Sorting: categories and built-in rules (P4-03, P4-05)" at the end |
-| P4-05 | done, the same section; nothing in the window uses the rules before P4-06 |
+| P4-04 | done, see "Sorting: own rules (P4-04)" at the end |
+| P4-05 | done, the section of P4-03; nothing in the window uses the rules before P4-06 |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -682,3 +683,16 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - On NTFS an empty demo folder of a test is sometimes left, probably because a worker that is just ending still has a file open.
 - The GitHub check of 7b77034 failed in `finds_what_a_local_search_finds`: the test expected two skipped places where one is right too, depending on timing. The test was corrected, the program not changed.
 - Not tested: photos from real cameras and phones, the owner's drives, many thousands of pictures (each starts a sandbox, four at a time; speed comes at the end), the window with a screen reader.
+
+## Sorting: own rules (P4-04)
+
+2026-12-24.
+
+- `organizer/src/own.rs`: a rule is a `search::Query` (name in words, with `*` and `?`, or as a regular expression; endings, kind, sizes, dates), a folder the files come from, and the category. So it is typed and understood exactly as in the search; `search::Filter` is the part of it for files that are known already. The kind is the one of the name, not of the contents.
+- Rules are asked before the built-in ones, in their order, and the first that fits decides, also when it leaves the file where it is. Files that belong together go together if one of them fits.
+- A rule that can't be used (its category was taken away, a wrong size) stops the suggestions with its number and why. Leaving it out silently would give its files to other rules.
+- Kept per drive in the database, step 4: table `rules` (`ops/src/sorting.rs`), with columns instead of the plan's JSON. Taking a category away does not delete its rules, unlike in the plan; the window for folders says that a rule needs it.
+- Window: menu, "Rules for sorting" (`app/src/rules.rs`). Each rule says how many files it takes and how many go to a rule above; pointing at that shows up to ten names. Counted are files in a folder chosen there, by the rules of P4-02 for what may be sorted. Counting needs no drive, so it follows every key; the looking up runs on another thread and can be replaced by another folder at once.
+- Tests: `own.rs`, `own_rules_come_first` in `worker/tests/sorting.rs`, `rules_keep_their_order` in `ops/tests/store.rs`. Six protections switched off one at a time, each was noticed. The window was tried with demo files: two rules, changing their order, saving, an empty rule, a wrong size, a date, a folder, and a category taken away.
+- Not tested: the time for a count with very many files (end), names of kept folders that are no text, the window with a screen reader.
+- The GitHub check of 116e2c4 failed in `typed_by_the_user` (`organizer/tests/cats.rs`): the container's file system is an overlay, which the program treats as unknown and so allows only names that Windows can open too. The test expected that only of NTFS. The test was corrected, the program not changed. The check stopped there, so the tests after it did not run on GitHub; those of `organizer` and the sorting tests of `worker` were run here on an overlay as root, and pass.

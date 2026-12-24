@@ -1,6 +1,6 @@
 //! What a hit has to be besides having the right name: its kind, ending, size and date.
 //! The user's words are kept in the query and understood here.
-use crate::Query;
+use crate::{Matcher, Query};
 use jiff::{civil::Date, tz::TimeZone, Span, ZonedDateTime};
 use std::{fs::Metadata, os::unix::fs::MetadataExt};
 
@@ -62,6 +62,31 @@ impl Limits {
             && self.most.is_none_or(|l| size <= l)
             && self.since.is_none_or(|l| time >= l)
             && self.until.is_none_or(|l| time <= l)
+    }
+}
+
+/// A whole question about names, for files that are known already. Ignores what a query says
+/// about folders and about looking inside.
+pub struct Filter {
+    /// Nothing if every name will do.
+    name: Option<Matcher>,
+    limits: Limits,
+}
+
+impl Filter {
+    pub fn new(q: &Query) -> Result<Filter, String> {
+        let any = q.text.trim().is_empty();
+        Ok(Filter {
+            name: (!any).then(|| Matcher::new(q)).transpose()?,
+            limits: Limits::new(q, &ZonedDateTime::now())?,
+        })
+    }
+
+    /// For a file, not a folder. `time` is when it was changed, in seconds since 1970.
+    pub fn fits(&self, name: &[u8], size: u64, time: i64) -> bool {
+        self.limits.name(name, false, true)
+            && self.limits.fits(size, time)
+            && self.name.as_ref().is_none_or(|n| n.matches(name))
     }
 }
 

@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 listing = { path = "../listing" }
 rustix.workspace = true
+# What a rule asks for is written and understood as in a search.
+search = { path = "../search" }
 # Looks into pictures and music, in its sandbox.
 worker = { path = "../worker" }
 [lints]

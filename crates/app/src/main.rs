@@ -16,6 +16,7 @@ mod pane;
 mod picker;
 mod prefs;
 mod props;
+mod rules;
 mod saved;
 mod servers;
 mod session;
@@ -2022,14 +2023,8 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
     for ids in [
         &["new-folder", "new-file"][..],
         &["undo", "redo", "history", "reopen-tab"],
-        &[
-            "hidden",
-            "refresh",
-            "goto",
-            "jump",
-            "trash-open",
-            "sort-folders",
-        ],
+        &["hidden", "refresh", "goto", "jump", "trash-open"],
+        &["sort-folders", "sort-rules"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

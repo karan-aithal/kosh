@@ -15,10 +15,12 @@
 //! There is deliberately no copy-and-delete fallback and no plain `rename`.
 mod cats;
 mod drives;
+mod own;
 mod rules;
 mod scan;
 pub use cats::{starters, Category, Takes};
 pub use drives::{drives, Found, Kind};
+pub use own::{Count, Own, Rule};
 pub use rules::{Note, Pick, Place, Reason, Rules};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};

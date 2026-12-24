@@ -1,5 +1,5 @@
 //! Older, newer and broken databases.
-use ops::{Folders, Kept, Ops, Queue, Sorting, TrashCfg};
+use ops::{Folders, Kept, KeptRule, Ops, Queue, Sorting, TrashCfg};
 use rusqlite::Connection;
 use std::{
     ffi::OsStr,
@@ -74,7 +74,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
         .set(&d, "size", "grid")
         .unwrap();
     drop(ops);
-    assert_eq!(version(&d.join("j.db")), 3);
+    assert_eq!(version(&d.join("j.db")), 4);
 
     let bak = d.join("j.v0.bak");
     assert_eq!(version(&bak), 0);
@@ -90,7 +90,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
     // A new one needs no backup.
     let n = dir("fresh");
     drop(open(&n));
-    assert_eq!(version(&n.join("j.db")), 3);
+    assert_eq!(version(&n.join("j.db")), 4);
     assert!(!n.join("j.v0.bak").exists());
     fs::remove_dir_all(d).unwrap();
     fs::remove_dir_all(n).unwrap();
@@ -185,5 +185,29 @@ fn categories_belong_to_one_drive() {
     assert_eq!(again.categories("C").unwrap(), []);
     s.set_categories("A", &first[1..]).unwrap();
     assert_eq!(again.categories("A").unwrap(), first[1..]);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn rules_keep_their_order() {
+    let d = dir("rules");
+    let (ops, _) = open(&d);
+    let mut s = Sorting::open(&ops).unwrap();
+    let rule = |n: &str| KeptRule {
+        folder: OsStr::from_bytes(b"in\nv\xff").into(),
+        from: "Downloads".into(),
+        regex: n == "b",
+        words: ["n", "e", "k", "1 B", "2 B", "today", "1 day"].map(|w| format!("{w}{n}'")),
+    };
+    let all = ["c", "a", "b"].map(rule);
+    s.set_rules("A", &all).unwrap();
+    s.set_rules("B", &all[..1]).unwrap();
+    // The folders are another matter.
+    s.set_categories("A", &[]).unwrap();
+    let again = Sorting::open(&ops).unwrap();
+    assert_eq!(again.rules("A").unwrap(), all);
+    s.set_rules("A", &[]).unwrap();
+    assert_eq!(again.rules("A").unwrap(), []);
+    assert_eq!(again.rules("B").unwrap(), all[..1]);
     fs::remove_dir_all(d).unwrap();
 }

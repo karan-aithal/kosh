@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Step n brings version n to n + 1. Never change a step that was published: add one.
-const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 3] = [first, second, third];
+const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 4] = [first, second, third, fourth];
 
 /// How each part of the program gets its own handle.
 #[derive(Clone)]
@@ -95,6 +95,17 @@ fn third(c: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE categories(
            drive TEXT NOT NULL, folder BLOB NOT NULL, position INTEGER NOT NULL,
            about TEXT NOT NULL, takes TEXT NOT NULL, PRIMARY KEY(drive, folder));",
+    )
+}
+
+/// The user's own rules, see `sorting.rs`.
+fn fourth(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE rules(
+           drive TEXT NOT NULL, position INTEGER NOT NULL, folder BLOB NOT NULL,
+           came BLOB NOT NULL, regex INTEGER NOT NULL, name TEXT NOT NULL, endings TEXT NOT NULL,
+           kind TEXT NOT NULL, least TEXT NOT NULL, most TEXT NOT NULL, since TEXT NOT NULL,
+           until TEXT NOT NULL, PRIMARY KEY(drive, position));",
     )
 }
 

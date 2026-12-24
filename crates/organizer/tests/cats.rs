@@ -108,11 +108,12 @@ fn typed_by_the_user() {
         5,
         "nothing is made"
     );
-    // What Windows can't open is refused where Windows may read it.
-    const FUSE: u64 = 0x6573_5546;
-    let ntfs = rustix::fs::statfs(&t.0).unwrap().f_type as u64 == FUSE;
+    // What Windows can't open is refused, except on drives that only Linux reads: ext4, tmpfs,
+    // btrfs and xfs. The checks on GitHub run on an overlay, which counts as unknown.
+    const LINUX: [u64; 4] = [0xef53, 0x0102_1994, 0x9123_683e, 0x5846_5342];
+    let linux = LINUX.contains(&(rustix::fs::statfs(&t.0).unwrap().f_type as u64));
     for windows in ["a:b", "nul", "end."] {
-        assert_eq!(ok(windows).is_err(), ntfs, "{windows}");
+        assert_eq!(ok(windows).is_ok(), linux, "{windows}");
     }
     // Root may do everything, and the checks on GitHub run as root.
     if !rustix::process::getuid().is_root() {
