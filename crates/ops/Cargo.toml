@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 publish = false
 [dependencies]
+# The moves of sorting: they never leave the drive.
+organizer = { path = "../organizer" }
 remote = { path = "../remote" }
 rustix.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }

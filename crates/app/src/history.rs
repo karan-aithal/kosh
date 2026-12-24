@@ -35,6 +35,7 @@ fn words(p: &Past) -> (String, String) {
             (format!("Renamed {what} to {}", name(&p.to)), from)
         }
         "move" => (format!("Moved {what}"), format!("{from} to {to}")),
+        "sort" => (format!("Sorted {what}"), format!("{from} to {to}")),
         "trash" => (format!("Moved {what} to the trash"), from),
         "upload" => (format!("Saved {what} on its server"), from),
         "delete" => (format!("Permanently deleted {what}"), from),

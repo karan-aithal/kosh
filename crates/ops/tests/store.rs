@@ -74,7 +74,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
         .set(&d, "size", "grid")
         .unwrap();
     drop(ops);
-    assert_eq!(version(&d.join("j.db")), 4);
+    assert_eq!(version(&d.join("j.db")), 5);
 
     let bak = d.join("j.v0.bak");
     assert_eq!(version(&bak), 0);
@@ -90,7 +90,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
     // A new one needs no backup.
     let n = dir("fresh");
     drop(open(&n));
-    assert_eq!(version(&n.join("j.db")), 4);
+    assert_eq!(version(&n.join("j.db")), 5);
     assert!(!n.join("j.v0.bak").exists());
     fs::remove_dir_all(d).unwrap();
     fs::remove_dir_all(n).unwrap();

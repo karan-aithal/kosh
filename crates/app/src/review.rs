@@ -1,5 +1,5 @@
 //! The window that tidies up one drive: choose folders, check where files may go, and look
-//! through the suggestions. Nothing is moved here.
+//! through the suggestions. Only what is ticked then is moved, by `ops`, and can be put back.
 use crate::{
     find::number,
     look,
@@ -11,7 +11,9 @@ use crate::{
 };
 use gtk::{gio, glib, prelude::*};
 use ops::KeptRule;
-use organizer::{in_use, visible, Category, Drive, Fate, How, Item, Note, Own, Pick, Place, Rules};
+use organizer::{
+    in_use, visible, Category, Drive, Fate, How, Item, Move, Note, Own, Pick, Place, Rules,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -55,6 +57,8 @@ struct One {
     /// It can move, and it will.
     can: bool,
     on: bool,
+    /// Of all files of the group.
+    moves: Vec<Move>,
 }
 
 /// The parts of the list, in their order.
@@ -164,6 +168,7 @@ fn lines(
             why: String::new(),
             can: false,
             on: false,
+            moves: vec![],
             path,
         };
         match (to.get(&one.path), pick) {
@@ -196,9 +201,9 @@ fn lines(
         let one = &mut all[i];
         one.goes = Goes::To(place.category, folder);
         match fate {
-            Fate::Moves(_) => (one.can, one.on) = (true, true),
-            Fate::Twice(_) => {
-                one.can = true;
+            Fate::Moves(m) => (one.can, one.on, one.moves) = (true, true, m),
+            Fate::Twice(m) => {
+                (one.can, one.moves) = (true, m);
                 one.why = "Another file in this list has the same name. Only one can go".into();
             }
             Fate::Taken(name) => {
@@ -224,6 +229,7 @@ fn lines(
         why: capital(why),
         can: false,
         on: false,
+        moves: vec![],
     }));
     all.sort_by(|a, b| a.goes.cmp(&b.goes));
     Ok(all)
@@ -311,8 +317,16 @@ struct Win {
     bound: RefCell<Vec<gtk::ListItem>>,
     /// A tick is being shown, not made by the user.
     filling: Cell<bool>,
+    close: gtk::Button,
     back: gtk::Button,
     next: gtk::Button,
+    /// Files are being moved, or put back. The window stays open until that is over.
+    moving: Cell<bool>,
+    /// The last page: how it went, and one line for each file that stayed.
+    result: gtk::Label,
+    left: gtk::StringList,
+    undo: gtk::Button,
+    group: Cell<Option<i64>>,
     going: RefCell<Arc<Going>>,
     /// Grows with every change, so that a late answer is not shown.
     round: Cell<u32>,
@@ -440,6 +454,7 @@ impl Win {
         let ones = self.ones.borrow();
         let n: usize = ones.iter().filter(|o| o.on).map(|o| 1 + o.more).sum();
         self.next.set_label(&format!("Move {}", files(n)));
+        self.next.set_sensitive(n > 0);
     }
 
     /// What belongs under a part while it is open.
@@ -722,21 +737,23 @@ impl Win {
     }
 
     fn page(&self, name: &str) {
-        self.pages.set_visible_child_name(name);
+        let page = if name == "moving" { "busy" } else { name };
+        self.pages.set_visible_child_name(page);
+        self.moving.set(name == "moving");
         let (step, back, next) = match name {
             "folders" => ("1 of 3: Choose folders", false, "_Next"),
             "into" => ("2 of 3: Where files may go", true, "_Next"),
             "busy" => ("3 of 3: Review", true, "_Next"),
+            "moving" => ("Moving", false, "_Stop"),
+            "done" => ("Done", false, "_Done"),
             _ => ("3 of 3: Review", true, "Move 0 files"),
         };
         self.step.set_text(step);
         self.back.set_visible(back);
         self.next.set_label(next);
         self.say("");
-        let review = name == "review";
-        self.next.set_sensitive(!review && name != "busy");
-        let tip = review.then_some("Moving is not built yet. Your choices are kept until you quit");
-        self.next.set_tooltip_text(tip);
+        self.next.set_sensitive(!matches!(name, "review" | "busy"));
+        self.close.set_visible(!matches!(name, "moving" | "done"));
     }
 
     /// The second page, with what is kept now.
@@ -829,21 +846,7 @@ impl Win {
         let (going, round) = (self.renew(), self.turn());
         self.doing.set_text("Looking at the files…");
         self.bar.set_fraction(0.0);
-        let (w, g) = (Rc::downgrade(self), going.clone());
-        glib::timeout_add_local(Duration::from_millis(100), move || {
-            let Some(w) = w.upgrade().filter(|w| w.round.get() == round) else {
-                return glib::ControlFlow::Break;
-            };
-            let (seen, all) = (g.seen.load(Relaxed), g.all.load(Relaxed));
-            if all == 0 {
-                w.bar.pulse();
-            } else {
-                w.bar.set_fraction(seen as f64 / all as f64);
-                let (seen, all) = (number(seen as u64), number(all as u64));
-                w.doing.set_text(&format!("Looked at {seen} of {all}"));
-            }
-            glib::ControlFlow::Continue
-        });
+        self.watch(going.clone(), round, "Looked at");
         let (drive, home) = (self.known.borrow().drive.clone(), glib::home_dir());
         let (quick, w) = (app.quick.clone(), Rc::downgrade(self));
         glib::spawn_future_local(async move {
@@ -917,7 +920,7 @@ impl Win {
         let time = time.and_then(|t| t.format("%H:%M")).unwrap_or_default();
         self.made.set_text(&match ones.is_empty() {
             true => "There is nothing to sort in these folders".into(),
-            false => format!("As the files were at {time}. Moving them is not built yet."),
+            false => format!("As the files were at {time}. Nothing has been moved yet."),
         });
         if self.pages.visible_child_name().as_deref() != Some("review") {
             self.page("review");
@@ -1096,6 +1099,156 @@ impl Win {
         self.next.set_sensitive(any);
     }
 
+    /// Moves what is ticked. This is the one place where the review leads to a change.
+    fn go_ahead(self: &Rc<Self>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let groups: Vec<Vec<Move>> = {
+            let ones = self.ones.borrow();
+            let on = ones.iter().filter(|o| o.on && o.can);
+            on.map(|o| o.moves.clone()).collect()
+        };
+        let n: usize = groups.iter().map(Vec::len).sum();
+        if n == 0 {
+            return;
+        }
+        self.offer.set_visible(false);
+        self.page("moving");
+        self.doing.set_text("Moving…");
+        self.bar.set_fraction(0.0);
+        let (going, round) = (self.renew(), self.turn());
+        going.all.store(n, Relaxed);
+        self.watch(going.clone(), round, "Moved");
+        let (drive, quick) = (self.known.borrow().drive.clone(), app.quick.clone());
+        let w = self.clone(); // stays until it is over, whatever happens to the window
+        glib::spawn_future_local(async move {
+            let work = gio::spawn_blocking(move || {
+                let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
+                let (stop, seen) = (&going.stop, &going.seen);
+                ops?.tidy(&drive.uuid, &drive.path, &groups, stop, seen)
+            });
+            let done = work.await;
+            w.turn();
+            // The suggestions are of before.
+            w.draft.replace_with(|d| Draft {
+                places: std::mem::take(&mut d.places),
+                inside: d.inside,
+                ..Draft::default()
+            });
+            app.reload_all();
+            let base = w.known.borrow().base.clone();
+            let (text, left, group) = match done {
+                Ok(Ok(t)) => {
+                    let mut text = format!("Moved {}.", files(t.moved));
+                    match t.left.len() {
+                        0 => {}
+                        1 => text += " 1 stayed where it was.",
+                        n => text += &format!(" {} stayed where they were.", number(n as u64)),
+                    }
+                    if t.stopped {
+                        text += " Stopped before the rest.";
+                    }
+                    if let Some(p) = &t.problem {
+                        text += &format!(" It could not go on: {p}.");
+                    }
+                    let line = |(p, why): (PathBuf, String)| {
+                        let p = p.strip_prefix(&base).unwrap_or(&p);
+                        format!("{}: {why}", visible(p.as_os_str()))
+                    };
+                    (text, t.left.into_iter().map(line).collect(), t.group)
+                }
+                Ok(Err(e)) => (format!("Nothing was moved: {}", ops::why(&e)), vec![], None),
+                Err(_) => {
+                    let text = "This was interrupted by a fault in the program. Start it again: \
+                                it then finds out where each file is";
+                    (text.into(), vec![], None)
+                }
+            };
+            w.finished(&text, left, group);
+        });
+    }
+
+    /// Shows how far it is, until the round is over.
+    fn watch(self: &Rc<Self>, going: Arc<Going>, round: u32, word: &'static str) {
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(w) = w.upgrade().filter(|w| w.round.get() == round) else {
+                return glib::ControlFlow::Break;
+            };
+            let (seen, all) = (going.seen.load(Relaxed), going.all.load(Relaxed));
+            if all == 0 {
+                w.bar.pulse();
+            } else {
+                w.bar.set_fraction(seen as f64 / all as f64);
+                let (seen, all) = (number(seen as u64), number(all as u64));
+                if !going.stop.load(Relaxed) {
+                    w.doing.set_text(&format!("{word} {seen} of {all}"));
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn stop_moving(&self) {
+        self.going.borrow().stop.store(true, Relaxed);
+        self.doing.set_text("Stopping after this file…");
+        self.next.set_sensitive(false);
+    }
+
+    fn finished(&self, text: &str, left: Vec<String>, group: Option<i64>) {
+        self.page("done");
+        self.result.set_text(text);
+        look::spoken(&self.result, text);
+        let left: Vec<&str> = left.iter().map(|l| &l[..]).collect();
+        self.left.splice(0, self.left.n_items(), &left);
+        self.group.set(group);
+        self.undo.set_visible(group.is_some());
+        // The list, and the line about undoing.
+        if let Some(list) = self.undo.parent().and_then(|p| p.next_sibling()) {
+            list.set_visible(!left.is_empty());
+            if let Some(hint) = list.next_sibling() {
+                hint.set_visible(group.is_some());
+            }
+        }
+        self.next.grab_focus();
+    }
+
+    fn put_back(self: &Rc<Self>) {
+        let (Some(app), Some(group)) = (self.app.upgrade(), self.group.get()) else {
+            return;
+        };
+        self.page("moving");
+        // Putting back has no stop: half of it would be a third state.
+        self.next.set_sensitive(false);
+        self.doing.set_text("Putting the files back…");
+        let round = self.turn();
+        self.watch(self.renew(), round, "");
+        let (w, quick) = (self.clone(), app.quick.clone());
+        glib::spawn_future_local(async move {
+            let work = gio::spawn_blocking(move || {
+                let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
+                let mut ops = ops.map_err(|e| (e.to_string(), vec![]))?;
+                let r = ops.undo_group(group);
+                r.map_err(|e| (ops::why(&e), ops.trouble().to_vec()))
+            });
+            let done = work.await;
+            w.turn();
+            app.reload_all();
+            match done {
+                Ok(Ok(_)) => w.finished("All files are back where they were.", vec![], None),
+                Ok(Err((why, left))) if left.is_empty() => w.finished(&why, left, Some(group)),
+                Ok(Err((_, left))) => {
+                    let n = files(left.len());
+                    let text =
+                        format!("{n} could not be put back. All others are where they were.");
+                    w.finished(&text, left, Some(group));
+                }
+                Err(_) => w.finished("Putting the files back failed", vec![], Some(group)),
+            }
+        });
+    }
+
     fn first(&self) {
         self.page("folders");
         self.can_go_on();
@@ -1105,6 +1258,9 @@ impl Win {
         match self.pages.visible_child_name().as_deref() {
             Some("folders") => self.check(),
             Some("into") => self.start(),
+            Some("review") => self.go_ahead(),
+            Some("busy") if self.moving.get() => self.stop_moving(),
+            Some("done") => self.win.close(),
             _ => {}
         }
     }
@@ -1230,6 +1386,46 @@ fn show(app: &Rc<App>, known: rules::Known) {
     let keys = "Space ticks. M changes the folder. R makes a rule. Left and Right close and open.";
     three.append(&words(keys, "small"));
     pages.add_named(&three, Some("review"));
+    let four = column();
+    let result = words("", "heading");
+    let left = gtk::StringList::new(&[]);
+    let make_line = gtk::SignalListItemFactory::new();
+    make_line.connect_setup(|_, li| {
+        let l = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        if let Some(li) = li.downcast_ref::<gtk::ListItem>() {
+            li.set_child(Some(&l));
+        }
+    });
+    make_line.connect_bind(|_, li| {
+        let li = li.downcast_ref::<gtk::ListItem>();
+        let text = li.and_then(|li| li.item().and_downcast::<gtk::StringObject>());
+        let label = li.and_then(|li| li.child().and_downcast::<gtk::Label>());
+        if let Some((l, t)) = label.zip(text) {
+            l.set_text(&t.string());
+            l.set_tooltip_text(Some(&t.string()));
+            if let Some(row) = l.parent() {
+                look::spoken(&row, &t.string());
+            }
+        }
+    });
+    let stayed = gtk::ListView::builder()
+        .model(&gtk::NoSelection::new(Some(left.clone())))
+        .factory(&make_line)
+        .css_classes(["review"])
+        .build();
+    look::spoken(&stayed, "Files that stayed");
+    let undo = gtk::Button::with_mnemonic("_Undo all");
+    let hint = words(
+        "Undo is also in the history, later and after a restart.",
+        "small",
+    );
+    four.append(&line(&[result.upcast_ref(), undo.upcast_ref()]));
+    four.append(&scrolled(stayed.upcast_ref()));
+    four.append(&hint);
+    pages.add_named(&four, Some("done"));
     page.append(&pages);
 
     let note = props::text("");
@@ -1238,10 +1434,11 @@ fn show(app: &Rc<App>, known: rules::Known) {
     let button = |t: &str| gtk::Button::with_mnemonic(t);
     let (close, back, next) = (button("_Close"), button("_Back"), button("_Next"));
     next.add_css_class("suggested-action");
-    close.set_hexpand(true);
-    close.set_halign(gtk::Align::Start);
+    // Stays when a button goes away.
+    let room = gtk::Box::builder().hexpand(true).build();
     page.append(&line(&[
         close.upcast_ref(),
+        room.upcast_ref(),
         back.upcast_ref(),
         next.upcast_ref(),
     ]));
@@ -1275,8 +1472,14 @@ fn show(app: &Rc<App>, known: rules::Known) {
         parts: RefCell::default(),
         bound: RefCell::default(),
         filling: Cell::default(),
+        close,
         back,
         next,
+        moving: Cell::default(),
+        result,
+        left,
+        undo,
+        group: Cell::default(),
         going: RefCell::default(),
         round: Cell::default(),
     });
@@ -1286,7 +1489,8 @@ fn show(app: &Rc<App>, known: rules::Known) {
         let w = Rc::downgrade(&w);
         b.connect_clicked(move |_| w.upgrade().iter().for_each(f));
     };
-    on(&close, |w| w.win.close());
+    on(&w.close, |w| w.win.close());
+    on(&w.undo, Win::put_back);
     on(&w.back, Win::backward);
     on(&w.next, Win::forward);
     on(&edit_folders, Win::edit_folders);
@@ -1306,6 +1510,10 @@ fn show(app: &Rc<App>, known: rules::Known) {
     // Kept until the window closes. The choices stay in `App::drafts`.
     let own = RefCell::new(Some(w.clone()));
     w.win.connect_close_request(move |_| {
+        if own.borrow().as_ref().is_some_and(|w| w.moving.get()) {
+            // Escape too: the result would be missed.
+            return glib::Propagation::Stop;
+        }
         if let Some(w) = own.take() {
             w.turn();
             w.renew().stop.store(true, Relaxed);

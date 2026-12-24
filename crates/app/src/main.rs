@@ -1571,7 +1571,7 @@ impl App {
     fn sweep(&self) -> gio::JoinHandle<()> {
         let quick = self.quick.clone();
         gio::spawn_blocking(move || {
-            let ops = quick.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ops = quick.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = ops.sweep() {
                 eprintln!("cannot look for half copies: {e}");
             }

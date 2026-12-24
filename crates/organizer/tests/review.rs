@@ -1,4 +1,4 @@
-use organizer::{Category, Drive, Fate, Item, Outcome};
+use organizer::{Category, Drive, Fate, Item};
 use std::{
     fs::{self, File},
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
@@ -144,9 +144,7 @@ fn a_reviewed_move_is_the_one_that_happens() {
     let moves: Vec<_> = moves.collect();
     fs::write(t.0.join("in/b"), "written since").unwrap();
     let d = Drive::open(&t.0).unwrap();
-    let mut journal = File::create(t.0.join("journal")).unwrap();
-    let done = d.apply(&moves, &mut journal).unwrap();
-    assert!(matches!(done[..], [Outcome::Moved, Outcome::Skipped(_)]));
+    assert!(d.go(&moves[0]).is_ok() && d.go(&moves[1]).is_err());
     assert!(t.0.join("D/a").exists() && t.0.join("in/b").exists());
     assert!(!Path::new(&t.0.join("D/b")).exists());
 }

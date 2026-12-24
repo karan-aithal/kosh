@@ -31,8 +31,7 @@ pub use scan::{in_use, How, Item, Scan, Why};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 pub struct Drive {
@@ -53,10 +52,45 @@ pub struct Move {
     mtime: i64,
 }
 
-#[derive(Debug)]
-pub enum Outcome {
-    Moved,
-    Skipped(String),
+impl Move {
+    /// What identifies the file, as it is written into the journal.
+    pub fn mark(&self) -> String {
+        format!("{} {} {}", self.ino, self.size, self.mtime)
+    }
+
+    /// Nothing if this is no mark.
+    pub fn from_mark(from: PathBuf, to: PathBuf, mark: &str) -> Option<Move> {
+        let mut m = mark.split(' ');
+        let ino = m.next()?.parse().ok()?;
+        let size = m.next()?.parse().ok()?;
+        let mtime = m.next()?.parse().ok()?;
+        m.next().is_none().then_some(Move {
+            from,
+            to,
+            ino,
+            size,
+            mtime,
+        })
+    }
+
+    pub fn back(&self) -> Move {
+        Move {
+            from: self.to.clone(),
+            to: self.from.clone(),
+            ..*self
+        }
+    }
+}
+
+/// Under which of its two names a file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    From,
+    To,
+    /// A move by linking was cut off between its two steps.
+    Both,
+    /// Under none of them, or changed since.
+    Neither,
 }
 
 fn plain(p: &Path) -> io::Result<()> {
@@ -157,7 +191,7 @@ impl Drive {
                 size: st.st_size,
                 mtime: st.st_mtime,
             };
-            self.rename(&m, false, || Ok(()))
+            self.rename(&m, false)
         };
         // Nothing if it is not there.
         let holds = |name: &str| {
@@ -188,40 +222,6 @@ impl Drive {
         self.dir(rel)
     }
 
-    /// Builds a reviewable plan. Changes nothing. `None` means "leave it alone".
-    pub fn plan(
-        &self,
-        picks: &[(PathBuf, Option<Place>)],
-        cats: &[Category],
-    ) -> io::Result<Vec<Move>> {
-        let mut out = Vec::new();
-        let mut spelled = HashMap::new();
-        for (from, place) in picks {
-            let place = place.as_ref();
-            let Some((cat, place)) = place.and_then(|p| Some((cats.get(p.category)?, p))) else {
-                continue;
-            };
-            plain(&cat.folder)?;
-            let folder = self.folder_of(cat, place, &mut spelled);
-            let (parent, name) = split(from)?;
-            if parent == folder {
-                continue;
-            }
-            let st = fs::statat(self.dir(parent)?, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            if !fs::FileType::from_raw_mode(st.st_mode).is_file() {
-                continue;
-            }
-            out.push(Move {
-                from: from.clone(),
-                to: folder.join(name),
-                ino: st.st_ino,
-                size: st.st_size,
-                mtime: st.st_mtime,
-            });
-        }
-        Ok(out)
-    }
-
     /// With folders that are there already, or come earlier in the plan, as they are written:
     /// "ABBA" and "Abba" would be two folders here and one in Windows.
     fn folder_of(
@@ -242,37 +242,38 @@ impl Drive {
         at
     }
 
-    fn rename(
-        &self,
-        m: &Move,
-        undoing: bool,
-        before: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<()> {
+    fn rename(&self, m: &Move, undoing: bool) -> io::Result<()> {
         let ((fp, fname), (tp, tname)) = (split(&m.from)?, split(&m.to)?);
         let src = self.dir(fp)?;
         let st = fs::statat(&src, fname, AtFlags::SYMLINK_NOFOLLOW)?;
-        let same = (m.size, m.mtime) == (st.st_size, st.st_mtime)
-            && (!self.stable_inodes || m.ino == st.st_ino);
-        if !same || !fs::FileType::from_raw_mode(st.st_mode).is_file() {
-            return Err(io::Error::other("file changed since then"));
+        if !self.is(m, &st) {
+            return Err(io::Error::other("it changed since then"));
         }
         let dst = self.make_dirs(tp)?;
-        before()?;
         match fs::renameat_with(&src, fname, &dst, tname, RenameFlags::NOREPLACE) {
             Err(Errno::INVAL | Errno::NOSYS) => {
-                match fs::linkat(&src, fname, &dst, tname, AtFlags::empty()) {
+                let linked = match fs::linkat(&src, fname, &dst, tname, AtFlags::empty()) {
                     // An earlier run was cut off between link and unlink.
                     Err(Errno::EXIST) if undoing && self.stable_inodes => {
                         let t = fs::statat(&dst, tname, AtFlags::SYMLINK_NOFOLLOW)?;
                         if (t.st_dev, t.st_ino) != (st.st_dev, st.st_ino) {
-                            return Err(Errno::EXIST.into());
+                            return Err(taken());
                         }
+                        false
                     }
-                    r => r?,
-                }
+                    Err(Errno::EXIST) => return Err(taken()),
+                    r => r.map(|()| true)?,
+                };
                 fs::fsync(&dst)?;
-                fs::unlinkat(&src, fname, AtFlags::empty())?;
+                if let Err(e) = fs::unlinkat(&src, fname, AtFlags::empty()) {
+                    if linked {
+                        // The new name was made just now, and the file keeps the old one.
+                        fs::unlinkat(&dst, tname, AtFlags::empty())?;
+                    }
+                    return Err(e.into());
+                }
             }
+            Err(Errno::EXIST) => return Err(taken()),
             r => r?,
         }
         // Make the move durable before reporting success.
@@ -281,84 +282,93 @@ impl Drive {
         Ok(())
     }
 
-    /// Applies an approved plan. Each move is journalled and synced BEFORE it
-    /// happens, so `undo` also works after a crash. Journal errors stop the run.
-    pub fn apply(&self, moves: &[Move], journal: &mut File) -> io::Result<Vec<Outcome>> {
-        let mut out = Vec::with_capacity(moves.len());
-        for m in moves {
-            let mut journal_failed = None;
-            let r = self.rename(m, false, || {
-                writeln!(
-                    journal,
-                    "{} {} {} {} {}",
-                    m.ino,
-                    m.size,
-                    m.mtime,
-                    hex(m.from.as_os_str()),
-                    hex(m.to.as_os_str())
-                )
-                .and_then(|()| journal.sync_data())
-                .inspect_err(|e| journal_failed = Some(e.kind()))
-            });
-            match r {
-                Ok(()) => out.push(Outcome::Moved),
-                Err(e) if journal_failed.is_some() => return Err(e),
-                Err(e) => out.push(Outcome::Skipped(e.to_string())),
-            }
+    fn is(&self, m: &Move, st: &fs::Stat) -> bool {
+        (m.size, m.mtime) == (st.st_size, st.st_mtime)
+            && (!self.stable_inodes || m.ino == st.st_ino)
+            && fs::FileType::from_raw_mode(st.st_mode).is_file()
+    }
+
+    /// Moves one file. The caller has written it into a journal before.
+    pub fn go(&self, m: &Move) -> io::Result<()> {
+        self.rename(m, false)
+    }
+
+    /// Takes a move back. A file edited or replaced since stays where it is.
+    pub fn go_back(&self, m: &Move) -> io::Result<()> {
+        self.rename(&m.back(), true)
+    }
+
+    fn stat(&self, p: &Path) -> io::Result<Option<fs::Stat>> {
+        let (parent, name) = split(p)?;
+        let none = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        match self.dir(parent) {
+            Err(e) if none(&e) => Ok(None),
+            dir => match fs::statat(dir?, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => Ok(None),
+                st => Ok(Some(st?)),
+            },
         }
-        Ok(out)
     }
 
-    /// Reverses a journal, newest first. A move that never happened, or a file
-    /// edited or replaced since, no longer matches its record and is skipped.
-    pub fn undo(&self, journal: &Path) -> io::Result<Vec<Outcome>> {
-        let lines: Vec<String> = BufReader::new(File::open(journal)?)
-            .lines()
-            .collect::<Result<_, _>>()?;
-        Ok(lines
-            .iter()
-            .rev()
-            .map(|l| {
-                let Some(m) = parse(l) else {
-                    return Outcome::Skipped("damaged journal line".into());
-                };
-                match self.rename(&m, true, || Ok(())) {
-                    Ok(()) => Outcome::Moved,
-                    Err(e) => Outcome::Skipped(e.to_string()),
-                }
-            })
-            .collect())
+    /// Whether something has this name.
+    pub fn is_there(&self, p: &Path) -> io::Result<bool> {
+        Ok(self.stat(p)?.is_some())
+    }
+
+    /// Where the file is now, after a move that may or may not have happened.
+    pub fn find(&self, m: &Move) -> io::Result<At> {
+        let (from, to) = (self.stat(&m.from)?, self.stat(&m.to)?);
+        let is = |s: &Option<fs::Stat>| s.as_ref().is_some_and(|s| self.is(m, s));
+        Ok(match (is(&from), is(&to)) {
+            // Without lasting numbers there are no links either, so this is another file.
+            (true, true) if !self.stable_inodes => At::From,
+            (true, true) => At::Both,
+            (true, false) => At::From,
+            (false, true) => At::To,
+            (false, false) => At::Neither,
+        })
+    }
+
+    /// Ends a move that was cut off between its two steps: the old name goes. Does nothing unless
+    /// both names are of this very file.
+    pub fn finish(&self, m: &Move) -> io::Result<At> {
+        let at = self.find(m)?;
+        if at != At::Both {
+            return Ok(at);
+        }
+        let ((from, name), (to, _)) = (split(&m.from)?, split(&m.to)?);
+        let from = self.dir(from)?;
+        fs::fsync(self.dir(to)?)?;
+        fs::unlinkat(&from, name, AtFlags::empty())?;
+        fs::fsync(from)?;
+        Ok(At::To)
+    }
+
+    /// Folders that have to be made for this one, the outer ones first.
+    pub fn missing(&self, folder: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut all = vec![];
+        for p in folder.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+            if self.is_there(p)? {
+                break;
+            }
+            all.push(p.to_owned());
+        }
+        all.reverse();
+        Ok(all)
+    }
+
+    /// Removes a folder if nothing is in it. False if it stays.
+    pub fn remove_empty(&self, folder: &Path) -> io::Result<bool> {
+        let (parent, name) = split(folder)?;
+        match fs::unlinkat(self.dir(parent)?, name, AtFlags::REMOVEDIR) {
+            Ok(()) | Err(Errno::NOENT) => Ok(true),
+            Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOTDIR) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
-// Names may contain newlines or invalid UTF-8, so the journal stores hex.
-fn hex(s: &OsStr) -> String {
-    s.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
-}
-fn unhex(s: &str) -> Option<PathBuf> {
-    if !s.len().is_multiple_of(2) || !s.is_ascii() {
-        return None;
-    }
-    let v: Option<Vec<u8>> = (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
-        .collect();
-    Some(PathBuf::from(OsString::from_vec(v?)))
-}
-/// Reads a line as the move that undoes it: `from` and `to` are swapped.
-fn parse(l: &str) -> Option<Move> {
-    let mut p = l.split(' ');
-    let (ino, size, mtime) = (
-        p.next()?.parse().ok()?,
-        p.next()?.parse().ok()?,
-        p.next()?.parse().ok()?,
-    );
-    let (from, to) = (unhex(p.next()?)?, unhex(p.next()?)?);
-    p.next().is_none().then_some(Move {
-        from: to,
-        to: from,
-        ino,
-        size,
-        mtime,
-    })
+fn taken() -> io::Error {
+    let why = "the folder has something with this name already";
+    io::Error::new(io::ErrorKind::AlreadyExists, why)
 }

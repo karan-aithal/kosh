@@ -43,6 +43,7 @@ mod perms;
 mod queue;
 mod sorting;
 mod store;
+mod tidy;
 mod trash;
 pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
@@ -50,6 +51,7 @@ pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
 pub use sorting::{Kept, KeptRule, Sorting};
 use store::Store;
+pub use tidy::Tidied;
 pub use trash::{trashed, TrashCfg, Trashed};
 
 /// What to do when the destination name is taken.
@@ -77,7 +79,7 @@ pub struct Report {
 pub struct Past {
     /// For `undo_group` and `redo_group`.
     pub group: i64,
-    /// copy, move, trash, delete, mkdir, new file, link, restore.
+    /// copy, move, trash, delete, mkdir, new file, link, restore, sort.
     pub kind: String,
     /// Unix time; `None` for entries from before this was kept.
     pub at: Option<i64>,
@@ -109,6 +111,9 @@ pub struct Ops {
     /// While true, a running copy waits. Cancel still works.
     pause: Arc<AtomicBool>,
     bytes: Arc<Bytes>,
+    /// The drive that sorted files are being put back on.
+    drive: Option<tidy::Known>,
+    trouble: Vec<String>,
     /// Shared while we run. Whoever gets it exclusively is alone and may repair.
     _lock: Option<File>,
 }
@@ -967,6 +972,8 @@ impl Ops {
             refused: Vec::new(),
             pause: Arc::default(),
             bytes: Arc::default(),
+            drive: None,
+            trouble: Vec::new(),
             _lock: None,
         })
     }
@@ -991,11 +998,18 @@ impl Ops {
         self.bytes.clone()
     }
 
+    /// What the last undo or redo could not do, one line for each item.
+    pub fn trouble(&self) -> &[String] {
+        &self.trouble
+    }
+
     fn recover(&mut self) -> io::Result<Vec<String>> {
+        let mut notes = self.settle_sorted(&["intent", "undoing", "redoing"])?;
         type Row = (i64, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>, String);
         let rows: Vec<Row> = {
             let mut q = db(self.db.prepare(
-                "SELECT id,kind,a,b,stage,state FROM journal WHERE state IN ('intent','undoing','redoing')",
+                "SELECT id,kind,a,b,stage,state FROM journal WHERE state IN ('intent','undoing','redoing')
+                 AND kind NOT IN ('sort','sort folder')",
             ))?;
             let it = db(q.query_map([], |r| {
                 Ok((
@@ -1009,7 +1023,6 @@ impl Ops {
             }))?;
             it.filter_map(Result::ok).collect()
         };
-        let mut notes = Vec::new();
         for (id, kind, a, b, stage, state) in rows {
             let (a, b) = (path(a), path(b));
             if state == "intent"
@@ -1074,14 +1087,16 @@ impl Ops {
     }
 
     /// Removes half copies from drives that were unplugged during a copy and are back now.
-    pub fn sweep(&self) -> io::Result<()> {
+    pub fn sweep(&mut self) -> io::Result<()> {
         if self.problem.is_none() {
+            self.settle_sorted(&["litter", "adrift"])?;
             self.drop_parts()?;
         }
         let rows: Vec<(i64, Vec<u8>)> = {
-            let mut q = db(self
-                .db
-                .prepare("SELECT id,stage FROM journal WHERE state='litter'"))?;
+            let mut q = db(self.db.prepare(
+                "SELECT id,stage FROM journal WHERE state='litter'
+                 AND kind NOT IN ('sort','sort folder')",
+            ))?;
             let it = db(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
             it.filter_map(Result::ok).collect()
         };
@@ -1546,13 +1561,23 @@ impl Ops {
         f: impl Fn(&mut Self, i64) -> io::Result<String>,
     ) -> io::Result<String> {
         let (mut last, mut good, mut why) = (String::new(), 0, None);
+        let mut all = ids.len();
+        self.trouble.clear();
+        // The drive may be mounted elsewhere by now.
+        self.drive = None;
         for &id in ids {
             match f(self, id) {
+                // Nothing that a user would count.
+                Ok(m) if m.is_empty() => all -= 1,
                 Ok(m) => (last, good) = (m, good + 1),
-                Err(e) => why = why.or(Some(e)),
+                Err(e) => {
+                    self.trouble.push(e.to_string());
+                    why = why.or(Some(e));
+                }
             }
         }
-        match (why, ids.len()) {
+        self.drive = None;
+        match (why, all) {
             (None, 0) => Err(msg("there is nothing left of it to do")),
             (None, 1) => Ok(format!("{word}: {last}")),
             (None, n) => Ok(format!("{word}: {n} items")),
@@ -1571,9 +1596,10 @@ impl Ops {
         // million items, then drop old rows at the start.
         let mut q = db(self.db.prepare(
             "WITH g AS (
-               SELECT grp, MIN(id) AS first, MAX(id) AS last, COUNT(*) AS n,
+               SELECT grp, MIN(CASE WHEN kind<>'sort folder' THEN id END) AS first,
+                      MAX(id) AS last, SUM(kind<>'sort folder') AS n,
                       SUM(state='done' AND sig IS NOT NULL) AS u, SUM(state='undone' AND (back IS NOT NULL
-                        OR kind IN ('move','trash','mkdir'))) AS r
+                        OR kind IN ('move','trash','mkdir','sort'))) AS r
                FROM journal WHERE state IN ('done','undone','final') AND grp IS NOT NULL
                GROUP BY grp ORDER BY last DESC LIMIT ?1)
              SELECT g.grp, j.kind, j.at, g.n, g.u>0, g.r>0, j.a, j.b
@@ -1638,6 +1664,9 @@ impl Ops {
 
     fn undo_one(&mut self, id: i64, turn: i64) -> io::Result<String> {
         let row = self.row(id)?;
+        if row.kind.starts_with("sort") {
+            return self.sort_again(id, Some(turn));
+        }
         let what = row.words();
         let Row {
             kind, a, b, extra, ..
@@ -1687,6 +1716,9 @@ impl Ops {
     /// The exact reverse of `undo_one`. The item must still be as the undo left it.
     fn redo_one(&mut self, id: i64) -> io::Result<String> {
         let row = self.row(id)?;
+        if row.kind.starts_with("sort") {
+            return self.sort_again(id, None);
+        }
         let what = row.words();
         let Row { kind, a, mut b, .. } = row;
         let sig = row.sig.unwrap_or_default();

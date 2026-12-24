@@ -1013,7 +1013,7 @@ fn goes_on_after_a_crash_or_is_thrown_away() {
 
         // Thrown away by the user: nothing stays.
         fs::remove_dir_all([p.near("d"), p.far("d")][usize::from(up)].clone()).unwrap();
-        let g = Going::new(&p, up, Kind::Copy, 12 << 20);
+        let mut g = Going::new(&p, up, Kind::Copy, 12 << 20);
         g.ops.sweep().unwrap();
         assert!(g.half().exists());
         g.q.lock().unwrap().discard().unwrap();

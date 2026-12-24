@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-07, moving, with stop, summary and undo. P4-01 to 06 are done, P4-02 except for its window.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07 are done.
 
 | Task | State |
 |---|---|
@@ -54,6 +54,7 @@
 | P4-04 | done, see "Sorting: own rules (P4-04)" at the end |
 | P4-06 | done, see "Sorting: the review (P4-06)" at the end |
 | P4-05 | done, the section of P4-03; nothing in the window uses the rules before P4-06 |
+| P4-07 | done, see "Sorting: moving and undo (P4-07)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -702,15 +703,15 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 
 2026-12-24. The GitHub check of f052cdf passed.
 
-- Window: menu, "Tidy up this drive" (`app/src/review.rs`). Three steps: choose folders (the rest of P4-02), see where files may go, look through the suggestions. The windows for folders and rules open from it. Nothing is moved: the button says how many files would be, and is off until P4-07.
-- `Drive::arrange` (`organizer/src/review.rs`) says for each group what would happen: moves, the same name twice in the list, the name is taken, in place already, changed since, or the folder can't be used. It looks at the drive and changes nothing. A file has to have the size and time it was listed with. `Drive::plan` is only used by tests now.
+- Window: menu, "Tidy up this drive" (`app/src/review.rs`). Three steps: choose folders (the rest of P4-02), see where files may go, look through the suggestions. The windows for folders and rules open from it. The button that moves came with P4-07.
+- `Drive::arrange` (`organizer/src/review.rs`) says for each group what would happen: moves, the same name twice in the list, the name is taken, in place already, changed since, or the folder can't be used. It looks at the drive and changes nothing. A file has to have the size and time it was listed with. `Drive::plan` was removed with P4-07.
 - One line is one group: files that belong to it are named by number. What can't move has no tick to set, and says why. Of two files with one name the first has the tick.
 - Keys: arrows, Space, M (type a part of the folder), R (a rule for files like this one), Left and Right, Shift for several lines. They act on a whole part too. After three files of one ending sent to one folder a rule is offered, once.
 - What the user decided is kept by file, so it survives a new look and a changed rule. It is in memory only: closing the window keeps it, quitting the program does not.
 - Characters that turn the direction of a name round are shown as `[U+202E]` here. The normal file list does not do that yet.
 - `ponytail`: after a changed rule everything is looked through again, pictures too. Asking only the rules again would be quicker.
 - Tests: `organizer/tests/review.rs` (tmpfs, ext4, NTFS, overlay), `choices_of_the_user_count_more` in `app`. Eight protections switched off one at a time, each was noticed. The window was tried with demo files, also with 10,000 suggestions by keyboard: ticks, a whole part, Home, End, page keys, sending all of them elsewhere.
-- Not tested: speed (end), a screen reader, thousands of real photos, drives of the owner. The probe of P4-01 does not run here; P4-07 has to run it before the first move.
+- Not tested: speed (end), a screen reader, thousands of real photos, drives of the owner. The probe of P4-01 runs before the first move, see P4-07.
 
 ## Windows drives: ordinary actions failed (fixed 2026-12-24)
 
@@ -718,3 +719,18 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Now `rename_noreplace` (`ops/src/lib.rs`) has a second way, used by all of them. Files: a second name first, which the system refuses if it is taken, then the old name goes. A crash in between leaves both names, and the next start says so. Folders can't have two names: it looks whether the name is free, then renames. Should an empty folder of that name appear in that instant, it is replaced; one with something in it never is.
 - Tests on an NTFS image, in the sandbox: unit tests, `crash`, `faults`, `ops`, `queue`, `symlink` all pass. Three kinds of failure there were the tests' own: they deleted their folder while the database was open, used a name that NTFS can't hold, and need `/dev/shm` as a drive of its own.
 - Not tested: the owner's drives, FAT and exFAT (they can't give a file two names, so if their driver does not know the flag either, an action is refused), the newer `ntfs3` driver.
+
+## Sorting: moving and undo (P4-07)
+
+2026-12-24. The GitHub check of d90532c passed.
+
+- `Ops::tidy` (`ops/src/tidy.rs`) moves what was ticked. First the probe, in the nearest folder that exists; if the drive fails it, nothing moves. Every move is a rename on one drive that never replaces. There is no copy-and-delete anywhere. Right before each move, size, time and identity of the file are compared again.
+- The journal is the shared one (step 5 of the store adds `journal.drive`; the old separate file journal is gone). Moves are written down in batches of 32 groups before they happen, folders made on the way too.
+- Files that belong together move all or not at all. Stop ends after the current file or group.
+- Undo: "Undo all" on the last page, Ctrl+Z, or the history, also after a restart. It puts back what is unchanged, lists what it left and why, and removes folders the run made, only if they are empty.
+- After a crash the next start looks where each file is and corrects the journal. If the drive is away, that waits until it is back. A drive is found by its UUID, wherever it is mounted.
+- Window: progress with Stop (it can't be closed meanwhile), then how many moved and which stayed, with the reason.
+- Not built, both optional in the rules: "Keep both" when a name is taken, and removing folders that sorting emptied.
+- Tests: `ops/tests/tidy.rs` and `organizer/tests/safety.rs` on tmpfs, ext4, NTFS and overlay, in the sandbox. The crash test kills the program at random points of moving and of undoing; every file was there once, and undo put all back. Undo of 5,000 files restored names, times and contents exactly (`FM_TEST_MANY=5000`, on tmpfs). Ten protections switched off one at a time: nine were noticed at once, for the tenth (writing down before moving) the crash test now also compares the history with the drive.
+- Tried in the window with demo files: a file edited after the review stayed; stopping within 10,000 files and undoing brought all back.
+- Not tested: the owner's drives, FAT, exFAT, btrfs, xfs, thousands of real photos, a screen reader, speed (end). If the program is killed during the probe, an empty-looking hidden folder `.fm-probe-…` can stay; it holds nothing of the user.

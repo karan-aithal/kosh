@@ -1,6 +1,6 @@
 //! The built-in rules of sorting, row by row, with the real sandbox.
 use organizer::{
-    starters, Category, Drive, How, Item, Note, Own, Pick, Place, Reason, Rule, Rules, Takes,
+    starters, Category, Drive, Fate, How, Item, Note, Own, Pick, Reason, Rule, Rules, Takes,
 };
 use std::{
     collections::HashSet,
@@ -483,18 +483,26 @@ fn folders_keep_their_spelling() {
     }
     let mut cats = all();
     cats[3].takes = Some(Takes::Albums);
-    let picks = t.picks(&cats);
     let place = |p: Pick| match p {
         Pick::To(place, _) => Some(place),
         Pick::NotSure(_) => None,
     };
-    let picks: Vec<(PathBuf, Option<Place>)> = picks
-        .into_iter()
-        .map(|(n, p)| (n.into(), place(p)))
-        .collect();
+    let picks = t.picks(&cats).into_iter().filter_map(|(n, p)| {
+        let place = place(p)?;
+        let m = fs::metadata(t.0.join(&n)).unwrap();
+        let (size, mtime) = (m.len(), std::os::unix::fs::MetadataExt::mtime(&m));
+        let path = n.into();
+        Some(([Item { path, size, mtime }], place))
+    });
+    let picks: Vec<_> = picks.collect();
+    let groups: Vec<_> = picks.iter().map(|p| (&p.0[..], p.1.clone())).collect();
     let d = Drive::open(&t.0).unwrap();
-    let plan = d.plan(&picks, &cats).unwrap();
-    let mut to: Vec<_> = plan.iter().map(|m| m.to.display().to_string()).collect();
+    let plan = d.arrange(&groups, &cats, &AtomicBool::new(false)).unwrap();
+    let to = |f: &Fate| match f {
+        Fate::Moves(m) => m[0].to.display().to_string(),
+        f => panic!("{f:?}"),
+    };
+    let mut to: Vec<_> = plan.iter().map(|p| to(&p.1)).collect();
     to.sort();
     let queen = to[1].split('/').nth(1).unwrap().to_owned();
     assert_eq!(
