@@ -56,6 +56,8 @@ pub enum Reason {
     NamedScreenshot,
     ScreenSize,
     Tags,
+    /// The language model chose it, by the text of the file. The app asks it, not this program.
+    Contents,
     /// For documents this is only a last resort: whatever looks into them has to be asked before.
     Kind(Takes),
 }
@@ -69,6 +71,7 @@ impl Reason {
             Reason::Camera => "Taken with a camera".into(),
             Reason::NamedScreenshot => "Named like a screenshot".into(),
             Reason::ScreenSize => "As large as a screen, and not from a camera".into(),
+            Reason::Contents => "Judged by its text (experimental)".into(),
             Reason::Tags => "Artist and album in the file".into(),
             Reason::Kind(t) => format!("Is {}", noun(*t)),
         }
@@ -470,7 +473,7 @@ fn can_tell(head: &[u8]) -> bool {
 
 impl Drive {
     /// Open for reading only. Nothing if it is not the file any more that was listed.
-    fn open_same(&self, item: &Item) -> io::Result<Option<File>> {
+    pub fn open_same(&self, item: &Item) -> io::Result<Option<File>> {
         let (parent, name) = split(&item.path)?;
         // Without waiting, should it be a pipe by now.
         let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;

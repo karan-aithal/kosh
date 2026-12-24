@@ -7,12 +7,12 @@ use crate::{
     picker, props,
     rules::{self, files, short},
     sorting::{self, category, usual},
-    App,
+    suggest, App,
 };
 use gtk::{gio, glib, prelude::*};
 use ops::KeptRule;
 use organizer::{
-    in_use, visible, Category, Drive, Fate, How, Item, Move, Note, Own, Pick, Place, Rules,
+    in_use, visible, Category, Drive, Fate, How, Item, Move, Note, Own, Pick, Place, Reason, Rules,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -41,6 +41,8 @@ struct Found {
     picks: Vec<Pick>,
     /// What stays, and why.
     skipped: Vec<(PathBuf, String)>,
+    /// Why the language model could not help, if it should have.
+    silent: Option<String>,
 }
 
 /// One line: a file with those that belong to it, or something that stays.
@@ -91,13 +93,15 @@ fn stopped() -> io::Error {
     io::ErrorKind::Interrupted.into()
 }
 
-/// Goes through the folders and asks the rules. Changes nothing, and blocks for long.
+/// Goes through the folders, asks the rules, and then the language model if it is there and
+/// `read`. Changes nothing, and blocks for long.
 fn look_through(
     drive: &organizer::Found,
     places: &[PathBuf],
     inside: bool,
     ops: &ops::Ops,
     home: &Path,
+    read: bool,
     going: &Going,
 ) -> io::Result<Found> {
     let kept = ops::Sorting::open(ops)?;
@@ -138,13 +142,18 @@ fn look_through(
         now,
         seen: &going.seen,
     };
-    let picks = rules.picks(&d, &groups, &going.stop)?;
+    let mut picks = rules.picks(&d, &groups, &going.stop)?;
+    let silent = match read {
+        true => suggest::add(&d, &cats, &groups, &mut picks, &worker, going)?,
+        false => None,
+    };
     Ok(Found {
         at: now,
         cats,
         groups,
         picks,
         skipped,
+        silent,
     })
 }
 
@@ -201,7 +210,12 @@ fn lines(
         let one = &mut all[i];
         one.goes = Goes::To(place.category, folder);
         match fate {
-            Fate::Moves(m) => (one.can, one.on, one.moves) = (true, true, m),
+            Fate::Moves(m) => {
+                // How good the language model is isn't known yet, so the user has to say yes.
+                let guess = matches!(&found.picks[i], Pick::To(_, Reason::Contents))
+                    && !to.contains_key(&one.path);
+                (one.can, one.on, one.moves) = (true, !guess, m);
+            }
             Fate::Twice(m) => {
                 (one.can, one.moves) = (true, m);
                 one.why = "Another file in this list has the same name. Only one can go".into();
@@ -263,10 +277,10 @@ fn rule_for(path: &Path, folder: PathBuf) -> KeptRule {
 
 /// Shared with the thread that looks through the files.
 #[derive(Default)]
-struct Going {
-    stop: AtomicBool,
-    seen: AtomicUsize,
-    all: AtomicUsize,
+pub struct Going {
+    pub stop: AtomicBool,
+    pub seen: AtomicUsize,
+    pub all: AtomicUsize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -849,10 +863,12 @@ impl Win {
         self.watch(going.clone(), round, "Looked at");
         let (drive, home) = (self.known.borrow().drive.clone(), glib::home_dir());
         let (quick, w) = (app.quick.clone(), Rc::downgrade(self));
+        // Labels are there to judge it by, so it has no say in which files are asked about.
+        let read = !label::on();
         glib::spawn_future_local(async move {
             let work = gio::spawn_blocking(move || {
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
-                look_through(&drive, &places, inside, &ops?, &home, &going)
+                look_through(&drive, &places, inside, &ops?, &home, read, &going)
             });
             let done = work.await;
             let Some(w) = w.upgrade().filter(|w| w.round.get() == round) else {
@@ -926,10 +942,18 @@ impl Win {
     fn show(self: &Rc<Self>, found: &Found, ones: Vec<One>) {
         let time = glib::DateTime::from_unix_local(found.at);
         let time = time.and_then(|t| t.format("%H:%M")).unwrap_or_default();
-        self.made.set_text(&match ones.is_empty() {
+        let mut made = match ones.is_empty() {
             true => "There is nothing to sort in these folders".into(),
             false => format!("As the files were at {time}. Nothing has been moved yet."),
-        });
+        };
+        let by_text = |p: &Pick| matches!(p, Pick::To(_, Reason::Contents));
+        if found.picks.iter().any(by_text) {
+            made += "\nWhat the language model suggests is marked “experimental” and has no tick.";
+        }
+        if let Some(why) = &found.silent {
+            made += &format!("\n{why}");
+        }
+        self.made.set_text(&made);
         if self.pages.visible_child_name().as_deref() != Some("review") {
             self.page("review");
         }
@@ -1556,6 +1580,7 @@ fn choices_of_the_user_count_more() {
         groups,
         picks: vec![docs(), docs(), docs(), Pick::NotSure(Note::NoRule), docs()],
         skipped: vec![("in/x.part".into(), "is not finished".into())],
+        silent: None,
     };
     let see = |to: &[(&str, usize)], ticks: &[(&str, bool)]| {
         let to = to.iter().map(|(p, c)| {

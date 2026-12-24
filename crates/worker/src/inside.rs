@@ -22,7 +22,12 @@ pub type Answer = Result<(Vec<u8>, bool), String>;
 /// Returns the exit code.
 pub fn serve(most: u64, job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
     // Without a word: then the other side knows that nothing was read.
-    if lock().is_err() {
+    let limits = Limits {
+        memory: MOST_MEMORY,
+        seconds: super::MOST_TIME.as_secs(),
+        kept: 0,
+    };
+    if lock(&limits).is_err() {
         return 3;
     }
     // The usual message about a panic asks for the number of the thread, which the filter forbids.
@@ -53,28 +58,44 @@ pub fn serve(most: u64, job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
     u8::from(run().is_err())
 }
 
+/// What a program in its box may use.
+pub struct Limits {
+    /// Bytes.
+    pub memory: u64,
+    /// Of computing, altogether.
+    pub seconds: u64,
+    /// So many files, opened directly after `close_from(3)`, stay open and can be read.
+    pub kept: u32,
+}
+
+/// Closes this descriptor and all above it. Only for what was left open by the program that
+/// started this one: nothing here may own them.
+#[allow(unsafe_code)]
+pub fn close_from(first: u32) -> io::Result<()> {
+    // SAFETY: takes three numbers. The caller sees to it that no value owns one of them.
+    match unsafe { libc::syscall(libc::SYS_close_range, first, libc::c_uint::MAX, 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// From here on: no opening of files, no network, no other programs or processes, no new code
 /// in memory. Each layer holds by itself, also when bubblewrap around it should have a hole.
-#[allow(unsafe_code)]
-fn lock() -> Result<(), Box<dyn std::error::Error>> {
-    // SAFETY: takes three numbers. Nothing in this program owns a descriptor above 2 yet; what
-    // is there was left open by the program that started it.
-    if unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+pub fn lock(limits: &Limits) -> Result<(), Box<dyn std::error::Error>> {
+    let first = 3 + limits.kept;
+    close_from(first)?;
     // No rule follows, so nothing at all can be opened. Kernels without Landlock do without:
     // the filter below does not let `open` through either.
     Ruleset::default()
         .handle_access(AccessFs::from_all(ABI::V1))?
         .create()?
         .restrict_self()?;
-    let seconds = super::MOST_TIME.as_secs();
     for (what, most) in [
-        (Resource::As, MOST_MEMORY),
-        (Resource::Cpu, seconds),
+        (Resource::As, limits.memory),
+        (Resource::Cpu, limits.seconds),
         (Resource::Core, 0),
         (Resource::Fsize, 0),
-        (Resource::Nofile, 3),
+        (Resource::Nofile, first.into()),
     ] {
         let most = Some(most);
         setrlimit(
@@ -86,12 +107,13 @@ fn lock() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     rustix::thread::set_no_new_privs(true)?;
-    apply_filter(&filter()?)?;
+    apply_filter(&filter(limits.kept > 0)?)?;
     Ok(())
 }
 
 /// The calls that reading, computing and answering need. Any other ends the program at once.
-fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
+/// `files`: also what a file that stays open needs.
+fn filter(files: bool) -> Result<BpfProgram, seccompiler::BackendError> {
     let free = [
         libc::SYS_read,
         libc::SYS_readv,
@@ -112,6 +134,9 @@ fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
         libc::SYS_exit_group,
     ];
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = free.map(|c| (c, vec![])).into();
+    if files {
+        rules.extend([libc::SYS_pread64, libc::SYS_close].map(|c| (c, vec![])));
+    }
     // Memory yes, but none that can be run as a program.
     for call in [libc::SYS_mmap, libc::SYS_mprotect] {
         let exec = SeccompCmpOp::MaskedEq(libc::PROT_EXEC as u64);

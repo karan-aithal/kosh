@@ -27,6 +27,7 @@ mod share;
 mod sidebar;
 mod sides;
 mod sorting;
+mod suggest;
 mod thumbs;
 mod trash;
 

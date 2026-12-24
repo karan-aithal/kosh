@@ -33,7 +33,7 @@ fn now() -> MutexGuard<'static, Now> {
     NOW.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     model::folder(&data_dir().join("models"))
 }
 
@@ -119,13 +119,15 @@ pub fn open(app: &Rc<App>) {
     };
     words("Language model for sorting", "state-title");
     words(
-        "It will suggest folders for documents that the rules can't place. It works on this \
+        "It suggests folders for documents that the rules can't place. It works on this \
          computer: nothing about your files is sent anywhere, and after the download it needs \
          no internet.",
         "body",
     );
     words(
-        "Sorting does not use it yet. That comes in a later version.",
+        "This is an experiment: how often it is right has not been measured yet. Its suggestions \
+         are marked and have no tick until you set one. Without the model, sorting goes by rules \
+         only.",
         "heading",
     );
     let grid = gtk::Grid::builder()

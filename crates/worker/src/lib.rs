@@ -4,8 +4,10 @@
 //! library and nothing else, no other file, no network, no other process. The file arrives open,
 //! as its input. Before it looks at the file the worker gives up everything it does not need
 //! (`inside`). What it answers is not trusted either.
+//!
+//! The box and the lock are also used by the helper that suggests folders, see `classify`.
 mod inside;
-pub use inside::{serve, Answer};
+pub use inside::{close_from, lock, serve, Answer, Limits};
 
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
@@ -133,8 +135,8 @@ pub fn beside() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name("worker"))
 }
 
-/// Ends with the worker, however `ask` ends.
-struct Ended(Child);
+/// A program in its box. It ends when this is dropped.
+pub struct Ended(pub Child);
 impl Drop for Ended {
     fn drop(&mut self) {
         // Bubblewrap takes what is inside with it.
@@ -161,7 +163,7 @@ pub fn ask(
         return Err(Trouble::Refused("is not a regular file".into()));
     }
     let end = Instant::now() + time;
-    let mut child = command(worker, job)?
+    let mut child = boxed(worker, &[], job)?
         .stdin(file)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -218,11 +220,12 @@ pub fn ask(
     }
 }
 
-/// Bubblewrap with an empty world in which there is only the worker and what it is linked to.
-fn command(worker: &Path, job: &[String]) -> Result<Command, Trouble> {
+/// Bubblewrap with an empty world in which there is only this program, what it is linked to, and
+/// these files, for reading only and with other names.
+pub fn boxed(program: &Path, files: &[(&Path, &str)], job: &[String]) -> Result<Command, Trouble> {
     let missing = |what: &str| Trouble::NoSandbox(format!("{what} was not found"));
-    if !worker.is_file() {
-        return Err(missing("the program that reads documents"));
+    if !program.is_file() {
+        return Err(missing("a part of this program"));
     }
     // This program uses the same C library, so its own memory map says where it is.
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
@@ -245,7 +248,10 @@ fn command(worker: &Path, job: &[String]) -> Result<Command, Trouble> {
         c.arg("--ro-bind-try").arg(&lib).arg(&lib);
     }
     c.args(["--ro-bind", loader, loader]);
-    c.arg("--ro-bind").arg(worker).arg("/worker");
+    c.arg("--ro-bind").arg(program).arg("/worker");
+    for (from, to) in files {
+        c.arg("--ro-bind").arg(from).arg(to);
+    }
     c.args(["--remount-ro", "/", "--", "/worker"]).args(job);
     Ok(c)
 }

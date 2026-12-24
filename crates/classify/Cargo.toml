@@ -7,5 +7,15 @@ publish = false
 [dependencies]
 rustix = { workspace = true, features = ["time"] }
 sha2 = "0.10"
+# The sandbox around the helper.
+worker = { path = "../worker" }
+# Only for the helper program: cuts a text into the pieces the model knows. Without its defaults,
+# which are progress bars, downloads and a library in C.
+tokenizers = { version = "=0.23.1", default-features = false, features = ["fancy-regex"] }
+serde_json = "1"
+[[test]]
+name = "helper"
+# Its own `main`: the same program plays the attacker inside the sandbox.
+harness = false
 [lints]
 workspace = true

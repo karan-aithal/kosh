@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07 are done.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07 and P4-09 to P4-11 are done.
 
 | Task | State |
 |---|---|
@@ -58,6 +58,7 @@
 | P4-08 | the tool is done, see "Sorting: the labelled sample (P4-08)" at the end. The owner still has to label about 300 files; only then is there a baseline |
 | P4-09 | first choice made, see "Sorting: engine and model (P4-09)" at the end. It is only final when it has been measured on the owner's sample |
 | P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
+| P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -778,7 +779,7 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 
 2026-12-25. The GitHub check of 282ee83 passed. That of fd41760 had failed only because Rust 1.101 is stricter about one old line.
 
-- New crate `classify`, module `model`. Window: menu, "Language model for sorting" (`app/src/language.rs`). It shows source, size, licence and folder before anything is fetched, and says plainly that sorting does not use the model yet.
+- New crate `classify`, module `model`. Window: menu, "Language model for sorting" (`app/src/language.rs`). It shows source, size, licence and folder before anything is fetched, and said plainly that sorting did not use the model yet (since P4-11 it does).
 - Nothing is fetched without the button. The system's `curl` does it (https only, also after a redirect; without the user's `curl` settings), so there are no new libraries and Ubuntu keeps the encryption up to date. **For P7: the package has to depend on `curl`**; without it the window says how to install it.
 - Revision, sizes and SHA-256 are in the source. Until the sum is right a file is called `.part`. A wrong or longer one is thrown away. A broken or stopped download goes on where it was, also after a restart; what was there before is summed again. If the server can't go on in the middle it starts over.
 - The download goes on when the window is closed and ends with the program. Only one at a time (a lock file). 200 MB stay free on the drive.
@@ -787,3 +788,22 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Tests: `classify/src/model/tests.rs`, against a small server that cuts off, alters, sends too much or too little, stalls, refuses, and leads to a file of this computer. Ten protections switched off one at a time, nine were noticed; the tenth (`--proto-redir`) is a second lock, `--proto` stops the same.
 - Tried in the window in the sandbox with the real model: stop, go on, quit in the middle (no `curl` was left), finish with the window closed, both sums right, opened without internet, deleted.
 - Not tested: a proxy, a full drive for real, a screen reader, an Ubuntu without `curl`.
+
+## Sorting: the helper (P4-11)
+
+2026-12-25. The GitHub check of 48808f5 passed.
+
+- New program `classify` beside the app. It runs in the same box as the worker (`worker::boxed`, `worker::lock`): no network, no file but the two of the model, no other program, one thread, 1 GB of memory, lowest priority. **For P7: the package has to contain `classify` beside `app` and `worker`.**
+- It is told what the folders are for, then the text of one file at a time. It answers with eight bytes: the number of a folder and a score. `accept` throws away whatever is no such folder or no sensible score. All words on the screen are ours.
+- It runs only while files are looked through, so there is nothing to unload after a minute. Not built: a pause on battery. ponytail: the model takes fractions of a second; to be added if a heavier one comes.
+- Joined in by `app/src/suggest.rs`; `organizer` does not know `classify`. Asked are only documents that the rules know at most as "a document", and unknown files that look like text. Not asked: files that are already below a folder for documents, and files without readable text (by its name alone it was wrong nearly every second time). Folders for pictures, music and so on are no choice. With fewer than two folders nothing is asked.
+- The text comes from the worker, at most 2,000 bytes, of which 128 pieces count.
+- Cut-off: 0.25 alike and 0.07 ahead of the next folder. **Provisional**: chosen on the 92 made-up files of P4-09, where it gives 50 suggestions, 48 of them right. The same files served for choosing, so this is no measured quality. P4-12 sets both from the owner's labels.
+- In the review its suggestions say "Judged by its text (experimental)" and have no tick. Unsure ones stay as the rules had them: with a folder for documents they go there, ticked, as before.
+- If it breaks off, the next file gets a new one, three times at most. If it can't help (damaged model, no sandbox) the review says why and goes by rules. A wrong sum of the model is not looked for when loading.
+- While labelling (`--label`) it is not asked, so that it has no influence on the sample. `--label-report` now shows rules alone, with the model, and what the model chose itself.
+- New libraries: `tokenizers` 0.23.1 with 51 others, none younger than 14 days, and no library in C. `cargo deny` has no complaint. They are only in `classify`, not in the app.
+- Tests: `classify/tests/helper.rs`, with a tiny model made there: right choices, hostile texts (orders, fake JSON, markup, direction marks, 1 MB of one word, names such as `..`, `c0`, `none`), eight attempts to break out, lies, too slow, not listening, damaged models. Twelve protections switched off one at a time, eleven were noticed; the twelfth protected nothing and was taken out.
+- Seen from outside with the real model: one thread, no rights, no traffic on its network, open are two pipes, `/dev/null` and the model. 577 MB of memory at most.
+- Tried in the window in a sandbox with 58 demo files, without internet: suggestions, moving 24 ticked files, without a model, with a damaged one, the report.
+- Not tested: real files of the owner, PDF and Office files on this way (only text files), other drives than ext4, very many documents, a screen reader. The three tests of `listing` that need more inotify instances still fail on this computer.

@@ -1,13 +1,15 @@
 //! For measuring how good suggestions are: asks the owner where files belong, one at a time and
 //! without showing what the program thinks. Only with `--label`. Moves nothing. The answers stay
-//! in one file beside the settings; `--label-report` compares the rules with them.
+//! in one file beside the settings; `--label-report` compares the rules with them, and the
+//! language model.
 use crate::{
-    data_dir, find::number, look, open as launch, props, rules, sorting::category, unix_now, App,
+    data_dir, find::number, language, look, open as launch, props, review::Going, rules,
+    sorting::category, suggest, unix_now, App,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 use organizer::{
     sample::{draw, labels, needs_reading, truth, Label, Score},
-    visible, Category, Drive, Found, Item, Note, Own, Pick, Rules,
+    visible, Category, Drive, Found, Item, Note, Own, Pick, Reason, Rules,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -296,7 +298,7 @@ fn show(
     win.present();
 }
 
-/// How good the rules alone are, for the terminal.
+/// How good the rules alone are, and with the language model, for the terminal.
 pub fn report() -> glib::ExitCode {
     match compare() {
         Ok(text) => {
@@ -318,11 +320,14 @@ fn compare() -> io::Result<String> {
     let (ops, _) = ops::Ops::open(&data_dir().join("journal.db"), ops::TrashCfg::for_user())?;
     let kept = ops::Sorting::open(&ops)?;
     let mut out = format!(
-        "{} files labelled. Suggestions by rules alone:\n",
+        "{} files labelled. By folder, suggestions by rules alone:\n",
         all.len()
     );
     // For tuning, the held back third, and those that have to be read.
     let mut sums = [Score::default(); 4];
+    let mut with_model = sums;
+    let mut its_own = Score::default();
+    let model = classify::model::stand(&language::folder()) == classify::model::Stand::Ready;
     let mut drives: Vec<_> = all.iter().map(|l| &l.drive).collect();
     drives.sort();
     drives.dedup();
@@ -348,19 +353,27 @@ fn compare() -> io::Result<String> {
             seen: &AtomicUsize::new(0),
         };
         let groups: Vec<_> = mine.iter().map(|l| vec![l.item.clone()]).collect();
-        let picks = rules.picks(&Drive::open(&d.path)?, &groups, &AtomicBool::new(false))?;
+        let on = Drive::open(&d.path)?;
+        let picks = rules.picks(&on, &groups, &AtomicBool::new(false))?;
+        let mut better = picks.clone();
+        let silent = suggest::add(&on, &cats, &groups, &mut better, &worker, &Going::default())?;
         let base = home.strip_prefix(&d.path).unwrap_or(Path::new(""));
         let mut by = vec![Score::default(); cats.len()];
         let mut lost = 0;
-        for (l, p) in mine.iter().zip(&picks) {
+        for ((l, p), b) in mine.iter().zip(&picks).zip(&better) {
             let gone = matches!(p, Pick::NotSure(Note::Changed | Note::Unread(_)));
             let Some(truth) = truth(l, &cats).filter(|_| !gone) else {
                 lost += 1;
                 continue;
             };
             let kind = if needs_reading(p) { 2 } else { 3 };
-            sums[usize::from(l.held_back())].count(truth, p);
-            sums[kind].count(truth, p);
+            for i in [usize::from(l.held_back()), kind] {
+                sums[i].count(truth, p);
+                with_model[i].count(truth, b);
+            }
+            if matches!(b, Pick::To(_, Reason::Contents)) {
+                its_own.count(truth, b);
+            }
             if let Pick::To(place, _) = p {
                 by[place.category].count(truth, p);
             }
@@ -373,6 +386,7 @@ fn compare() -> io::Result<String> {
                 s.suggested, s.right
             );
         }
+        out += &silent.map_or(String::new(), |why| format!("  {why}\n"));
         if lost > 0 {
             out +=
                 &format!("  left out: {lost}, moved, changed, or their folder is no choice now\n");
@@ -384,9 +398,20 @@ fn compare() -> io::Result<String> {
         "Have to be read",
         "Known by kind",
     ];
-    out.push('\n');
-    for (name, s) in names.iter().zip(sums) {
-        out += &format!("{name}: {}\n", s.text());
+    let mut table = |title: &str, sums: [Score; 4]| {
+        out += &format!("\n{title}\n");
+        for (name, s) in names.iter().zip(sums) {
+            out += &format!("  {name}: {}\n", s.text());
+        }
+    };
+    table("By rules alone:", sums);
+    match model {
+        true => {
+            table("With the language model:", with_model);
+            let (right, all) = (its_own.right, its_own.suggested);
+            out += &format!("  Chosen by the model itself: {all}, {right} of these right\n");
+        }
+        false => out += "\nThe language model is not here, so it was not asked.\n",
     }
     Ok(out.trim_end().into())
 }
