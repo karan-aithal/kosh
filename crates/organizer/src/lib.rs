@@ -12,9 +12,13 @@
 //! in between leaves one file with two names, never a lost file.
 //!
 //! There is deliberately no copy-and-delete fallback and no plain `rename`.
+mod drives;
+mod scan;
+pub use drives::{drives, Found, Kind};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
+pub use scan::{in_use, How, Item, Scan, Why};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
@@ -98,6 +102,69 @@ impl Drive {
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
         )?)
+    }
+
+    /// Tries on small files of its own in `folder` whether a move here is safe: it arrives, and it
+    /// never replaces anything. Leaves nothing behind.
+    pub fn probe(&self, folder: &Path) -> io::Result<()> {
+        let at = self.dir(folder)?;
+        let mut n = 0;
+        let name = loop {
+            let name = format!(".fm-probe-{}-{n}", std::process::id());
+            match fs::mkdirat(&at, &name, Mode::from_raw_mode(0o700)) {
+                Ok(()) => break name,
+                Err(Errno::EXIST) if n < 1000 => n += 1,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let own = folder.join(&name);
+        let tried = self.try_moves(&own);
+        // Only what was made here, by name.
+        let cleaned = self.dir(&own).and_then(|d| {
+            for f in ["a", "b", "c"] {
+                match fs::unlinkat(&d, f, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(fs::unlinkat(&at, &name, AtFlags::REMOVEDIR)?)
+        });
+        tried.and(cleaned)
+    }
+
+    fn try_moves(&self, own: &Path) -> io::Result<()> {
+        let d = self.dir(own)?;
+        for name in ["a", "b"] {
+            let new = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+            let f = fs::openat(&d, name, new, Mode::from_raw_mode(0o600))?;
+            File::from(f).write_all(name.as_bytes())?;
+        }
+        let to_c = |name: &str| {
+            let st = fs::statat(&d, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let m = Move {
+                from: own.join(name),
+                to: own.join("c"),
+                ino: st.st_ino,
+                size: st.st_size,
+                mtime: st.st_mtime,
+            };
+            self.rename(&m, false, || Ok(()))
+        };
+        // Nothing if it is not there.
+        let holds = |name: &str| {
+            let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match fs::openat(&d, name, how, Mode::empty()) {
+                Ok(f) => io::read_to_string(File::from(f)),
+                Err(Errno::NOENT) => Ok(String::new()),
+                Err(e) => Err(e.into()),
+            }
+        };
+        to_c("a")?;
+        let refused = to_c("b").is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists);
+        match refused && [holds("a")?, holds("b")?, holds("c")?] == ["", "b", "a"] {
+            true => Ok(()),
+            false => Err(io::Error::other("this drive does not move files safely")),
+        }
     }
 
     fn make_dirs(&self, rel: &Path) -> io::Result<OwnedFd> {

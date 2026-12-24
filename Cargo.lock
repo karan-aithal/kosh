@@ -1104,6 +1104,7 @@ dependencies = [
 name = "organizer"
 version = "0.0.1"
 dependencies = [
+ "listing",
  "rustix",
 ]
 

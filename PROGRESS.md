@@ -1,12 +1,12 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the owner's go-ahead for phase 4. All tasks of phase 3 are written; its gate is open only for what waits for the end, see "Phase 3 gate".
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-03 and P4-05, categories and built-in rules. P4-01 is done, P4-02 except for its window.
 
 | Task | State |
 |---|---|
 | P0-01, 02, 03 | done |
 | P0-04 | X11 done; Wayland and Cairo on Wayland not measured |
-| P0-05 | organizer tests pass on ext4 only; other drives need the owner's permission |
+| P0-05 | organizer tests pass on ext4 and on NTFS (`ntfs-3g`, on an image in a file), the one with a second drive too. Not run on the owner's own drives, that needs permission |
 | P0-06 | done: all 7 sandbox checks PASS on this machine |
 | P0-07 | blocked: `openssh-server` is not installed (needed before phase 3) |
 | P0-08 | CI file and `deny.toml` in place, never run; action tags not pinned yet |
@@ -48,6 +48,8 @@
 | P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
 | P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; moving and permissions too, in the two sections named after them |
 | P3-14 | done, see "Between servers (P3-14)" at the end |
+| P4-01 | done, see "Sorting: drives and files (P4-01, P4-02)" at the end. The probe has not run on the owner's drives |
+| P4-02 | the rules are done, the same section; choosing folders in a window comes with P4-06 |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -647,3 +649,17 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - **Found and fixed, searching:** if a program on the server ended before it had read what it was told, that was taken for a lost connection, by chance. This also was the failure of the check of P3-14 on GitHub. Its answer and exit code count now.
 - **`~/.ssh`:** in that session (with a folder made for it) settings and keys stayed the same to the byte, `known_hosts` got one line for each server that was trusted. The program itself writes nothing there, only `ssh` does.
 - To try a bad line without rights: `unshare -rn`, then `tc qdisc add dev lo root netem delay 150ms loss 2%`, then `unshare -U --map-user=1000 --map-group=1000` for everything else.
+
+## Sorting: drives and files (P4-01, P4-02)
+- In the crate `organizer`, nothing in the window yet.
+- **Drives** (`drives.rs`): from `/proc/self/mountinfo`, known by their UUID. Left out: read-only, networks, pretended drives, `/boot`, parts of a drive mounted elsewhere, drives without a UUID. ext4 and NTFS by `ntfs-3g` count as tested. All others, also FAT, exFAT, btrfs, xfs and the newer `ntfs3`, are listed as `Untested`, and the window must not offer sorting on them.
+- **Probe** (`Drive::probe`): in a hidden folder of its own, two small files, one safe move, one that has to be refused. It removes only those, by name. It has to run in the folder that will be sorted, because the top of a system drive can't be written to.
+- **What is offered:** on a drive with the system or the home folder only Downloads, Pictures and so on, never the whole drive. Elsewhere the drive and the folders at its top.
+- **What is never proposed** (`scan.rs`): the list of `ai-sorting.md`. Hidden files and links are not mentioned at all; everything else that stays is listed with a reason. Folders inside are only looked through if asked for.
+- A project counts for everything below it, also if a folder in the middle of it is chosen. Only the home folder is exempt, because editors put `.vscode` there.
+- Files that belong together form a group that moves as a whole or not at all: parts of an archive, subtitles with their film, `.xmp`, `.aae` and `.thm` with their photo. A web page with a folder of its own stays, because only files are moved.
+- `organizer` now uses `listing`, for the kinds of files by name.
+- Known limits: files open in programs of other users are not seen; a folder of a program is known by its name, by a few files of known libraries, or by a `.dll` in it.
+- Tests: `crates/organizer/tests/scan.rs` and `from_the_table_of_mounts`, on tmpfs, ext4 and NTFS. Seven protections were switched off one at a time, and each time a test failed. On this computer the list shows the right four drives (read only, nothing was tried on them).
+- To test on NTFS without rights and without a real drive: `mkntfs -F -Q` on a file, mounted with `ntfs-3g` in a user namespace that has a range of ids (`newuidmap`, `newgidmap`). With a single id the driver ends at `setgroups`.
+- Not tested: FAT, exFAT, btrfs, xfs, LVM, encrypted drives, very large folders.

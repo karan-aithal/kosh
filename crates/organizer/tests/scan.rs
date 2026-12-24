@@ -1,0 +1,247 @@
+//! What may be proposed for sorting, and what is never touched.
+use organizer::{in_use, Drive, Found, How, Kind, Scan, Why};
+use std::{
+    collections::HashSet,
+    fs,
+    os::unix::fs::{symlink, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::AtomicBool,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+struct Tmp(PathBuf);
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Tmp {
+    fn new(n: &str) -> Tmp {
+        let p = std::env::temp_dir().join(format!("scan-{n}-{}", std::process::id()));
+        fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+    /// A file that was last changed so many seconds ago.
+    fn file(&self, name: &str, ago: u64) {
+        let p = self.0.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let f = fs::File::create(p).unwrap();
+        let then = SystemTime::now() - Duration::from_secs(ago);
+        f.set_modified(then).unwrap();
+    }
+    fn files(&self, names: &str) {
+        names.split(' ').for_each(|n| self.file(n, 9999));
+    }
+    fn scan(&self, folder: &str, inside: bool, home: Option<&str>) -> Result<Scan, String> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let how = How {
+            inside,
+            home: home.map(Path::new),
+            now: now.as_secs() as i64,
+            in_use: &in_use(&self.0),
+        };
+        let d = Drive::open(&self.0).unwrap();
+        let r = d.scan(Path::new(folder), &how, &AtomicBool::new(false));
+        r.map_err(|e| e.to_string())
+    }
+}
+
+/// Groups with a plus between their files.
+fn groups(s: &Scan) -> Vec<String> {
+    let name = |i: &organizer::Item| i.path.display().to_string();
+    let one = |g: &Vec<organizer::Item>| g.iter().map(name).collect::<Vec<_>>().join("+");
+    let mut all: Vec<_> = s.groups.iter().map(one).collect();
+    all.sort();
+    all
+}
+fn why(s: &Scan) -> Vec<(String, Why)> {
+    let one = |(p, w): &(PathBuf, Why)| (p.display().to_string(), *w);
+    let mut all: Vec<_> = s.skipped.iter().map(one).collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
+}
+
+#[test]
+fn only_what_is_finished_and_ours() {
+    let t = Tmp::new("ours");
+    t.files("D/a.pdf D/.hidden D/b.iso.crdownload D/c.zip D/c.zip.part D/d.tmp D/sub/in.txt");
+    t.files("D/open.txt D/page.html D/page_files/x.png D/other.html D/sub/.git/x D/noext");
+    t.file("D/new.txt", 5);
+    symlink("a.pdf", t.0.join("D/link.pdf")).unwrap();
+    symlink(".", t.0.join("D/loop")).unwrap();
+    let made = Command::new("mkfifo").arg(t.0.join("D/pipe")).status();
+    assert!(made.unwrap().success());
+    let open = fs::File::open(t.0.join("D/open.txt")).unwrap();
+    let mut other = Command::new("sleep").arg("60").stdin(open).spawn().unwrap();
+    let s = t.scan("D", false, None);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    let s = s.unwrap();
+    assert_eq!(groups(&s), ["D/a.pdf", "D/noext", "D/other.html"]);
+    let want = [
+        ("D/b.iso.crdownload", Why::Unfinished),
+        ("D/c.zip", Why::Unfinished),
+        ("D/c.zip.part", Why::Unfinished),
+        ("D/d.tmp", Why::Unfinished),
+        ("D/new.txt", Why::JustChanged),
+        ("D/open.txt", Why::InUse),
+        ("D/page.html", Why::HasFolder),
+    ];
+    assert_eq!(why(&s), want.map(|(p, w)| (p.to_string(), w)));
+}
+
+#[test]
+fn what_belongs_together_stays_together() {
+    let t = Tmp::new("together");
+    t.files("film.mkv film.en.srt film.srt film.jpg Film2.MKV film2.sub lone.srt");
+    t.files("p.jpg p.jpg.xmp p.cr2 q.heic q.aae r.jpg r.mp4");
+    t.files("a.part1.rar a.part02.rar b.rar b.r00 b.r01 c.7z.001 c.7z.002 d.zip d.z01 e.zip e.rar");
+    let s = t.scan("", false, None).unwrap();
+    let want = [
+        "Film2.MKV+film2.sub",
+        "a.part02.rar+a.part1.rar",
+        "b.r00+b.r01+b.rar",
+        "c.7z.001+c.7z.002",
+        "d.z01+d.zip",
+        "e.rar",
+        "e.zip",
+        "film.en.srt+film.mkv+film.srt",
+        "film.jpg",
+        "lone.srt",
+        "p.cr2+p.jpg+p.jpg.xmp",
+        "q.aae+q.heic",
+        "r.jpg",
+        "r.mp4",
+    ];
+    assert_eq!(groups(&s), want);
+    // One of them can't move, so none does.
+    t.file("b.r01", 3);
+    let s = t.scan("", false, None).unwrap();
+    assert!(!groups(&s).iter().any(|g| g.contains("b.r")));
+    let want = [
+        ("b.r00", Why::Together),
+        ("b.r01", Why::JustChanged),
+        ("b.rar", Why::Together),
+    ];
+    assert_eq!(why(&s), want.map(|(p, w)| (p.to_string(), w)));
+}
+
+#[test]
+fn projects_and_libraries_are_left_alone() {
+    let t = Tmp::new("projects");
+    t.files("ok/a.txt ok/deep/b.txt ok/.dot/c.txt");
+    let projects = "git/.git/HEAD rust/Cargo.toml js/package.json py/pyproject.toml go/go.mod \
+        cmake/CMakeLists.txt make/Makefile vs/x.sln idea/.idea/x code/.vscode/x";
+    let top = |f: &str| format!("ok/{}", f.split('/').next().unwrap());
+    for f in projects.split_whitespace() {
+        t.files(&format!("ok/{f} {}/in/note.txt", top(f)));
+    }
+    let libraries = "Steam/x steamlibrary/x cal/metadata.db vm/w.vbox P.photoslibrary/x prog/y.dll";
+    for f in libraries.split(' ') {
+        t.files(&format!("ok/{f}"));
+    }
+    t.file("ok/Program Files/x", 9999);
+    let s = t.scan("ok", true, None).unwrap();
+    assert_eq!(groups(&s), ["ok/a.txt", "ok/deep/b.txt"]);
+    let of = |w| s.skipped.iter().filter(|x| x.1 == w).count();
+    assert_eq!((of(Why::Project), of(Why::Library)), (10, 7));
+    assert_eq!(s.skipped.len(), 17);
+    // Chosen by hand, at the project or below it.
+    for f in projects.split_whitespace() {
+        for p in [top(f), format!("{}/in", top(f))] {
+            let e = t.scan(&p, false, None).unwrap_err();
+            assert_eq!(e, format!("{} belongs to a project", top(f)));
+        }
+    }
+    let e = t.scan("ok/Steam", false, None).unwrap_err();
+    assert!(e.contains("a program or a library"), "{e}");
+    let e = t.scan("ok/.dot", false, None).unwrap_err();
+    assert!(e.contains("is hidden"), "{e}");
+    // Settings of an editor in the home folder don't make a project of everything in it.
+    t.files("ok/.vscode/x");
+    assert!(t.scan("ok/deep", false, None).is_err());
+    let s = t.scan("ok/deep", false, Some("ok")).unwrap();
+    assert_eq!(groups(&s), ["ok/deep/b.txt"]);
+    assert!(t.scan("ok", false, Some("ok")).is_err());
+}
+
+#[test]
+fn never_out_of_the_drive() {
+    let (t, out) = (Tmp::new("in"), Tmp::new("out"));
+    out.files("secret.txt");
+    t.files("a.txt");
+    symlink(&out.0, t.0.join("away")).unwrap();
+    for bad in ["away", "../", "/etc", "none", "a.txt"] {
+        assert!(t.scan(bad, true, None).is_err(), "{bad}");
+    }
+    let s = t.scan("", true, None).unwrap();
+    assert_eq!((groups(&s), s.skipped.len()), (vec!["a.txt".into()], 0));
+    // Root may do everything, and the checks on GitHub run as root.
+    if !rustix::process::getuid().is_root() {
+        t.files("shut/a.txt locked/b.txt");
+        let mode = |f, m| fs::set_permissions(t.0.join(f), fs::Permissions::from_mode(m)).unwrap();
+        mode("shut", 0o000);
+        mode("locked", 0o500);
+        let (s, one) = (t.scan("", true, None), t.scan("locked", false, None));
+        mode("shut", 0o700);
+        mode("locked", 0o700);
+        let left = ["locked", "shut"].map(|f| (f.to_string(), Why::NoPermission));
+        assert_eq!(why(&s.unwrap()), left);
+        assert!(one.unwrap_err().contains("can't be changed by you"));
+    }
+    let how = How {
+        inside: true,
+        home: None,
+        now: 0,
+        in_use: &HashSet::new(),
+    };
+    let d = Drive::open(&t.0).unwrap();
+    let stopped = d.scan(Path::new(""), &how, &AtomicBool::new(true));
+    assert!(stopped.is_err());
+}
+
+#[test]
+fn the_probe_leaves_nothing() {
+    let t = Tmp::new("probe");
+    t.files("d/keep");
+    let d = Drive::open(&t.0).unwrap();
+    d.probe(Path::new("")).unwrap();
+    d.probe(Path::new("d")).unwrap();
+    assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(t.0.join("d")).unwrap().count(), 1);
+    // A folder that has its name already is left alone.
+    let taken = format!(".fm-probe-{}-0/a", std::process::id());
+    t.files(&taken);
+    d.probe(Path::new("")).unwrap();
+    assert!(t.0.join(taken).exists());
+    assert!(d.probe(Path::new("none")).is_err());
+}
+
+#[test]
+fn folders_that_are_offered() {
+    let t = Tmp::new("offers");
+    t.files("me/Downloads/x me/Pictures/x me/.hid/x Steam/x Films/x top.txt");
+    symlink("Films", t.0.join("link")).unwrap();
+    let f = Found {
+        path: t.0.clone(),
+        uuid: "1".into(),
+        kind: Kind::Ext4,
+        system_name: "ext4".into(),
+    };
+    let names = |v: Vec<PathBuf>| -> Vec<_> { v.iter().map(|p| p.display().to_string()).collect() };
+    // A drive for files.
+    let elsewhere = Path::new("/none");
+    assert_eq!(
+        names(f.offers(elsewhere, &[]).unwrap()),
+        ["", "Films", "me"]
+    );
+    // With the home folder on it. One is gone, one is not set up, one is on another drive.
+    let home = t.0.join("me");
+    let mut usual = ["Pictures", "Downloads", "gone"]
+        .map(|n| home.join(n))
+        .to_vec();
+    usual.extend([home.clone(), "/none/Videos".into()]);
+    let offered = names(f.offers(&home, &usual).unwrap());
+    assert_eq!(offered, ["me/Downloads", "me/Pictures"]);
+}

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 publish = false
 [dependencies]
+listing = { path = "../listing" }
 rustix.workspace = true
 [lints]
 workspace = true
