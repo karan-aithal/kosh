@@ -49,7 +49,7 @@
 | P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; moving and permissions too, in the two sections named after them |
 | P3-14 | done, see "Between servers (P3-14)" at the end |
 | P4-01 | done, see "Sorting: drives and files (P4-01, P4-02)" at the end. The probe has not run on the owner's drives |
-| P4-02 | the rules are done, the same section; choosing folders in a window comes with P4-06 |
+| P4-02 | done, the same section; folders are chosen in the window of P4-06 |
 | P4-03 | done, see "Sorting: categories and built-in rules (P4-03, P4-05)" at the end |
 | P4-04 | done, see "Sorting: own rules (P4-04)" at the end |
 | P4-06 | done, see "Sorting: the review (P4-06)" at the end |
