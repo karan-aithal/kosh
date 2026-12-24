@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -840,3 +840,17 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Tests: `classify/src/ollama/tests.rs`, against a stand-in. Sixteen protections switched off one at a time; fifteen were noticed at once, the limit for the size of a reply after its test was sharpened. All suites pass in both builds, except the three of `listing` that need more inotify instances.
 - Tried in the window in a sandbox with the stand-in and 58 demo files: switch, choice of a model, with and without our own model, orders in a text, Ollama not running, closing during a slow answer.
 - Not tested: **this code with a real Ollama**, so nothing is known about how good or how fast its suggestions are. Also not: the report with Ollama on, real files, a screen reader.
+
+## Gate of phase 4
+
+2026-12-25, with bd56762. In a sandbox, with demo files only, nothing on the owner's drives. **Not passed yet: one of five points needs the owner's labels.**
+
+| Point | Result |
+|---|---|
+| Organizer tests on every supported drive format, with the cross-drive test | Passed on ext4 and on NTFS by `ntfs-3g` (an image in a file), also `tidy`, `crash` and `faults` of `ops`. One test failed on NTFS at first: it wanted permissions, which that driver does not keep, for the file of labels, which is in the home folder. The test was changed, not the program |
+| Hostile files end up in no unlisted folder | Passed. 37 files as in the plan (orders in names, texts and tags, fake JSON, 1 MB of one word, direction marks, markup, empty, names such as `..`, `c0`, `none`). All suggestions ticked and moved, once with our model (30 moved) and once also with a stand-in for Ollama that always obeys (33 moved): only into the five listed folders, no file changed, undo exact |
+| 95% right among suggestions, share of "Not sure" | **Open.** No file is labelled yet. Until then the language models stay marked experimental and without a tick, as P4-12 has it |
+| No network traffic while judging files | Passed. `strace` on the app and all its helpers: without Ollama no internet socket at all, with it only 127.0.0.1 and the port that was set. What is left is each sandbox setting up its own empty network |
+| Undo of 5,000 files is exact | Passed. `FM_TEST_MANY=5000` on ext4 and NTFS, and in the window on ext4: 5,000 moved, program closed, started again, Ctrl+Z; names, times, permissions and contents as before |
+
+Not tested: the owner's own drives, a real Ollama, real files. Formats other than these two stay switched off for sorting.
