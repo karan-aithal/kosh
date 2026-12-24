@@ -98,6 +98,7 @@ fn a_job_undoes_as_one_and_failures_can_be_retried() {
     assert!(src("d").exists() && !src("a").exists());
     ops.undo().unwrap();
     assert_eq!(tree(&d.join("src")).len(), 4);
+    drop((ops, q));
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -140,6 +141,7 @@ fn cancelled_folder_copy_leaves_nothing_and_pause_holds() {
     add(&q, Kind::Copy, &d.join("dst"), &items);
     go(&q, &mut ops);
     assert_eq!(tree(&d.join("dst")), tree(&d.join("src")));
+    drop((ops, q));
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -170,6 +172,7 @@ fn merge_does_not_duplicate_identical_files() {
         ["f/other", "f/other (copy)", "f/same", "f/sub/x"].map(PathBuf::from)
     );
     assert!(!d.join("src/f").exists());
+    drop((ops, q));
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -204,6 +207,7 @@ fn a_second_window_repairs_nothing_and_left_over_work_waits() {
     q.lock().unwrap().resume().unwrap();
     go(&q, &mut ops);
     assert!(d.join("dst/a (copy)").exists());
+    drop((ops, q));
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -288,8 +292,9 @@ fn killed_over_and_over_the_queue_still_finishes_exactly() {
         assert_eq!(tree(&d.join("dst")), src, "round {round}");
         assert_eq!(tree(&d.join("moved")), m, "round {round}");
         assert_eq!(tree(&d.join("m")).len(), 0, "round {round}");
-        let (_o, q, _) = open(&d);
+        let (ops, q, _) = open(&d);
         assert_eq!(q.lock().unwrap().status().unwrap(), Status::default());
+        drop((ops, q));
         fs::remove_dir_all(d).unwrap();
     }
     eprintln!("{kills} kills ({full:?} full run), {mid} mid-operation");

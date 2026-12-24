@@ -8,7 +8,7 @@
 use crate::{ctx_uid, io_err, remove_at};
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags},
+    fs::{self, AtFlags, FileType, Mode, OFlags},
     io::Errno,
 };
 use std::{
@@ -203,18 +203,18 @@ pub fn trash_at(cfg: &TrashCfg, dir: &impl AsFd, name: &OsStr, abs: &Path) -> io
         match made {
             Ok(fd) => {
                 std::fs::File::from(fd).write_all(text.as_bytes())?;
-                match fs::renameat_with(dir, name, &root.files, &t, RenameFlags::NOREPLACE) {
+                match crate::rename_noreplace(dir, name, &root.files, &t) {
                     Ok(()) => return Ok(root.path.join("files").join(t)),
-                    Err(Errno::EXIST) => {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         let _ = fs::unlinkat(&root.info, &info_name, AtFlags::empty());
                     }
                     Err(e) => {
                         let _ = fs::unlinkat(&root.info, &info_name, AtFlags::empty());
                         // Another part of the same drive: a rename cannot get there.
-                        return Err(if e == Errno::XDEV {
-                            none(e.into())
+                        return Err(if e.raw_os_error() == Some(Errno::XDEV.raw_os_error()) {
+                            none(e)
                         } else {
-                            e.into()
+                            e
                         });
                     }
                 }
@@ -251,7 +251,7 @@ pub(crate) fn drop_info(info: &OwnedFd, name: &OsStr) {
 /// Puts a trashed item back at `to_dir/to_name`. Never overwrites.
 pub fn restore(trashed: &Path, to_dir: &impl AsFd, to_name: &OsStr) -> io::Result<()> {
     let (files, name, info) = locate(trashed)?;
-    fs::renameat_with(&files, name, to_dir, to_name, RenameFlags::NOREPLACE)?;
+    crate::rename_noreplace(&files, name, to_dir, to_name)?;
     drop_info(&info, name);
     Ok(())
 }

@@ -711,3 +711,10 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - `ponytail`: after a changed rule everything is looked through again, pictures too. Asking only the rules again would be quicker.
 - Tests: `organizer/tests/review.rs` (tmpfs, ext4, NTFS, overlay), `choices_of_the_user_count_more` in `app`. Eight protections switched off one at a time, each was noticed. The window was tried with demo files, also with 10,000 suggestions by keyboard: ticks, a whole part, Home, End, page keys, sending all of them elsewhere.
 - Not tested: speed (end), a screen reader, thousands of real photos, drives of the owner. The probe of P4-01 does not run here; P4-07 has to run it before the first move.
+
+## Windows drives: ordinary actions failed (fixed 2026-12-24)
+
+- On NTFS with the driver `ntfs-3g`, copy, move, rename and trash all stopped with "Invalid argument". That driver does not know the system's "rename, but never replace". Nothing was lost, the actions just did not happen. Found while testing P4-07; the earlier tests on NTFS covered only sorting.
+- Now `rename_noreplace` (`ops/src/lib.rs`) has a second way, used by all of them. Files: a second name first, which the system refuses if it is taken, then the old name goes. A crash in between leaves both names, and the next start says so. Folders can't have two names: it looks whether the name is free, then renames. Should an empty folder of that name appear in that instant, it is replaced; one with something in it never is.
+- Tests on an NTFS image, in the sandbox: unit tests, `crash`, `faults`, `ops`, `queue`, `symlink` all pass. Three kinds of failure there were the tests' own: they deleted their folder while the database was open, used a name that NTFS can't hold, and need `/dev/shm` as a drive of its own.
+- Not tested: the owner's drives, FAT and exFAT (they can't give a file two names, so if their driver does not know the flag either, an action is refused), the newer `ntfs3` driver.

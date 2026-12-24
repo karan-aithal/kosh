@@ -158,14 +158,34 @@ fn kind(st: &Stat) -> FileType {
 fn ino(st: &Stat) -> Ino {
     (st.st_dev, st.st_ino)
 }
-fn rename_noreplace(fd1: &impl AsFd, n1: &OsStr, fd2: &impl AsFd, n2: &OsStr) -> io::Result<()> {
-    Ok(rfs::renameat_with(
-        fd1,
-        n1,
-        fd2,
-        n2,
-        RenameFlags::NOREPLACE,
-    )?)
+/// Gives something another name or folder, and never replaces what is there.
+pub(crate) fn rename_noreplace(
+    fd1: &impl AsFd,
+    n1: &OsStr,
+    fd2: &impl AsFd,
+    n2: &OsStr,
+) -> io::Result<()> {
+    match rfs::renameat_with(fd1, n1, fd2, n2, RenameFlags::NOREPLACE) {
+        // The driver for Windows drives, ntfs-3g, does not know this flag.
+        Err(Errno::INVAL | Errno::NOSYS) => {}
+        r => return Ok(r?),
+    }
+    if kind_is_dir(&lstat(fd1, n1)?) {
+        if present(fd2, n2) {
+            return Err(Errno::EXIST.into());
+        }
+        // Folders can't have two names. Should one come just now, only an empty one gives way.
+        return Ok(rfs::renameat(fd1, n1, fd2, n2)?);
+    }
+    // Two names for a moment. The system refuses if the new one is taken.
+    rfs::linkat(fd1, n1, fd2, n2, AtFlags::empty())?;
+    sync(fd2);
+    if let Err(e) = rfs::unlinkat(fd1, n1, AtFlags::empty()) {
+        // It keeps its old name.
+        rfs::unlinkat(fd2, n2, AtFlags::empty())?;
+        return Err(e.into());
+    }
+    Ok(())
 }
 fn sync(fd: &impl AsFd) {
     let _ = rfs::fsync(fd);

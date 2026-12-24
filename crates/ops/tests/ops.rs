@@ -197,7 +197,11 @@ fn hostile_names_roundtrip() {
         b"<b>x<i>",
     ] {
         let s = e.p("src").join(OsStr::from_bytes(raw));
-        fs::write(&s, "x").unwrap();
+        match fs::write(&s, "x") {
+            // A Windows drive can't hold this name at all.
+            Err(_) if raw.contains(&0xff) => continue,
+            r => r.unwrap(),
+        }
         let d = e
             .ops
             .copy(&s, &e.p("dst"), Policy::Skip, &NO)
@@ -273,7 +277,8 @@ fn recovery_removes_only_its_staging_and_reports() {
         let c = rusqlite_insert(&root.join("j.db"), &root.join("dst"));
         assert_eq!(c, 1);
     }
-    let (_ops, notes) = Ops::open(&root.join("j.db"), cfg).unwrap();
+    let (ops, notes) = Ops::open(&root.join("j.db"), cfg).unwrap();
+    drop(ops);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(!root.join("dst/.fm-tmp-1-deadbeef").exists());
     assert!(root.join("dst/.fm-tmp-keep").exists());
