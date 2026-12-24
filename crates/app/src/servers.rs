@@ -1,7 +1,7 @@
 //! Servers: those named in the user's SSH settings, and those added here. The SSH settings
 //! themselves are never written.
 use crate::{
-    data_dir,
+    data_dir, edits,
     keep::{self, Found, What},
     look, props, session, App,
 };
@@ -386,6 +386,7 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
                             let again = if link.alone() { " again" } else { "" };
                             app.say(&format!("Connected{again} to {name}"));
                             app.back_online();
+                            edits::online(&app, name);
                             changed(&app);
                             app.all_panes().iter().for_each(|p| p.online(name));
                             // After it, because the tab may be about to leave its folder.
@@ -452,7 +453,8 @@ fn try_later(app: &Rc<App>, link: &Rc<Link>, wait: u32) {
     });
 }
 
-/// Tries the lost connections whose time has come, if a tab in sight or a copy needs them.
+/// Tries the lost connections whose time has come, if a tab in sight, a copy or a file that was
+/// changed here needs them.
 pub fn look_again(app: &Rc<App>) {
     let seen: Vec<_> = app.halves.iter().filter_map(|h| h.shown()).collect();
     let seen: Vec<_> = seen
@@ -461,7 +463,8 @@ pub fn look_again(app: &Rc<App>) {
         .collect();
     let due = app.links.all.borrow().clone();
     for l in due.iter().filter(|l| l.due.get()) {
-        if app.cut.get() || seen.iter().any(|s| s.0 == l.address) {
+        let edited = app.edits.wait_for(&l.address);
+        if app.cut.get() || edited || seen.iter().any(|s| s.0 == l.address) {
             begin(app, &l.address, None, l.tries.get() + 1);
         }
     }

@@ -1,6 +1,6 @@
 //! The contents of files, and what is needed to put them in place on a server.
 //!
-//! Nothing here replaces a file, except `replace`. Setting `stop` ends each call with an error
+//! Nothing here replaces a file, except `replace` and `overwrite`. Setting `stop` ends each call with an error
 //! of the kind `Interrupted`.
 use super::*;
 use std::{
@@ -21,6 +21,9 @@ const DEEPEST: usize = 1000;
 /// variable only for the tests.
 pub static SAVE_EVERY: AtomicU64 = AtomicU64::new(64 << 20);
 const SAVE_AFTER: Duration = Duration::from_secs(3);
+
+/// To open a file for writing.
+const WRITE: u32 = 0x02;
 
 const FSYNC: &[u8] = b"fsync@openssh.com";
 const REPLACE: &[u8] = b"posix-rename@openssh.com";
@@ -153,6 +156,34 @@ impl Sftp {
         }
     }
 
+    /// The path without links on the way, and not a link itself if the server follows the last one.
+    pub fn real(&self, path: &Path, stop: &AtomicBool) -> io::Result<PathBuf> {
+        let a = answer(&self.ask(kind::REALPATH, &[bytes(path)])?, stop)?.expect(kind::NAME)?;
+        let mut p = Parts(&a);
+        p.u32()?;
+        let real = Path::new(OsStr::from_bytes(p.text()?));
+        match real.is_absolute() && !bytes(real).contains(&0) {
+            true => Ok(real.to_owned()),
+            false => Err(odd()),
+        }
+    }
+
+    /// Fails if the user may not write to this file. Nothing is written.
+    pub fn may_write(&self, path: &Path, stop: &AtomicBool) -> io::Result<()> {
+        let how = Body::default().text(bytes(path)).u32(WRITE).u32(0);
+        let opened = answer(&self.ask_with(kind::OPEN, how)?, stop)?.expect(kind::HANDLE)?;
+        self.act(
+            kind::CLOSE,
+            Body::default().text(Parts(&opened).text()?),
+            stop,
+        )
+    }
+
+    /// Can `replace` work?
+    pub fn replaces(&self) -> bool {
+        self.has(REPLACE)
+    }
+
     /// Can the server be told to save a file for good?
     pub fn saves(&self) -> bool {
         self.has(FSYNC)
@@ -267,15 +298,43 @@ impl Sftp {
         like: &Attrs,
         start: u64,
         stop: &AtomicBool,
+        give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+        saved: impl FnMut(u64),
+    ) -> io::Result<bool> {
+        const NEW: u32 = WRITE | 0x08 | 0x20; // create, and only if there is none
+        let how = if start == 0 { NEW } else { WRITE };
+        self.write(path, like, start, how, stop, give, saved)
+    }
+
+    /// As `send`, into a file that is there. It keeps its owner and permissions, but until this
+    /// is done it is neither the old one nor the new one.
+    pub fn overwrite(
+        &self,
+        path: &Path,
+        like: &Attrs,
+        stop: &AtomicBool,
+        give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        const EMPTY: u32 = 0x10;
+        self.write(path, like, 0, WRITE | EMPTY, stop, give, |_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        &self,
+        path: &Path,
+        like: &Attrs,
+        start: u64,
+        how: u32,
+        stop: &AtomicBool,
         mut give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
         mut tell: impl FnMut(u64),
     ) -> io::Result<bool> {
-        const NEW: u32 = 0x02 | 0x08 | 0x20; // write, create, and only if there is none
         let mode = like.mode.unwrap_or(0o644) & 0o777;
-        let how = Body::default().text(bytes(path));
+        let how = Body::default().text(bytes(path)).u32(how);
         let how = match start {
-            0 => how.u32(NEW).u32(4).u32(mode),
-            _ => how.u32(0x02).u32(0),
+            0 => how.u32(4).u32(mode),
+            _ => how.u32(0),
         };
         let opened = answer(&self.ask_with(kind::OPEN, how)?, stop)?.expect(kind::HANDLE)?;
         let handle = Parts(&opened).text()?;

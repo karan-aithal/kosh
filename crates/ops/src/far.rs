@@ -14,7 +14,7 @@ use std::{
 
 /// Starts the name of our folder on a server. The rest is random: ids of the journal could be
 /// the same on two computers.
-const STAGE: &str = ".fm-tmp-";
+pub(crate) const STAGE: &str = ".fm-tmp-";
 /// How much is read again and compared before going on with a file.
 const AGAIN: u64 = 1 << 20;
 /// How long a file goes on until what has come is saved for good and written down.
@@ -35,7 +35,7 @@ pub(crate) fn remove_stage(stage: &Path) -> bool {
     removed.map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true)
 }
 
-fn taken() -> io::Error {
+pub(crate) fn taken() -> io::Error {
     io::Error::new(io::ErrorKind::AlreadyExists, "that name is already taken")
 }
 
@@ -46,12 +46,12 @@ fn not_regular(ctx: &mut Ctx, shown: &Path) {
     ctx.skipped += 1;
 }
 
-fn changed(shown: &Path) -> io::Error {
+pub(crate) fn changed(shown: &Path) -> io::Error {
     msg(format!("{} changed while copying", remote::shown(shown)))
 }
 
 /// Reads a local file into `buf`, which must still be that long.
-fn give(from: &File, at: u64, buf: &mut [u8], shown: &Path) -> io::Result<()> {
+pub(crate) fn give(from: &File, at: u64, buf: &mut [u8], shown: &Path) -> io::Result<()> {
     from.read_exact_at(buf, at).map_err(|e| match e.kind() {
         io::ErrorKind::UnexpectedEof => changed(shown),
         _ => e,
@@ -943,7 +943,7 @@ fn change_each(
 }
 
 /// Refuses the top of a server, which no action here may touch.
-fn not_the_top(there: &Path) -> io::Result<()> {
+pub(crate) fn not_the_top(there: &Path) -> io::Result<()> {
     match there.file_name() {
         Some(_) => Ok(()),
         None => Err(msg("that is the whole server")),

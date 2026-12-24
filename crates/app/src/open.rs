@@ -52,62 +52,49 @@ pub fn open(pane: &Pane, items: Vec<PathBuf>) {
     if items.len() > MOST {
         return pane.message(&format!("Select at most {MOST} files to open"));
     }
-    let (pane, from) = (pane.clone(), pane.path());
     if pane.is_remote() {
-        let [one] = items.as_slice() else {
-            return pane.message("Select one folder to open");
-        };
-        let one = one.clone();
-        glib::spawn_future_local(async move {
-            let path = one.clone();
-            let dir = gio::spawn_blocking(move || remote::is_dir(&path)).await;
-            match dir {
-                _ if pane.path() != from => {}
-                Ok(Ok(true)) => pane.navigate(one),
-                Ok(Ok(false)) => pane.message("Opening files of a server isn't built yet"),
-                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotConnected => pane.navigate(one),
-                Ok(Err(e)) => pane.message(&format!("Couldn't open this: {e}")),
-                Err(_) => {}
-            }
-        });
+        return pane.open_far(items);
+    }
+    glib::spawn_future_local(start(pane.clone(), items));
+}
+
+/// As `open`, for items of this computer.
+pub async fn start(pane: Pane, items: Vec<PathBuf>) {
+    let from = pane.path();
+    let found = match kinds(items).await {
+        Ok(f) => f,
+        Err(e) => return pane.message(&e),
+    };
+    if let [(dir, None)] = found.as_slice() {
+        // Unless the user has gone elsewhere while a slow drive was waking up.
+        if pane.path() == from {
+            pane.navigate(dir.clone());
+        }
         return;
     }
-    glib::spawn_future_local(async move {
-        let found = match kinds(items).await {
-            Ok(f) => f,
-            Err(e) => return pane.message(&e),
+    // Files of one program are handed over together.
+    let mut jobs: Vec<(gio::AppInfo, Vec<PathBuf>)> = Vec::new();
+    let mut unknown = Vec::new();
+    for (p, kind) in found {
+        let Some(kind) = kind else {
+            return pane.message("Select one folder, or only files, to open");
         };
-        if let [(dir, None)] = found.as_slice() {
-            // Unless the user has gone elsewhere while a slow drive was waking up.
-            if pane.path() == from {
-                pane.navigate(dir.clone());
-            }
-            return;
+        match gio::AppInfo::default_for_type(&kind, false) {
+            None => unknown.push((p, kind)),
+            Some(a) => match jobs.iter_mut().find(|j| j.0.equal(&a)) {
+                Some(j) => j.1.push(p),
+                None => jobs.push((a, vec![p])),
+            },
         }
-        // Files of one program are handed over together.
-        let mut jobs: Vec<(gio::AppInfo, Vec<PathBuf>)> = Vec::new();
-        let mut unknown = Vec::new();
-        for (p, kind) in found {
-            let Some(kind) = kind else {
-                return pane.message("Select one folder, or only files, to open");
-            };
-            match gio::AppInfo::default_for_type(&kind, false) {
-                None => unknown.push((p, kind)),
-                Some(a) => match jobs.iter_mut().find(|j| j.0.equal(&a)) {
-                    Some(j) => j.1.push(p),
-                    None => jobs.push((a, vec![p])),
-                },
-            }
-        }
-        for (with, files) in &jobs {
-            launch(&pane, with, files);
-        }
-        if let Some((_, kind)) = unknown.first().cloned() {
-            // One question for one type; the others can be opened after it.
-            let same = unknown.into_iter().filter(|u| u.1 == kind);
-            choose(&pane, same.map(|u| u.0).collect(), &kind);
-        }
-    });
+    }
+    for (with, files) in &jobs {
+        launch(&pane, with, files);
+    }
+    if let Some((_, kind)) = unknown.first().cloned() {
+        // One question for one type; the others can be opened after it.
+        let same = unknown.into_iter().filter(|u| u.1 == kind);
+        choose(&pane, same.map(|u| u.0).collect(), &kind);
+    }
 }
 
 /// Lets the user pick a program for the selected files.
@@ -117,16 +104,22 @@ pub fn open_with(app: &Rc<App>) {
     if items.is_empty() || items.len() > MOST {
         return pane.message(&format!("Select 1 to {MOST} files first"));
     }
-    glib::spawn_future_local(async move {
-        match kinds(items).await {
-            Err(e) => pane.message(&e),
-            Ok(found) => {
-                let first = found.first().and_then(|f| f.1.clone());
-                let kind = first.unwrap_or_else(|| "inode/directory".into());
-                choose(&pane, found.into_iter().map(|f| f.0).collect(), &kind);
-            }
+    if pane.is_remote() {
+        return crate::edits::open(app, pane, items, true);
+    }
+    glib::spawn_future_local(pick(pane, items));
+}
+
+/// As `open_with`, for items of this computer.
+pub async fn pick(pane: Pane, items: Vec<PathBuf>) {
+    match kinds(items).await {
+        Err(e) => pane.message(&e),
+        Ok(found) => {
+            let first = found.first().and_then(|f| f.1.clone());
+            let kind = first.unwrap_or_else(|| "inode/directory".into());
+            choose(&pane, found.into_iter().map(|f| f.0).collect(), &kind);
         }
-    });
+    }
 }
 
 fn choose(pane: &Pane, files: Vec<PathBuf>, kind: &str) {

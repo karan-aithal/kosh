@@ -456,10 +456,10 @@ impl Sftp {
     }
 
     /// Follows links.
-    fn is_dir(&self, path: &Path) -> io::Result<bool> {
+    fn follow(&self, path: &Path) -> io::Result<Attrs> {
         let a = self.ask(kind::STAT, &[path.as_os_str().as_bytes()])?;
         let a = wait(&a, &AtomicBool::new(false))?.ok_or_else(gone)?;
-        Ok(Parts(&a.expect(kind::ATTRS)?).attrs()?.is_dir())
+        Parts(&a.expect(kind::ATTRS)?).attrs()
     }
 
     fn read(
@@ -557,10 +557,16 @@ pub fn there(paths: &[PathBuf]) -> io::Result<Vec<Option<bool>>> {
     Ok(found)
 }
 
+/// The size of a file on its server. `None` for a folder. Links are followed.
+pub fn size(path: &Path) -> io::Result<Option<u64>> {
+    let (files, path) = find(path)?;
+    let a = files.follow(&path)?;
+    Ok((!a.is_dir()).then_some(a.size))
+}
+
 /// Whether this is a folder on its server, or a link to one.
 pub fn is_dir(path: &Path) -> io::Result<bool> {
-    let (files, path) = find(path)?;
-    files.is_dir(&path)
+    Ok(size(path)?.is_none())
 }
 
 #[test]

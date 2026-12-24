@@ -1,6 +1,7 @@
 //! GTK4 front end. All file logic lives in the `listing` and `ops` crates.
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
+mod edits;
 mod find;
 mod goto;
 mod history;
@@ -106,6 +107,7 @@ struct App {
     trash: trash::Shown,
     history: history::Shown,
     links: servers::Links,
+    edits: edits::Edits,
     /// The file keys attached to each open list, so a changed key reaches all of them.
     file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
@@ -550,6 +552,14 @@ impl App {
             move |m| {
                 if let Some(a) = app.upgrade() {
                     a.say(m)
+                }
+            }
+        }));
+        *pane.0.on_far.borrow_mut() = Some(Box::new({
+            let (app, pane) = (app.clone(), Rc::downgrade(&pane.0));
+            move |items| {
+                if let Some((a, p)) = app.upgrade().zip(pane.upgrade()) {
+                    edits::open(&a, Pane(p), items, false);
                 }
             }
         }));
@@ -1728,9 +1738,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     }
     let handles = || {
         let queue = ops::Queue::open(&journal)?;
-        io::Result::Ok((journal.sibling()?, queue, ops::Folders::open(&journal)?))
+        let folders = ops::Folders::open(&journal)?;
+        io::Result::Ok((journal.sibling()?, journal.sibling()?, queue, folders))
     };
-    let (quick, queue, folders) = match handles() {
+    let (quick, sender, queue, folders) = match handles() {
         Ok(x) => x,
         Err(e) => {
             eprintln!("cannot open the queue: {e}");
@@ -1837,6 +1848,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         cut: Cell::default(),
         owed: Cell::default(),
         links: Default::default(),
+        edits: edits::Edits::new(sender),
         file_keys: RefCell::default(),
     });
     search::keep_lists(glib::user_cache_dir().join("filemanager-dev/names"));
@@ -1947,10 +1959,11 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     }
     if !bench {
         state.save_session_often();
+        edits::load(&state);
         let a = state.clone();
         win.connect_close_request(move |_| {
             let _ = session::write(&session_file(), &a.session());
-            glib::Propagation::Proceed
+            edits::may_close(&a)
         });
     }
     let a = state.clone();

@@ -34,6 +34,7 @@ pub use rows::{name_cells, row_under};
 
 type OnChange = RefCell<Option<Box<dyn Fn(&Pane)>>>;
 type OnFolder = RefCell<Option<Box<dyn Fn(&Path)>>>;
+type OnFiles = RefCell<Option<Box<dyn Fn(Vec<PathBuf>)>>>;
 type OnMessage = RefCell<Option<Box<dyn Fn(&str)>>>;
 type Text = fn(&listing::Listing, usize) -> String;
 
@@ -237,6 +238,8 @@ pub struct Inner {
     pub on_message: OnMessage,
     /// A folder was asked for whose server is not connected.
     pub on_offline: OnFolder,
+    /// Items of a server are to be opened.
+    pub on_far: OnFiles,
     busy: Cell<bool>,
     /// Time from the start of a load to the first rows being installed / painted.
     pub first_rows: Cell<Option<std::time::Duration>>,
@@ -954,6 +957,12 @@ impl Pane {
     fn offline(&self, wanted: &Path) {
         if let Some(f) = &*self.0.on_offline.borrow() {
             f(wanted);
+        }
+    }
+
+    pub fn open_far(&self, items: Vec<PathBuf>) {
+        if let Some(f) = &*self.0.on_far.borrow() {
+            f(items);
         }
     }
 

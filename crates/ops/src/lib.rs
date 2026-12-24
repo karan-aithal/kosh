@@ -35,6 +35,7 @@ use std::{
     },
 };
 
+mod edit;
 mod far;
 mod folders;
 mod part;
@@ -42,6 +43,7 @@ mod perms;
 mod queue;
 mod store;
 mod trash;
+pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
@@ -1037,7 +1039,7 @@ impl Ops {
             let next = match state.as_str() {
                 "undoing" => "done",
                 "redoing" => "undone",
-                _ if !clean && matches!(kind.as_str(), "copy" | "move") => "litter",
+                _ if !clean && matches!(kind.as_str(), "copy" | "move" | "upload") => "litter",
                 _ => "aborted",
             };
             db(self

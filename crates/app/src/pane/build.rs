@@ -200,6 +200,7 @@ impl Pane {
             on_change: RefCell::new(None),
             on_message: RefCell::new(None),
             on_offline: RefCell::default(),
+            on_far: RefCell::default(),
             busy: Cell::new(false),
             first_rows: Cell::new(None),
             first_painted: Cell::new(None),

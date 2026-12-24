@@ -36,6 +36,7 @@ fn words(p: &Past) -> (String, String) {
         }
         "move" => (format!("Moved {what}"), format!("{from} to {to}")),
         "trash" => (format!("Moved {what} to the trash"), from),
+        "upload" => (format!("Saved {what} on its server"), from),
         "delete" => (format!("Permanently deleted {what}"), from),
         "mkdir" => (format!("New folder {what}"), from),
         "new file" => (format!("New file {what}"), from),
