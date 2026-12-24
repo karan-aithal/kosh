@@ -6,6 +6,8 @@ license.workspace = true
 publish = false
 [dependencies]
 listing = { path = "../listing" }
+# Files of servers.
+remote = { path = "../remote" }
 # Reads PDF and Office files in a sandbox. Nothing here takes them apart.
 worker = { path = "../worker" }
 rustix.workspace = true

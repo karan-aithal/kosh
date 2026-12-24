@@ -397,7 +397,14 @@ impl Find {
         let looked = number(p.looked.load(Relaxed));
         let made = p.list_made.load(Relaxed);
         self.line.set_text(&match self.inside.is_active() {
-            true => format!("Searching… found in {}, {looked} read", files(found as u64)),
+            true => {
+                let found = files(found as u64);
+                let fetched = match p.fetched.load(Relaxed) {
+                    0 => String::new(),
+                    n => format!(", {} fetched from the server", gtk::glib::format_size(n)),
+                };
+                format!("Searching… found in {found}, {looked} read{fetched}")
+            }
             false if made != 0 => format!(
                 "{} from a list made {}. Still searching, {looked} names looked at",
                 number(found as u64),
@@ -448,9 +455,9 @@ impl Find {
             .build();
         look::spoken(&list, "Not searched");
         let more = r.skipped - r.list.len();
-        let rows = r.list.iter().map(|(p, why)| (p.to_string_lossy(), &**why));
+        let rows = r.list.iter().map(|(p, why)| (remote::shown(p), &**why));
         let rest = format!("and {} more", number(more as u64));
-        let rest = (more > 0).then_some((rest.into(), ""));
+        let rest = (more > 0).then_some((rest, ""));
         for (path, why) in rows.chain(rest) {
             let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
             for (text, class) in [(&*path, "title"), (why, "small")] {

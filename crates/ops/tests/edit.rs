@@ -193,6 +193,10 @@ fn changed_on_both_sides() {
 
 #[test]
 fn where_it_cannot_be_replaced() {
+    // Root may write everywhere, and the checks on GitHub run as root.
+    if rustix::process::getuid().is_root() {
+        return;
+    }
     let (p, mut o) = Place::new("place");
     for (name, mode) in [("open", 0o644), ("shut", 0o444)] {
         fs::write(p.far(name), "a longer text").unwrap();

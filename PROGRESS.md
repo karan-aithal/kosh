@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-12, then P3-14. P3-05, P3-09, P3-10, P3-11 and P3-13 are done.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-14. P3-05 and P3-09 to P3-13 are done.
 
 | Task | State |
 |---|---|
@@ -597,3 +597,17 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Known limits: SFTP can't compare and replace in one step, so a change on the server in that last moment is not noticed. Above 1 MB a change of the same size in the same second is not noticed. When written into the old file, a lost connection leaves half of it on the server; the message says so and the copy here is whole. Access lists and attributes of a replaced file are lost. A program that is still open when its copy is removed can't save there any more. An upload goes to the history and cannot be undone, and like every new action it ends what "Redo" could do.
 - Tests, in the sandbox: `crates/ops/tests/edit.rs`. Two guards were switched off once to see the tests fail. In the window, against a real `sshd` with a stand-in for the editor: saved, "Not now", "Upload beside it", "Replace", the server away and back, closing, a restart, removing a copy, a download of 3 GB cancelled.
 - Not tested: real editors (GNOME Text Editor, LibreOffice, vim), a file of another owner, several files at once and "Open with…" in the window, a server other than OpenSSH, a full drive here, two windows with the same file.
+
+## Searching on a server (P3-12)
+- Names, inside files, filters, saved searches and "Go to a file" work in a folder of a server. The engine is `crates/search/src/far.rs`, what runs on the server is in `crates/remote/src/sftp/search.rs`.
+- **Nothing typed and no file name is ever part of a command.** The server is asked to run two fixed texts only: `env LC_ALL=C xargs -0 -x -n 1000 find` and `… -n 64 grep`. Everything else goes to `xargs` through its input, each word ended by a zero byte; a word with a zero byte in it is refused. This differs from the plan, which quotes values for the shell: here no shell sees them, so it does not matter which one the server has.
+- `find` only lists. Names, kinds, sizes and dates are compared here by the code of the local search, so both find the same. ponytail: all names below the folder travel over the connection; if that is too slow, `find` could sort out some of them first.
+- Text inside files is looked for by the server's `grep`, in groups of files. Letters outside of ASCII are written out in both cases, so the language set on the server does not matter.
+- Both programs are tried once for each connection. If they are missing or don't know an option (BusyBox, macOS), or the server allows only SFTP, folders are read over SFTP, 8 at a time, and files are fetched and searched here. Regular expressions always fetch the files, because `grep` reads them differently. The line above the hits says how much was fetched.
+- Stopping or leaving ends `ssh` at once; the program on the server ends when it next writes something.
+- Paths in the answers that lead out of the folder are left out. A search that the server cuts off keeps its hits and says it is not complete.
+- A saved search of a server that is not connected connects first, then searches.
+- Known limits: PDF and Office files on a server are not read, and are listed under "not searched". Without `find` it can't be told what is another drive. Files without text are not counted when `grep` does the work.
+- Tests, in the sandbox: `crates/search/tests/far.rs` compares each search with the same one on local files, with the programs, with broken ones and without; hostile texts and names among them. Over a real `sshd`: `folders_of_a_server`. Two guards (zero bytes, paths that lead out) were switched off once to see the tests fail. In the window: names, inside files, lines, saving, go to a file, the connection cut, a saved search while not connected.
+- Not tested: a real server elsewhere, a real BusyBox or macOS server, other login shells (fish, csh), a very large folder, speed. In the window: regular expressions and searching without the server's programs.
+- The check of P3-11 on GitHub failed: a test expected a protected file to be refused, and the checks run there as root. That test is skipped for root now; the program was not at fault.

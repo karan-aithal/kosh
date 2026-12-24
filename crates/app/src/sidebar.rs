@@ -147,7 +147,7 @@ impl Sidebar {
             Some(n) => format!("in {}", n.to_string_lossy()),
             None => "in File System".into(),
         };
-        let tip = format!("Searches again in {}", s.dir.display());
+        let tip = format!("Searches again in {}", remote::shown(&s.dir));
         let (row, small) = self.row("fm-search-symbolic", &title, Target::Search(Box::new(s)));
         speak(&row, &format!("Search again: {title}, {place}"));
         row.set_tooltip_text(Some(&tip));

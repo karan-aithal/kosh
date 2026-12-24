@@ -1530,6 +1530,10 @@ impl Pane {
         let as_tree = self.0.as_tree.clone();
         let worker = gio::spawn_blocking(move || {
             if let Some(q) = q {
+                // Not connected: that is said as for a folder, not as a mistake in the search.
+                if let Some(e) = remote::split(&p).and_then(|_| remote::find(&p).err()) {
+                    return (Err(e), None, None);
+                }
                 let r = search::find(&p, &q, &cancel, &seen, |mut l| {
                     if mixed {
                         l.mix_folders();
@@ -1665,7 +1669,17 @@ impl Pane {
                     self.0.addr.set_text(&shown);
                     let at = remote::shown(&to);
                     self.message(&match why {
-                        Trouble::Offline => return self.offline(&to),
+                        Trouble::Offline => {
+                            // It searches once it is connected.
+                            if wanted.is_some() {
+                                *self.0.arrival.borrow_mut() = Some(Place {
+                                    dir: to.clone(),
+                                    search: wanted,
+                                    ..Place::default()
+                                });
+                            }
+                            return self.offline(&to);
+                        }
                         Trouble::Denied => format!("You don't have permission to open {at}"),
                         Trouble::Gone => format!("{at} does not exist"),
                         Trouble::Other(e) => format!("Couldn't open {at}: {e}"),

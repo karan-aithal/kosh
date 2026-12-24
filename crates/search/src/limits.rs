@@ -54,7 +54,10 @@ impl Limits {
     }
 
     pub fn file(&self, m: &Metadata) -> bool {
-        let (size, time) = (m.size(), m.mtime());
+        self.fits(m.size(), m.mtime())
+    }
+
+    pub fn fits(&self, size: u64, time: i64) -> bool {
         self.least.is_none_or(|l| size >= l)
             && self.most.is_none_or(|l| size <= l)
             && self.since.is_none_or(|l| time >= l)

@@ -1,5 +1,6 @@
 //! Finds files by name or by what is in them, below a folder. No GTK here, so it can be tested alone.
 //! The hits are handed over as a `Listing` whose names are paths below that folder.
+mod far;
 mod inside;
 mod limits;
 mod list;
@@ -146,6 +147,8 @@ pub struct Progress {
     /// When the list was made that the hits come from which were shown last. 0 if they were
     /// found on the drive just now.
     pub list_made: AtomicI64,
+    /// Bytes of files that came from a server to be read here.
+    pub fetched: AtomicU64,
 }
 
 enum Found {
@@ -288,6 +291,15 @@ fn run(
     let inside = q.inside.then(|| Inside::new(q, false)).transpose()?;
     let limits = limits::Limits::new(q, &jiff::ZonedDateTime::now())?;
     let any_name = q.text.is_empty() && q.asks();
+    if remote::split(root).is_some() {
+        let asked = far::Asked {
+            q,
+            wanted: wanted.filter(|_| !any_name),
+            inside,
+            limits,
+        };
+        return far::run(most, root, asked, cancel, progress, emit);
+    }
     if is_system(root) {
         return Err("The system's own folders /proc, /sys and /dev are not searched".into());
     }

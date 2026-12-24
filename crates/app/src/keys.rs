@@ -58,8 +58,7 @@ impl Action {
             "reveal",
             "menu",
         ];
-        let works = ["search", "search-inside", "save-search", "goto"];
-        self.on_files && !looks.contains(&self.id) || works.contains(&self.id)
+        self.on_files && !looks.contains(&self.id)
     }
 }
 

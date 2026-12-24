@@ -5,6 +5,7 @@
 //! are checked before anything is reserved, and a name that is not a plain name is left out.
 use crate::{place, Address};
 use listing::Listing;
+pub use search::{Reader, Step, Walk};
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -21,6 +22,7 @@ use std::{
 };
 pub use transfer::{count, Inside, Kind, SAVE_EVERY};
 
+mod search;
 mod transfer;
 
 /// Requests under way at once, so a distant server is not waited for after each.
@@ -86,6 +88,7 @@ pub struct Sftp {
     start: Start,
     /// A session of its own for copying, so that browsing does not wait behind it.
     second: Mutex<Option<Arc<Sftp>>>,
+    tools: search::Tools,
 }
 
 impl Drop for Sftp {
@@ -328,17 +331,26 @@ fn rows(all: &[Entry]) -> Listing {
 impl Sftp {
     /// Joins the connection behind this socket. May take a while.
     pub fn open(socket: &Path) -> io::Result<Sftp> {
-        let socket = socket.to_owned();
         // Only ever through the socket: by itself `ssh` would make a new connection if that one
         // has gone, and ask again.
-        Sftp::over(move || {
+        let ssh = |socket: &Path| {
             let mut c = Command::new("ssh");
             c.args(["-F", "none", "-o", "ControlMaster=no"]);
             c.args(["-o", "BatchMode=yes", "-o", "ProxyCommand=false"]);
-            c.args(["-T", "-S"]).arg(&socket);
-            c.args(["-s", "--", "server", "sftp"]).env("LC_ALL", "C");
+            c.args(["-T", "-S"]).arg(socket).env("LC_ALL", "C");
             c
-        })
+        };
+        let (one, other) = (socket.to_owned(), socket.to_owned());
+        let files = Sftp::over(move || {
+            let mut c = ssh(&one);
+            c.args(["-s", "--", "server", "sftp"]);
+            c
+        })?;
+        Ok(files.with_shell(move |what| {
+            let mut c = ssh(&other);
+            c.args(["--", "server", what]);
+            c
+        }))
     }
 
     /// Speaks with a program that answers as an SFTP server on its output.
@@ -364,6 +376,7 @@ impl Sftp {
             chunk: (transfer::CHUNK, transfer::CHUNK),
             start,
             second: Mutex::default(),
+            tools: search::Tools::default(),
         };
         // Here the number is the version, not that of a question.
         lock(&s.to).write_all(&head(kind::INIT, 3, &[])?)?;

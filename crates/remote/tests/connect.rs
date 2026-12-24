@@ -491,6 +491,42 @@ fn folders_of_a_server() {
     }
     assert!(remote::is_dir(&there.join("to nothing")).is_err());
 
+    // Searching with the programs of the server, over the same connection.
+    let (files, at) = remote::find(&there).unwrap();
+    let never = Default::default();
+    let seen = std::sync::Mutex::new(vec![]);
+    let how = remote::Walk {
+        subfolders: true,
+        hidden: true,
+        other_drives: false,
+        excluded: &[],
+    };
+    let each = |s: remote::Step| match s {
+        remote::Step::Item { path, .. } => {
+            seen.lock().unwrap().push(path.to_vec());
+            true
+        }
+        remote::Step::Skipped(..) => false,
+    };
+    files.walk(&at, &how, &never, &each).unwrap();
+    assert_eq!(seen.into_inner().unwrap().len(), 9);
+    assert!(files.has_grep(&never));
+    let (tx, all) = channel();
+    for n in names {
+        tx.send((at.join(OsStr::from_bytes(n)), n)).unwrap();
+    }
+    drop(tx);
+    let hits = std::cell::RefCell::new(vec![]);
+    let each = |n, has| {
+        hits.borrow_mut().push((n, has));
+        true
+    };
+    files
+        .matching(("; TOUCH x; '", false), all, &never, &each)
+        .unwrap();
+    assert_eq!(hits.into_inner(), names.map(|n| (n, Some(n == names[2]))));
+    assert_eq!(fs::read_dir(&odd).unwrap().count(), 9);
+
     let big = d.at("big");
     fs::create_dir(&big).unwrap();
     for i in 0..3000 {

@@ -14,14 +14,17 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         Condvar, Mutex,
     },
     time::Duration,
 };
 
 /// Larger text files are left out, and that is reported.
-const MOST_BYTES: u64 = 256 << 20;
+pub(crate) const MOST_BYTES: u64 = 256 << 20;
+pub(crate) const TOO_LARGE: &str = "is larger than 256 MB";
+/// The worker reads from a file here, and all of it would have to be fetched for that.
+pub(crate) const FAR_DOCUMENT: &str = "is a PDF or Office file, which is not read on a server";
 /// For one line, because a line is held in memory as a whole.
 const MOST_LINE: usize = 32 << 20;
 /// Of one line, how much is shown before the first match and in all.
@@ -68,6 +71,16 @@ impl Read for Stoppable<'_> {
             true => Ok(0),
             false => self.0.read(buf),
         }
+    }
+}
+
+/// Adds up what came over the connection.
+struct Counted<'a, R>(R, &'a AtomicU64);
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.fetch_add(n as u64, Relaxed);
+        Ok(n)
     }
 }
 
@@ -123,7 +136,7 @@ impl Drop for Turn {
     }
 }
 
-fn is_document(path: &Path) -> bool {
+pub(crate) fn is_document(path: &Path) -> bool {
     let ending = path.extension().and_then(|e| e.to_str());
     ending.is_some_and(|e| DOCUMENTS.iter().any(|d| d.eq_ignore_ascii_case(e)))
 }
@@ -172,20 +185,29 @@ impl Inside {
             }
             // Another size holds for documents, and the worker knows it.
             Ok(s) if !document && s.st_size as u64 > MOST_BYTES => {
-                return Look::Skipped("is larger than 256 MB".into())
+                return Look::Skipped(TOO_LARGE.into())
             }
             Ok(_) => {}
             Err(e) => return failed(&e.into()),
         }
+        if document {
+            let take = Take {
+                line,
+                any: false,
+                binary: false,
+            };
+            return self.document(file.into(), stop, take);
+        }
+        self.plain(Stoppable(file.into(), stop), line)
+    }
+
+    /// Plain text from anywhere.
+    fn plain(&mut self, from: impl Read, line: impl FnMut(&SinkMatch) -> bool) -> Look {
         let mut take = Take {
             line,
             any: false,
             binary: false,
         };
-        if document {
-            return self.document(file.into(), stop, take);
-        }
-        let from = Stoppable(file.into(), stop);
         let done = self.searcher.search_reader(&self.text, from, &mut take);
         match done {
             _ if take.any => Look::Hit,
@@ -246,6 +268,33 @@ impl Inside {
         }
     }
 
+    /// A file of a server, which is read from here.
+    fn far(
+        &mut self,
+        (files, path): (&remote::Sftp, &Path),
+        cancel: &AtomicBool,
+        fetched: &AtomicU64,
+        line: impl FnMut(&SinkMatch) -> bool,
+    ) -> Look {
+        if is_document(path) {
+            return Look::Skipped(FAR_DOCUMENT.into());
+        }
+        match files.reader(path, cancel) {
+            Ok((_, size)) if size > MOST_BYTES => Look::Skipped(TOO_LARGE.into()),
+            Ok((from, _)) => self.plain(Counted(from, fetched), line),
+            Err(e) => failed(&e),
+        }
+    }
+
+    pub fn look_far(
+        &mut self,
+        file: (&remote::Sftp, &Path),
+        cancel: &AtomicBool,
+        fetched: &AtomicU64,
+    ) -> Look {
+        self.far(file, cancel, fetched, |_| false)
+    }
+
     /// Reads only up to the first match.
     pub fn look(&mut self, path: &Path, stop: [&AtomicBool; 2]) -> Look {
         self.read(path, stop, |_| false)
@@ -273,14 +322,21 @@ pub fn lines(
 ) -> Result<(Vec<Line>, bool), String> {
     let mut inside = Inside::new(q, true)?;
     let (text, mut found, mut more) = (inside.text.clone(), vec![], false);
-    let look = inside.read(path, [cancel, cancel], |m| {
+    let line = |m: &SinkMatch| {
         more = found.len() == most;
         if !more {
             let number = m.line_number().filter(|_| !is_document(path));
             found.push(cut(&text, m.bytes(), number));
         }
         !more
-    });
+    };
+    let look = match remote::split(path) {
+        None => inside.read(path, [cancel, cancel], line),
+        Some(_) => match remote::find(path) {
+            Ok((files, at)) => inside.far((&files, &at), cancel, &AtomicU64::new(0), line),
+            Err(e) => failed(&e),
+        },
+    };
     match look {
         Look::Hit | Look::Nothing => Ok((found, more)),
         Look::NotText => Err("There is no text in this file".into()),
