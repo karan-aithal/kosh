@@ -56,6 +56,7 @@
 | P4-05 | done, the section of P4-03; nothing in the window uses the rules before P4-06 |
 | P4-07 | done, see "Sorting: moving and undo (P4-07)" at the end |
 | P4-08 | the tool is done, see "Sorting: the labelled sample (P4-08)" at the end. The owner still has to label about 300 files; only then is there a baseline |
+| P4-09 | first choice made, see "Sorting: engine and model (P4-09)" at the end. It is only final when it has been measured on the owner's sample |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -748,3 +749,26 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - A labelled file that is moved or changed drops out of the report, which says how many did. So tidy up those folders only after the sample has been used.
 - Tests: `organizer/tests/sample.rs` (odd names, half a line after a crash, second answers, the draw, the counts). Tried in the window with demo files, with the report.
 - Not tested: O with a real program, the owner's drives, a screen reader.
+
+## Sorting: engine and model (P4-09)
+
+2026-12-24. **Decision: `potion-multilingual-128M`, with the `tokenizers` library and no neural network engine.** To be confirmed on the owner's labelled files. If it isn't good enough there: `granite-embedding-97m-multilingual-r2` with `candle`.
+
+This model is a table with 256 numbers for each piece of a word. A text is the average of its pieces, so there is nothing to run: look up, add, compare.
+
+Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 12 files that fit none. 2 cores of a Ryzen 7 7800X3D, no network, at most 128 pieces of text. "Right" is without examples, only from the one-line descriptions of the folders:
+
+| Model | Licence | Download | Right | From the name alone | Files a second, 32 pieces | Most memory |
+|---|---|---|---|---|---|---|
+| potion-multilingual-128M | MIT | 531 MB | 86% | 60% | 9,700 | 578 MB |
+| granite-embedding-97m-multilingual-r2 | Apache-2.0 | 220 MB | 85% | 51% | 84 | 760 MB |
+| multilingual-e5-small | MIT | 488 MB | 82% | 59% | 81 | 1.2 GB |
+| paraphrase-multilingual-MiniLM-L12-v2 | Apache-2.0 | 480 MB | 82% | 51% | not measured | 1.2 GB |
+
+- With 80 files that have a right answer, differences of a few points mean nothing. What the trial shows: the simple model is not clearly worse, and about a hundred times faster. The files were written by the same hand as the program, so 86% is no promise for real ones.
+- At 95% precision each could suggest a folder for about half of the files. That was fitted on the same files, so it is too kind. The names alone are not enough: contents have to be read.
+- **`ort` (ONNX Runtime) is out, and `fastembed` with it**: the prebuilt library of `ort` 2.0.0-rc.15 does not link on Ubuntu 22.04. It needs `__isoc23_strtol` (glibc 2.38) and a newer C++ library. Not tried: Microsoft's own shared library, building it from source.
+- **Trap in `candle` 0.11.1**: its ModernBERT always uses GELU, whatever `config.json` says. Granite needs SiLU. Nothing complains, but only 52% come out right instead of 85%. Using Granite means keeping a corrected copy of that file.
+- The table can be read piece by piece from the disk (`read_at`), with the same results. The memory goes to the word list of `tokenizers`.
+- Fixed versions, for P4-10: `minishlab/potion-multilingual-128M` at `73908c3438cf03b6a01bcb9611d62b23d0726f08`; `model.safetensors` 512,361,560 bytes, SHA-256 `14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397`; `tokenizer.json` 18,616,131 bytes, SHA-256 `19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1`.
+- `tokenizers` 0.23.1, without its default features. 1.0 came out on 2026-12-15 and is too young.
