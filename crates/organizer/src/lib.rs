@@ -18,6 +18,7 @@ mod drives;
 mod own;
 mod review;
 mod rules;
+pub mod sample;
 mod scan;
 pub use cats::{starters, Category, Takes};
 pub use drives::{drives, Found, Kind};

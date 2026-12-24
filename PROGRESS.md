@@ -55,6 +55,7 @@
 | P4-06 | done, see "Sorting: the review (P4-06)" at the end |
 | P4-05 | done, the section of P4-03; nothing in the window uses the rules before P4-06 |
 | P4-07 | done, see "Sorting: moving and undo (P4-07)" at the end |
+| P4-08 | the tool is done, see "Sorting: the labelled sample (P4-08)" at the end. The owner still has to label about 300 files; only then is there a baseline |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -734,3 +735,16 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tests: `ops/tests/tidy.rs` and `organizer/tests/safety.rs` on tmpfs, ext4, NTFS and overlay, in the sandbox. The crash test kills the program at random points of moving and of undoing; every file was there once, and undo put all back. Undo of 5,000 files restored names, times and contents exactly (`FM_TEST_MANY=5000`, on tmpfs). Ten protections switched off one at a time: nine were noticed at once, for the tenth (writing down before moving) the crash test now also compares the history with the drive.
 - Tried in the window with demo files: a file edited after the review stayed; stopping within 10,000 files and undoing brought all back.
 - Not tested: the owner's drives, FAT, exFAT, btrfs, xfs, thousands of real photos, a screen reader, speed (end). If the program is killed during the probe, an empty-looking hidden folder `.fm-probe-…` can stay; it holds nothing of the user.
+
+## Sorting: the labelled sample (P4-08)
+
+2026-12-24. Tool only. There is no baseline yet: that needs the owner's answers.
+
+- `app --label`: the window "Tidy up this drive" as usual, but after its two steps it asks where files belong, one at a time (`app/src/label.rs`). It moves nothing, and does not show what the rules think, so that the answers are independent. Keys: 1 to 9 for the folders, 0 for none of them, S skips, Backspace goes back, O opens the file.
+- Files come by chance. Every second one is a file whose contents have to be read to place it (documents, and what no rule knows), because those are what the AI is for. So the two kinds are counted apart, and there is no single number for a whole drive.
+- Left out: files that are in place already, empty or unreadable ones, and groups of files that belong together.
+- `app --label-report` prints how often rules alone make a suggestion and how often it is right, for each folder, for both kinds, and for the two parts of the sample. One third is held back for the final score, always the same files; thresholds may only be fitted on the rest.
+- Answers are in `labels` in the program's data folder, readable only by the user, one line each, the last one for a file counts. They hold names of files, so they never go into the source or anywhere else.
+- A labelled file that is moved or changed drops out of the report, which says how many did. So tidy up those folders only after the sample has been used.
+- Tests: `organizer/tests/sample.rs` (odd names, half a line after a crash, second answers, the draw, the counts). Tried in the window with demo files, with the report.
+- Not tested: O with a real program, the owner's drives, a screen reader.

@@ -7,6 +7,7 @@ mod goto;
 mod history;
 mod keep;
 mod keys;
+mod label;
 mod lines;
 mod look;
 mod model;
@@ -2002,7 +2003,14 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
 }
 
 fn main() -> glib::ExitCode {
-    let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--label-report")
+    {
+        return label::report();
+    }
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.find(|a| a != label::ASK).map(PathBuf::from);
     // The window class: how the desktop finds the launcher that belongs to a window.
     glib::set_prgname(Some("filemanager-dev"));
     let app = gtk::Application::builder()

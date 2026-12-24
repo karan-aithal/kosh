@@ -2,7 +2,7 @@
 //! through the suggestions. Only what is ticked then is moved, by `ops`, and can be put back.
 use crate::{
     find::number,
-    look,
+    label, look,
     pane::next_frame,
     picker, props,
     rules::{self, files, short},
@@ -859,6 +859,14 @@ impl Win {
                 return;
             };
             match done {
+                Ok(Ok(found)) if label::on() => {
+                    w.page("into");
+                    w.show_into();
+                    let known = w.known.borrow();
+                    let (drive, base) = (known.drive.clone(), known.base.clone());
+                    let (cats, groups, picks) = (found.cats, found.groups, found.picks);
+                    label::open(&app, &w.win, drive, base, cats, groups, picks);
+                }
                 Ok(Ok(found)) => {
                     let mut d = w.draft.borrow_mut();
                     // The categories may be others by now, and in another order.
@@ -1332,7 +1340,10 @@ fn show(app: &Rc<App>, known: rules::Known) {
     step.add_css_class("dim-label");
     let head = words(&format!("Tidy up {drive}"), "state-title");
     page.append(&line(&[head.upcast_ref(), step.upcast_ref()]));
-    let stay = "Files stay on this drive. Nothing is moved before you have looked at it.";
+    let stay = match label::on() {
+        true => "Nothing is moved. You will be asked where some of the files belong.",
+        false => "Files stay on this drive. Nothing is moved before you have looked at it.",
+    };
     page.append(&words(stay, "dim-label"));
 
     let pages = gtk::Stack::builder().vexpand(true).build();
