@@ -122,6 +122,8 @@ pub struct Rules<'a> {
     pub worker: &'a Path,
     /// Seconds since 1970.
     pub now: i64,
+    /// Counts the groups that are done.
+    pub seen: &'a AtomicUsize,
 }
 
 fn noun(t: Takes) -> &'static str {
@@ -318,6 +320,7 @@ impl Rules<'_> {
             };
             let pick = self.pick(drive, group, stop);
             lock()[i] = Some(pick);
+            self.seen.fetch_add(1, Relaxed);
         };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
         std::thread::scope(|s| (0..threads).for_each(|_| drop(s.spawn(work))));

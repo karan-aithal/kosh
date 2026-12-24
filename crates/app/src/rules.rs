@@ -2,7 +2,7 @@
 //! each rule would take. It only keeps the rules: nothing is moved here.
 use crate::{
     look, props,
-    sorting::{drive_of, usual},
+    sorting::{category, drive_of, usual},
     App,
 };
 use gtk::{gio, glib, prelude::*};
@@ -24,20 +24,20 @@ use std::{
 /// After the last key, before the files are counted again.
 const PAUSE: Duration = Duration::from_millis(150);
 
-struct Known {
-    drive: Found,
-    base: PathBuf,
-    cats: Vec<Category>,
-    rules: Vec<KeptRule>,
-    /// Folders whose files can be counted.
-    places: Vec<PathBuf>,
+pub struct Known {
+    pub drive: Found,
+    pub base: PathBuf,
+    pub cats: Vec<Category>,
+    pub rules: Vec<KeptRule>,
+    /// Folders whose files can be counted, and sorted.
+    pub places: Vec<PathBuf>,
 }
 
-fn read(folder: &Path, home: &Path, usual: &[PathBuf], ops: &ops::Ops) -> io::Result<Known> {
+pub fn read(folder: &Path, home: &Path, usual: &[PathBuf], ops: &ops::Ops) -> io::Result<Known> {
     let (drive, base) = drive_of(folder, home).map_err(io::Error::other)?;
     let kept = ops::Sorting::open(ops)?;
     let cats = kept.categories(&drive.uuid)?;
-    let cats = cats.into_iter().map(|c| Category::new(c.0)).collect();
+    let cats = cats.into_iter().map(category).collect();
     let rules = kept.rules(&drive.uuid)?;
     let here = folder.strip_prefix(&drive.path).unwrap_or(Path::new(""));
     let mut places = drive.offers(home, usual)?;
@@ -55,7 +55,7 @@ fn read(folder: &Path, home: &Path, usual: &[PathBuf], ops: &ops::Ops) -> io::Re
 }
 
 /// As it is shown: without the way to the home folder.
-fn short(p: &Path, base: &Path) -> String {
+pub fn short(p: &Path, base: &Path) -> String {
     match p.strip_prefix(base).unwrap_or(p) {
         p if p.as_os_str().is_empty() && base == Path::new("") => "The top of this drive".into(),
         p if p.as_os_str().is_empty() => "Home".into(),
@@ -271,7 +271,7 @@ impl Row {
     }
 }
 
-fn rule(k: &KeptRule) -> Rule {
+pub fn rule(k: &KeptRule) -> Rule {
     let [text, endings, kind, least, most, since, until] = k.words.clone();
     Rule {
         folder: k.folder.clone(),
@@ -307,9 +307,11 @@ struct Win {
     stop: RefCell<Arc<AtomicBool>>,
     /// Grows with every change, so that a late answer is not shown.
     round: Cell<u32>,
+    /// Runs when the rules were saved.
+    saved: Rc<dyn Fn()>,
 }
 
-fn files(n: usize) -> String {
+pub fn files(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{} file{s}", crate::find::number(n as u64))
 }
@@ -527,6 +529,7 @@ impl Win {
             let (row, why) = match done {
                 Ok(Ok(())) => {
                     w.win.close();
+                    (w.saved)();
                     let s = if n == 1 { "" } else { "s" };
                     return app.say(&format!("Saved. {n} rule{s} for sorting"));
                 }
@@ -550,9 +553,21 @@ pub fn open(app: &Rc<App>) {
     let Some(folder) = app.current().map(|p| p.path()) else {
         return;
     };
+    open_for(app, folder, app.win.upcast_ref(), None, Rc::new(|| ()));
+}
+
+/// Over the window `over`, with one more rule to begin with. `saved` runs when they were saved.
+pub fn open_for(
+    app: &Rc<App>,
+    folder: PathBuf,
+    over: &gtk::Window,
+    more: Option<KeptRule>,
+    saved: Rc<dyn Fn()>,
+) {
     if remote::split(&folder).is_some() {
         return app.say("Files on a server can't be sorted");
     }
+    let over = over.clone();
     let usual: Vec<_> = usual().into_iter().map(|u| u.0).collect();
     let (home, quick, app) = (glib::home_dir(), app.quick.clone(), app.clone());
     glib::spawn_future_local(async move {
@@ -565,16 +580,22 @@ pub fn open(app: &Rc<App>) {
                 crate::sorting::open(&app);
                 app.say("First choose the folders to sort into. Then rules can use them");
             }
-            Ok(Ok(k)) => show(&app, k),
+            Ok(Ok(k)) => show(&app, k, &over, more, saved),
             Ok(Err(e)) => app.say(&e.to_string()),
             Err(_) => app.say("The rules could not be read"),
         }
     });
 }
 
-fn show(app: &Rc<App>, known: Known) {
+fn show(
+    app: &Rc<App>,
+    known: Known,
+    over: &gtk::Window,
+    more: Option<KeptRule>,
+    saved: Rc<dyn Fn()>,
+) {
     let win = gtk::Window::builder()
-        .transient_for(&app.win)
+        .transient_for(over)
         .modal(true)
         .title("Rules for sorting")
         .default_width(720)
@@ -643,13 +664,18 @@ fn show(app: &Rc<App>, known: Known) {
         groups: RefCell::default(),
         stop: RefCell::default(),
         round: Cell::default(),
+        saved,
     });
     for k in &w.known.rules {
         w.add(k);
     }
-    if w.known.rules.is_empty() {
-        w.add(&KeptRule::default());
-    }
+    let first = w.known.rules.is_empty().then(KeptRule::default);
+    let made = more.is_some();
+    // The new rule is about files from there.
+    let from = more.as_ref().map(|k| &k.from);
+    let from = from.and_then(|f| w.known.places.iter().position(|p| p == f));
+    w.place.set_selected(from.unwrap_or(0) as u32);
+    let last = more.or(first).map(|k| w.add(&k));
     let on = |f: fn(&Rc<Win>)| {
         let w: Weak<Win> = Rc::downgrade(&w);
         move || w.upgrade().iter().for_each(f)
@@ -663,11 +689,16 @@ fn show(app: &Rc<App>, known: Known) {
         row.name.grab_focus();
         w.count_soon();
     });
+    // To the last one, once it has its place.
+    let down = scroll.vadjustment();
+    let down = move || {
+        let down = down.clone();
+        glib::idle_add_local_once(move || down.set_value(down.upper()));
+    };
+    let d = down.clone();
     add.connect_clicked(move |_| {
         f();
-        // Down to it, once it has its place.
-        let down = scroll.vadjustment();
-        glib::idle_add_local_once(move || down.set_value(down.upper()));
+        d();
     });
     let f = on(|w| w.win.close());
     cancel.connect_clicked(move |_| f());
@@ -679,6 +710,10 @@ fn show(app: &Rc<App>, known: Known) {
     });
     w.look();
     w.win.present();
+    if let Some(row) = last.filter(|_| made) {
+        row.name.grab_focus();
+        down();
+    }
     // Kept until the window closes.
     let own = RefCell::new(Some(w.clone()));
     w.win.connect_close_request(move |_| {

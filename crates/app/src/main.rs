@@ -16,6 +16,7 @@ mod pane;
 mod picker;
 mod prefs;
 mod props;
+mod review;
 mod rules;
 mod saved;
 mod servers;
@@ -65,6 +66,8 @@ struct Card {
 }
 
 struct App {
+    /// The review of each drive that was looked at, by the identity of the drive.
+    drafts: review::Drafts,
     win: gtk::ApplicationWindow,
     /// Left and right. The right one is hidden while it has no tabs.
     halves: [Half; 2],
@@ -1864,6 +1867,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         cancel: Arc::default(),
         keys: RefCell::new(keys::Keys::load()),
         trash: Default::default(),
+        drafts: Default::default(),
         history: Default::default(),
         cut: Cell::default(),
         owed: Cell::default(),
@@ -2024,7 +2028,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
         &["new-folder", "new-file"][..],
         &["undo", "redo", "history", "reopen-tab"],
         &["hidden", "refresh", "goto", "jump", "trash-open"],
-        &["sort-folders", "sort-rules"],
+        &["sort-review", "sort-folders", "sort-rules"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

@@ -51,6 +51,7 @@ dependencies = [
  "remote",
  "search",
  "toml_edit",
+ "worker",
  "zeroize",
 ]
 

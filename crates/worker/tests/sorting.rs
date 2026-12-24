@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicUsize},
 };
 
 struct Tmp(PathBuf);
@@ -49,6 +49,7 @@ impl Tmp {
             own,
             worker: Path::new(env!("CARGO_BIN_EXE_worker")),
             now: NOW,
+            seen: &AtomicUsize::new(0),
         };
         let picks = r.picks(&d, &found.groups, &go).unwrap();
         let name = |g: &Vec<Item>| g[0].path.display().to_string();
@@ -388,6 +389,7 @@ fn already_there_changed_and_no_sandbox() {
         own: &Own::default(),
         worker: Path::new("/none"),
         now: NOW,
+        seen: &AtomicUsize::new(0),
     };
     let mut item = Item {
         path: "Pictures/b.jpg".into(),
@@ -465,6 +467,7 @@ fn own_rules_come_first() {
         own: &own,
         worker: Path::new("/none"),
         now: NOW,
+        seen: &AtomicUsize::new(0),
     };
     let d = Drive::open(&t.0).unwrap();
     let e = r.picks(&d, &[], &AtomicBool::new(false)).unwrap_err();

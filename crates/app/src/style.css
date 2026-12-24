@@ -117,3 +117,12 @@ list { background: @page; color: @ink; }
 .lines { border-top: 1px solid @line; background: @page; }
 .lines > .title { padding: 6px 12px; font-weight: bold; }
 .lines row { padding: 2px 12px; }
+
+.review { background: @page; color: @ink; }
+.review row { padding: 4px 8px; border-radius: 6px; }
+.review row:hover { background: alpha(@ink, 0.05); }
+.review row:selected { background: @picked; color: @ink; }
+.review row:selected .dim-label { color: @ink; }
+.review .arrow { color: @dim; -gtk-icon-size: 14px; }
+.review .arrow.open { -gtk-icon-transform: rotate(90deg); }
+.review check:disabled { opacity: 0.35; }

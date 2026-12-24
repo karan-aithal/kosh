@@ -16,11 +16,13 @@
 mod cats;
 mod drives;
 mod own;
+mod review;
 mod rules;
 mod scan;
 pub use cats::{starters, Category, Takes};
 pub use drives::{drives, Found, Kind};
 pub use own::{Count, Own, Rule};
+pub use review::{visible, Fate};
 pub use rules::{Note, Pick, Place, Reason, Rules};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};

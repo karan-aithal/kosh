@@ -59,6 +59,14 @@ pub fn drive_of(folder: &Path, home: &Path) -> Result<(Found, PathBuf), String> 
     Ok((drive, base))
 }
 
+pub fn category((folder, about, takes): ops::Kept) -> Category {
+    Category {
+        folder,
+        about,
+        takes: Takes::from_id(&takes),
+    }
+}
+
 /// What to show for this drive: what was kept, then what is there, then what is usual.
 fn read(folder: &Path, home: &Path, usual: &Usual, ops: &ops::Ops) -> Result<Known, String> {
     let (found, base) = drive_of(folder, home)?;
@@ -66,15 +74,7 @@ fn read(folder: &Path, home: &Path, usual: &Usual, ops: &ops::Ops) -> Result<Kno
     let kept = ops::Sorting::open(ops).and_then(|s| s.categories(&found.uuid));
     let kept = kept.map_err(text)?;
     let mut cats: Vec<(Category, bool)> = vec![];
-    for (folder, about, takes) in kept {
-        let takes = Takes::from_id(&takes);
-        let c = Category {
-            folder,
-            about,
-            takes,
-        };
-        cats.push((c, true));
-    }
+    cats.extend(kept.into_iter().map(|k| (category(k), true)));
     let first = cats.is_empty();
     let drive = Drive::open(&found.path).map_err(text)?;
     let paths: Vec<_> = usual.iter().map(|u| u.0.clone()).collect();
@@ -229,9 +229,15 @@ pub fn open(app: &Rc<App>) {
     let Some(folder) = app.current().map(|p| p.path()) else {
         return;
     };
+    open_for(app, folder, app.win.upcast_ref(), Rc::new(|| ()));
+}
+
+/// Over the window `over`. `saved` runs when something was saved.
+pub fn open_for(app: &Rc<App>, folder: PathBuf, over: &gtk::Window, saved: Rc<dyn Fn()>) {
     if remote::split(&folder).is_some() {
         return app.say("Files on a server can't be sorted");
     }
+    let over = over.clone();
     let (home, usual, quick) = (glib::home_dir(), usual(), app.quick.clone());
     let app = app.clone();
     glib::spawn_future_local(async move {
@@ -240,14 +246,14 @@ pub fn open(app: &Rc<App>) {
             read(&folder, &home, &usual, &ops.map_err(|e| e.to_string())?)
         });
         match work.await {
-            Ok(Ok(known)) => show(&app, known),
+            Ok(Ok(known)) => show(&app, known, &over, saved),
             Ok(Err(e)) => app.say(&e),
             Err(_) => app.say("The folders of this drive could not be read"),
         }
     });
 }
 
-fn show(app: &Rc<App>, known: Known) {
+fn show(app: &Rc<App>, known: Known, over: &gtk::Window, saved: Rc<dyn Fn()>) {
     let drive = match (known.drive.path.file_name(), known.base.file_name()) {
         // The home folder is what people know.
         (_, Some(_)) => "your home folder".to_owned(),
@@ -255,7 +261,7 @@ fn show(app: &Rc<App>, known: Known) {
         (None, None) => "this drive".to_owned(),
     };
     let win = gtk::Window::builder()
-        .transient_for(&app.win)
+        .transient_for(over)
         .modal(true)
         .title("Folders to sort into")
         .default_width(620)
@@ -330,6 +336,7 @@ fn show(app: &Rc<App>, known: Known) {
     save.connect_clicked(move |save| {
         let (rows, known, problem) = (rows.clone(), known.clone(), problem.clone());
         let (app, w, save) = (app.clone(), w.clone(), save.clone());
+        let saved = saved.clone();
         glib::spawn_future_local(async move {
             let (Some(app), Some(w)) = (app.upgrade(), w.upgrade()) else {
                 return;
@@ -372,10 +379,12 @@ fn show(app: &Rc<App>, known: Known) {
             let (row, text) = match done {
                 Ok(Ok(true)) => {
                     w.close();
+                    saved();
                     return app.say("Saved. One of your rules needs a folder that is gone now");
                 }
                 Ok(Ok(false)) => {
                     w.close();
+                    saved();
                     let s = if n == 1 { "" } else { "s" };
                     return app.say(&format!("Saved. {n} folder{s} to sort into"));
                 }

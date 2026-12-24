@@ -21,7 +21,7 @@ pub type Show = Rc<dyn Fn(Vec<Row>, &str, bool)>;
 /// `find` is told what was typed and shows the rows for it, at once or later, also repeatedly;
 /// `go` gets the chosen one of the rows shown last.
 pub fn open(
-    parent: &gtk::ApplicationWindow,
+    parent: &impl IsA<gtk::Window>,
     title: &str,
     hint: &str,
     cut: gtk::pango::EllipsizeMode,

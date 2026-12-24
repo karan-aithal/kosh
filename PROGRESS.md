@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-06, the review window. P4-01, 03, 04 and 05 are done, P4-02 except for its window.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-07, moving, with stop, summary and undo. P4-01 to 06 are done, P4-02 except for its window.
 
 | Task | State |
 |---|---|
@@ -52,6 +52,7 @@
 | P4-02 | the rules are done, the same section; choosing folders in a window comes with P4-06 |
 | P4-03 | done, see "Sorting: categories and built-in rules (P4-03, P4-05)" at the end |
 | P4-04 | done, see "Sorting: own rules (P4-04)" at the end |
+| P4-06 | done, see "Sorting: the review (P4-06)" at the end |
 | P4-05 | done, the section of P4-03; nothing in the window uses the rules before P4-06 |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -696,3 +697,17 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tests: `own.rs`, `own_rules_come_first` in `worker/tests/sorting.rs`, `rules_keep_their_order` in `ops/tests/store.rs`. Six protections switched off one at a time, each was noticed. The window was tried with demo files: two rules, changing their order, saving, an empty rule, a wrong size, a date, a folder, and a category taken away.
 - Not tested: the time for a count with very many files (end), names of kept folders that are no text, the window with a screen reader.
 - The GitHub check of 116e2c4 failed in `typed_by_the_user` (`organizer/tests/cats.rs`): the container's file system is an overlay, which the program treats as unknown and so allows only names that Windows can open too. The test expected that only of NTFS. The test was corrected, the program not changed. The check stopped there, so the tests after it did not run on GitHub; those of `organizer` and the sorting tests of `worker` were run here on an overlay as root, and pass.
+
+## Sorting: the review (P4-06)
+
+2026-12-24. The GitHub check of f052cdf passed.
+
+- Window: menu, "Tidy up this drive" (`app/src/review.rs`). Three steps: choose folders (the rest of P4-02), see where files may go, look through the suggestions. The windows for folders and rules open from it. Nothing is moved: the button says how many files would be, and is off until P4-07.
+- `Drive::arrange` (`organizer/src/review.rs`) says for each group what would happen: moves, the same name twice in the list, the name is taken, in place already, changed since, or the folder can't be used. It looks at the drive and changes nothing. A file has to have the size and time it was listed with. `Drive::plan` is only used by tests now.
+- One line is one group: files that belong to it are named by number. What can't move has no tick to set, and says why. Of two files with one name the first has the tick.
+- Keys: arrows, Space, M (type a part of the folder), R (a rule for files like this one), Left and Right, Shift for several lines. They act on a whole part too. After three files of one ending sent to one folder a rule is offered, once.
+- What the user decided is kept by file, so it survives a new look and a changed rule. It is in memory only: closing the window keeps it, quitting the program does not.
+- Characters that turn the direction of a name round are shown as `[U+202E]` here. The normal file list does not do that yet.
+- `ponytail`: after a changed rule everything is looked through again, pictures too. Asking only the rules again would be quicker.
+- Tests: `organizer/tests/review.rs` (tmpfs, ext4, NTFS, overlay), `choices_of_the_user_count_more` in `app`. Eight protections switched off one at a time, each was noticed. The window was tried with demo files, also with 10,000 suggestions by keyboard: ticks, a whole part, Home, End, page keys, sending all of them elsewhere.
+- Not tested: speed (end), a screen reader, thousands of real photos, drives of the owner. The probe of P4-01 does not run here; P4-07 has to run it before the first move.

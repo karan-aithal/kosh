@@ -137,7 +137,7 @@ pub fn starters(base: &Path, have: &[Category]) -> Vec<Category> {
 }
 
 /// Turns the direction of the text round, or can't be seen at all.
-fn hides(c: char) -> bool {
+pub(crate) fn hides(c: char) -> bool {
     matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
