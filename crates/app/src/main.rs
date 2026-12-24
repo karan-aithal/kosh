@@ -8,6 +8,7 @@ mod history;
 mod keep;
 mod keys;
 mod label;
+mod language;
 mod lines;
 mod look;
 mod model;
@@ -2036,7 +2037,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
         &["new-folder", "new-file"][..],
         &["undo", "redo", "history", "reopen-tab"],
         &["hidden", "refresh", "goto", "jump", "trash-open"],
-        &["sort-review", "sort-folders", "sort-rules"],
+        &["sort-review", "sort-folders", "sort-rules", "sort-model"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

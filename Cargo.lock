@@ -41,6 +41,7 @@ dependencies = [
 name = "app"
 version = "0.0.1"
 dependencies = [
+ "classify",
  "futures-channel",
  "futures-util",
  "gtk4",
@@ -197,6 +198,14 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common",
  "inout",
+]
+
+[[package]]
+name = "classify"
+version = "0.0.1"
+dependencies = [
+ "rustix",
+ "sha2",
 ]
 
 [[package]]

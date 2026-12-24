@@ -57,6 +57,7 @@
 | P4-07 | done, see "Sorting: moving and undo (P4-07)" at the end |
 | P4-08 | the tool is done, see "Sorting: the labelled sample (P4-08)" at the end. The owner still has to label about 300 files; only then is there a baseline |
 | P4-09 | first choice made, see "Sorting: engine and model (P4-09)" at the end. It is only final when it has been measured on the owner's sample |
+| P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -772,3 +773,17 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - The table can be read piece by piece from the disk (`read_at`), with the same results. The memory goes to the word list of `tokenizers`.
 - Fixed versions, for P4-10: `minishlab/potion-multilingual-128M` at `73908c3438cf03b6a01bcb9611d62b23d0726f08`; `model.safetensors` 512,361,560 bytes, SHA-256 `14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397`; `tokenizer.json` 18,616,131 bytes, SHA-256 `19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1`.
 - `tokenizers` 0.23.1, without its default features. 1.0 came out on 2026-12-15 and is too young.
+
+## Sorting: fetching the model (P4-10)
+
+2026-12-25. The GitHub check of 282ee83 passed. That of fd41760 had failed only because Rust 1.101 is stricter about one old line.
+
+- New crate `classify`, module `model`. Window: menu, "Language model for sorting" (`app/src/language.rs`). It shows source, size, licence and folder before anything is fetched, and says plainly that sorting does not use the model yet.
+- Nothing is fetched without the button. The system's `curl` does it (https only, also after a redirect; without the user's `curl` settings), so there are no new libraries and Ubuntu keeps the encryption up to date. **For P7: the package has to depend on `curl`**; without it the window says how to install it.
+- Revision, sizes and SHA-256 are in the source. Until the sum is right a file is called `.part`. A wrong or longer one is thrown away. A broken or stopped download goes on where it was, also after a restart; what was there before is summed again. If the server can't go on in the middle it starts over.
+- The download goes on when the window is closed and ends with the program. Only one at a time (a lock file). 200 MB stay free on the drive.
+- Deleting takes away its own files by name, and the folder only if nothing else is in it.
+- Whether the model is there is decided by names and sizes. The sum is checked once, when it arrives. `ponytail`: a file changed later with the same size is not noticed; P4-11 can sum it again when it loads the model.
+- Tests: `classify/src/model/tests.rs`, against a small server that cuts off, alters, sends too much or too little, stalls, refuses, and leads to a file of this computer. Ten protections switched off one at a time, nine were noticed; the tenth (`--proto-redir`) is a second lock, `--proto` stops the same.
+- Tried in the window in the sandbox with the real model: stop, go on, quit in the middle (no `curl` was left), finish with the window closed, both sums right, opened without internet, deleted.
+- Not tested: a proxy, a full drive for real, a screen reader, an Ubuntu without `curl`.

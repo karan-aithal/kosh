@@ -9,6 +9,7 @@ listing = { path = "../listing" }
 search = { path = "../search" }
 ops = { path = "../ops" }
 organizer = { path = "../organizer" }
+classify = { path = "../classify" }
 remote = { path = "../remote" }
 worker = { path = "../worker" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
