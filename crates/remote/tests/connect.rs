@@ -381,6 +381,74 @@ fn nothing_is_left_when_the_program_is_killed() {
     gone(&config);
 }
 
+/// The agent has the key open, so there is nothing to ask but the key of the server.
+#[test]
+fn with_an_agent() {
+    let d = Dir::new("agent");
+    let s = Server::new(&d, "host", KEYS_ONLY);
+    let run = |c: &mut Command| assert!(c.status().unwrap().success());
+    fs::copy(d.at("user"), d.at("open")).unwrap();
+    let change = ["-q", "-p", "-P", "test phrase", "-N", "", "-f"];
+    run(Command::new("ssh-keygen").args(change).arg(d.at("open")));
+    let socket = d.at("agent");
+    let mut agent = Command::new("ssh-agent");
+    agent.arg("-D").arg("-a").arg(&socket).stdout(Stdio::null());
+    let mut agent = agent.spawn().unwrap();
+    while !socket.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut add = Command::new("ssh-add");
+    run(add
+        .arg("-q")
+        .arg(d.at("open"))
+        .env("SSH_AUTH_SOCK", &socket));
+    fs::remove_file(d.at("open")).unwrap();
+    let config = d.config(&format!(
+        "Host web\n Port {}\n IdentityAgent {}",
+        s.1,
+        socket.display()
+    ));
+    let (c, rx) = start("web", &config);
+    asked(&rx).1.answer("yes").unwrap();
+    ready(&rx);
+    drop(c);
+    assert_eq!(ended(&rx), End::Stopped);
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+}
+
+/// A crash of the helper, with the answer in its memory, must not reach a crash reporter.
+#[test]
+fn a_crash_leaves_no_dump() {
+    use std::{io::Read, os::unix::net::UnixListener, os::unix::process::ExitStatusExt};
+    let d = Dir::new("crash");
+    let l = UnixListener::bind(d.at("ask")).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_askpass"));
+    c.arg("Enter passphrase").env(remote::ASK, d.at("ask"));
+    let mut c = c.spawn().unwrap();
+    // It has asked, so it waits for the answer now.
+    let mut line = l.accept().unwrap().0;
+    line.read_to_string(&mut String::new()).unwrap();
+    let mut kill = Command::new("kill");
+    kill.args(["-ABRT", &c.id().to_string()]).status().unwrap();
+    let end = c.wait().unwrap();
+    assert!(end.signal() == Some(6) && !end.core_dumped(), "{end:?}");
+
+    // The same for this program and what it starts, `ssh` first of all.
+    drop(start("nowhere", &d.config("")));
+    let limits = |p: &str| fs::read_to_string(format!("/proc/{p}/limits")).unwrap();
+    let core = |l: String| {
+        l.lines()
+            .any(|l| l.starts_with("Max core file size        1 "))
+    };
+    assert!(core(limits("self")));
+    let mut child = Command::new("sleep").arg("9").spawn().unwrap();
+    let child_has = core(limits(&child.id().to_string()));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(child_has);
+}
+
 /// Needs a user with a password, so it runs only where one may be made: in CI.
 /// `FM_TEST_LOGIN` is `user:password`.
 #[test]

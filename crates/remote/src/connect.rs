@@ -105,6 +105,7 @@ pub fn connect(
     helper: PathBuf,
     mut tell: impl FnMut(Event) + Send + 'static,
 ) -> io::Result<Connection> {
+    crate::no_dumps()?;
     let (mine, stop) = UnixStream::pair()?;
     let to = to.clone();
     let thread = std::thread::Builder::new()

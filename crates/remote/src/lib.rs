@@ -15,3 +15,19 @@ pub use sftp::{
 
 /// Tells the helper where to bring a question.
 pub const ASK: &str = "FILEMANAGER_ASK";
+
+/// A crash must not leave a password on the drive. Also holds for programs started from here on.
+pub fn no_dumps() -> std::io::Result<()> {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    // Not 0: that stops files, but the system still hands all memory to a crash reporter if it
+    // has one, as Ubuntu does. Only for 1 the kernel leaves that out too.
+    let now = getrlimit(Resource::Core);
+    let one = Some(1);
+    Ok(setrlimit(
+        Resource::Core,
+        Rlimit {
+            current: one,
+            ..now
+        },
+    )?)
+}

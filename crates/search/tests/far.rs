@@ -349,6 +349,13 @@ fn a_hostile_find_and_a_slow_one() {
     let (rows, r, _) = run(&p.far(), &q("e", false));
     assert_eq!(rows.keys().collect::<Vec<_>>(), [b"good-e"]);
     assert_eq!(r.end, End::Complete);
+    // It did not read what it was told. This is more than fits into the pipe, so that shows.
+    let much = Query {
+        excluded: vec!["x".repeat(5000); 50],
+        ..q("e", false)
+    };
+    let (rows, r, _) = run(&p.far(), &much);
+    assert_eq!((rows.len(), r.end), (1, End::Complete));
     // Cut off in the middle of its answer: what is there stays, and it is said.
     fs::remove_file(&marks).unwrap();
     let cut = bad.replace("exit 0", "exit 255");

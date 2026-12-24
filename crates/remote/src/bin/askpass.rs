@@ -1,6 +1,5 @@
 //! `ssh` starts this program with a question. It hands the question to the file manager over a
 //! private socket and prints the answer.
-use rustix::process::{setrlimit, Resource, Rlimit};
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
@@ -10,12 +9,7 @@ use std::{
 use zeroize::Zeroizing;
 
 fn ask() -> io::Result<bool> {
-    // A crash must not leave an answer on the drive.
-    let none = Rlimit {
-        current: Some(0),
-        maximum: Some(0),
-    };
-    setrlimit(Resource::Core, none)?;
+    remote::no_dumps()?;
     let (Some(socket), Some(question)) =
         (std::env::var_os(remote::ASK), std::env::args_os().nth(1))
     else {

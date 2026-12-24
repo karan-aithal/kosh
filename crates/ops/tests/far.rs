@@ -883,6 +883,41 @@ fn cut_off_many_times() {
     }
 }
 
+/// The size the plan asks for. Needs 2 GB on the drive, so it is started by hand.
+#[test]
+#[ignore = "large"]
+fn a_gigabyte_cut_off_twenty_times() {
+    let sum = |f: PathBuf| {
+        let out = Command::new("sha256sum").arg(f).output().unwrap().stdout;
+        String::from_utf8(out[..64].to_vec()).unwrap()
+    };
+    for (up, name) in [(true, "long-up"), (false, "long-down")] {
+        let p = Place::new(name);
+        let src = if up { p.near("d") } else { p.far("d") };
+        let mut make = Command::new("sh");
+        make.args(["-c", "head -c 1G /dev/urandom >\"$0\""])
+            .arg(&src);
+        assert!(make.status().unwrap().success());
+        let want = sum(src);
+        let mut random = noise(8 * 20).into_iter().step_by(8).map(usize::from);
+        let mut after = || (15 << 20) + random.next().unwrap() * (100 << 10);
+        let mut g = Going::new(&p, up, Kind::Copy, after());
+        for _ in 1..20 {
+            cut(&p, up, after());
+            let (failed, notes) = g.again();
+            assert_eq!(failed, 1);
+            assert!(notes[0].contains("goes on where it stopped"), "{notes:?}");
+        }
+        let half = fs::metadata(g.half()).unwrap();
+        assert!(half.len() > 100 << 20, "only {} there", half.len());
+        p.connect("");
+        assert_eq!(g.again(), (0, vec![]));
+        assert_eq!(fs::metadata(g.dest("d")).unwrap().ino(), half.ino());
+        assert_eq!(sum(g.dest("d")), want);
+        nothing_hidden(&p.root);
+    }
+}
+
 #[test]
 fn what_changed_while_it_was_cut_off() {
     for (up, name) in [(true, "chg-up"), (false, "chg-down")] {

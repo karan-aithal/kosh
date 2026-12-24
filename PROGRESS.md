@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the gate of phase 3. All its tasks are written; measuring waits for the end.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the owner's go-ahead for phase 4. All tasks of phase 3 are written; its gate is open only for what waits for the end, see "Phase 3 gate".
 
 | Task | State |
 |---|---|
@@ -624,3 +624,26 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tests, in the sandbox: the five `between_servers…` in `crates/ops/tests/far.rs`; one cuts off either server again and again. Five guards were switched off once, and each time a test failed. In the window, with two real `sshd`: a folder copied, the question about a taken name, 1.5 GB moved.
 - `goes_on_after_a_crash_or_is_thrown_away` failed once by chance. Probable cause: a process started by another test held the lock of the database for a moment, so the program took itself for a second window. The test tries again now.
 - Not tested: two real servers elsewhere, a slow or bad line. In the window: pause, cancel, losing a connection and dragging between two servers.
+
+## Phase 3 gate, 2026-12-24: passed except for what is measured at the end
+| Case in `ssh.md` | Checked by |
+|---|---|
+| Unknown key refused, trusted; changed key | `unknown_then_trusted_then_changed`, `scripts/check-ssh.sh` |
+| Key with passphrase, agent, password, question of the server | the same, `with_an_agent` (new), `passwords` (only on GitHub). A real one-time code was not tried, only a question of the same kind |
+| Wrong saved answer: one try, then asks | in the window (P3-05), with a passphrase; with a password only its parts |
+| Server imitates a passphrase question | `questions_are_told_apart`, `kept_and_forgotten`; not with a real server that does it |
+| Jump host, both keys unknown | `through_another_server`. Known limit: the server is named by address and port |
+| Alias that is an option | `addresses`: refused before anything is started |
+| Hostile file names | listed and searched: `folders_of_a_server`, `crates/search/tests/far.rs`; copied: `there_and_back` |
+| Server sends `../../x` | `a_hostile_server` |
+| 20 cuts in 1 GB | `a_gigabyte_cut_off_twenty_times` (new, by hand: `--ignored`, needs 2 GB): SHA-256 the same, both directions |
+| Source changes during a pause | `what_changed_while_it_was_cut_off`, `a_change_is_said` |
+| Server full | `a_full_server` |
+| 300 ms and 2% loss | works: `connect.rs` passes, and in the window connecting, 5,000 files, copying, resuming. **Whether it stays in the frame budget is not measured**, that waits for the end |
+| App killed during a transfer | in the window, over that bad line: no `ssh` left, went on in the same half file, identical |
+
+- **Secrets:** a session in the window under `strace`, which saw every program start with all arguments and the environment, and every write: wrong passphrase, right one, remembered, second server, copy, search, restart. The passphrase went only through the private socket to `askpass` and from there to `ssh`. It was in no file. With a password instead of a passphrase only `ps` was looked at (`passwords`).
+- **Found and fixed, crash dumps:** `askpass` set the size limit for dumps to 0. That stops files, but Ubuntu still hands the memory to its crash reporter. With 1 the kernel does neither. Now set in `remote::no_dumps`, also for the app from its first connection on and for the `ssh` it starts. Programs opened from the app after that leave no crash report either. Test: `a_crash_leaves_no_dump`, which failed with the old value.
+- **Found and fixed, searching:** if a program on the server ended before it had read what it was told, that was taken for a lost connection, by chance. This also was the failure of the check of P3-14 on GitHub. Its answer and exit code count now.
+- **`~/.ssh`:** in that session (with a folder made for it) settings and keys stayed the same to the byte, `known_hosts` got one line for each server that was trusted. The program itself writes nothing there, only `ssh` does.
+- To try a bad line without rights: `unshare -rn`, then `tc qdisc add dev lo root netem delay 150ms loss 2%`, then `unshare -U --map-user=1000 --map-group=1000` for everything else.

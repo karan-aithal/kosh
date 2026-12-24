@@ -226,6 +226,15 @@ impl Tool {
     }
 }
 
+/// All that a program is to know. If it ended without reading that, its answer and its code say
+/// more than the broken pipe does.
+fn tell(mut to: ChildStdin, words: &[u8]) -> io::Result<()> {
+    match to.write_all(words) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        r => r,
+    }
+}
+
 /// Ends as soon as nobody waits for it any more.
 struct Output<'a> {
     from: ChildStdout,
@@ -282,9 +291,8 @@ impl Tools {
     ) -> Option<&Shell> {
         let shell = self.shell.as_ref()?;
         let ask = || {
-            let (mut tool, mut to, from) = Tool::start(shell, what)?;
-            to.write_all(&words?)?;
-            drop(to);
+            let (mut tool, to, from) = Tool::start(shell, what)?;
+            tell(to, &words?)?;
             let until = Some(Instant::now() + Duration::from_secs(10));
             let mut said = vec![];
             let from = Output { from, stop, until };
@@ -617,10 +625,9 @@ fn find(
     each: &(dyn Fn(Step) -> bool + Sync),
 ) -> io::Result<()> {
     let words = joined(&how.words(root, (!how.subfolders).then_some("1")))?;
-    let (mut tool, mut to, from) = Tool::start(shell, FIND)?;
+    let (mut tool, to, from) = Tool::start(shell, FIND)?;
     // It reads all of them before it says anything, so this does not wait for long.
-    to.write_all(&words).map_err(|_| gone())?;
-    drop(to);
+    tell(to, &words).map_err(|_| gone())?;
     let mut from = BufReader::new(Output {
         from,
         stop,
