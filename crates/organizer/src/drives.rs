@@ -112,6 +112,18 @@ fn plain_text(t: &[u8]) -> PathBuf {
 }
 
 impl Found {
+    /// Where new categories go: the home folder if it is on this drive, otherwise its top.
+    /// Nothing on a drive with only the system.
+    pub fn base(&self, home: &Path) -> Option<PathBuf> {
+        match home.strip_prefix(&self.path) {
+            // The home folder can have a drive of its own, mounted below this one.
+            Ok(p) if crate::Drive::open(&self.path).is_ok_and(|d| d.dir(p).is_ok()) => {
+                Some(p.into())
+            }
+            _ => (self.path != Path::new("/")).then(PathBuf::new),
+        }
+    }
+
     /// Folders to offer, as paths on this drive. `usual` are Downloads, Pictures and so on. On a
     /// drive with the system or the home folder only those, elsewhere the drive itself and the
     /// folders at its top.

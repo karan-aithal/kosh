@@ -18,8 +18,9 @@ pub(crate) const MOST_REASON: u32 = 4096;
 /// What was read, and whether there was more; or why it was not read.
 pub type Answer = Result<(Vec<u8>, bool), String>;
 
-/// Gives up all rights, reads the file that is the input, and answers. Returns the exit code.
-pub fn serve(job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
+/// Gives up all rights, reads the file that is the input, at most `most` bytes of it, and answers.
+/// Returns the exit code.
+pub fn serve(most: u64, job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
     // Without a word: then the other side knows that nothing was read.
     if lock().is_err() {
         return 3;
@@ -34,7 +35,7 @@ pub fn serve(job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
         let mut file = vec![];
         io::stdin()
             .lock()
-            .take(super::MOST_INPUT)
+            .take(most.min(super::MOST_INPUT))
             .read_to_end(&mut file)?;
         let (kind, answer) = match job(file) {
             Ok((answer, cut)) => (u8::from(cut), answer),

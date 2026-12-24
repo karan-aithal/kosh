@@ -1,9 +1,10 @@
 //! Older, newer and broken databases.
-use ops::{Folders, Ops, Queue, TrashCfg};
+use ops::{Folders, Kept, Ops, Queue, Sorting, TrashCfg};
 use rusqlite::Connection;
 use std::{
     ffi::OsStr,
     fs,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -56,6 +57,8 @@ fn only_looks(d: &Path) -> String {
     assert_eq!(other.history(9).unwrap_err().to_string(), problem);
     let f = Folders::open(&other).unwrap();
     assert!(f.set(d, "size", "").is_err());
+    let mut s = Sorting::open(&other).unwrap();
+    assert!(s.set_categories("x", &[]).is_err());
     problem
 }
 
@@ -71,7 +74,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
         .set(&d, "size", "grid")
         .unwrap();
     drop(ops);
-    assert_eq!(version(&d.join("j.db")), 2);
+    assert_eq!(version(&d.join("j.db")), 3);
 
     let bak = d.join("j.v0.bak");
     assert_eq!(version(&bak), 0);
@@ -87,7 +90,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
     // A new one needs no backup.
     let n = dir("fresh");
     drop(open(&n));
-    assert_eq!(version(&n.join("j.db")), 2);
+    assert_eq!(version(&n.join("j.db")), 3);
     assert!(!n.join("j.v0.bak").exists());
     fs::remove_dir_all(d).unwrap();
     fs::remove_dir_all(n).unwrap();
@@ -159,5 +162,28 @@ fn no_upgrade_under_an_open_window() {
     assert_eq!(version(&d.join("j.db")), 0);
     drop((c, lock));
     assert_eq!(open(&d).0.problem(), None);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn categories_belong_to_one_drive() {
+    let d = dir("categories");
+    let (ops, _) = open(&d);
+    let mut s = Sorting::open(&ops).unwrap();
+    let odd = Path::new(OsStr::from_bytes(b"in\nv\xff"));
+    let one = |p: &Path, about: &str| -> Kept { (p.into(), about.into(), "pictures".into()) };
+    let first = [one(Path::new("b"), "it's \"mine\""), one(odd, "")];
+    s.set_categories("A", &first).unwrap();
+    s.set_categories("B", &[one(Path::new("b"), "other")])
+        .unwrap();
+    // Twice the same folder: nothing of it is kept.
+    let twice = [one(odd, ""), one(odd, "")];
+    assert!(s.set_categories("A", &twice).is_err());
+    let again = Sorting::open(&ops).unwrap();
+    assert_eq!(again.categories("A").unwrap(), first);
+    assert_eq!(again.categories("B").unwrap().len(), 1);
+    assert_eq!(again.categories("C").unwrap(), []);
+    s.set_categories("A", &first[1..]).unwrap();
+    assert_eq!(again.categories("A").unwrap(), first[1..]);
     fs::remove_dir_all(d).unwrap();
 }

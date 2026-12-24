@@ -2,6 +2,7 @@
 //!
 //! The classifier (rules or AI) only ever returns a category index. It never
 //! supplies a path, so a hostile file name or document cannot steer a move.
+//! Folders below a category (a year, an album) are single cleaned names, see `Place`.
 //! Staying on the drive is enforced by the kernel, not by comparing strings:
 //! * `openat2` with BENEATH | NO_XDEV | NO_SYMLINKS refuses `..`, other mounts
 //!   and symlinks while resolving folders;
@@ -12,13 +13,18 @@
 //! in between leaves one file with two names, never a lost file.
 //!
 //! There is deliberately no copy-and-delete fallback and no plain `rename`.
+mod cats;
 mod drives;
+mod rules;
 mod scan;
+pub use cats::{starters, Category, Takes};
 pub use drives::{drives, Found, Kind};
+pub use rules::{Note, Pick, Place, Reason, Rules};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
 pub use scan::{in_use, How, Item, Scan, Why};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
@@ -29,12 +35,8 @@ pub struct Drive {
     root: OwnedFd,
     /// FAT and exFAT invent inode numbers, so they may change after a remount.
     stable_inodes: bool,
-}
-
-/// A destination the user allowed, relative to the drive root.
-#[derive(Clone, Debug)]
-pub struct Category {
-    pub folder: PathBuf,
+    /// Windows may read it too, so names have to suit it.
+    windows: bool,
 }
 
 /// One reviewed move. `ino`, `size` and `mtime` pin the file the user looked at.
@@ -81,9 +83,12 @@ impl Drive {
         let root = fs::open(mount_point, flags, Mode::empty())?;
         const FAT: u64 = 0x4d44;
         const EXFAT: u64 = 0x2011_bab0;
+        // ext4 and its older kinds, btrfs, xfs, f2fs, tmpfs.
+        const LINUX: [u64; 5] = [0xef53, 0x9123_683e, 0x5846_5342, 0xf2f5_2010, 0x0102_1994];
         let kind = fs::fstatfs(&root)?.f_type as u64;
         Ok(Self {
             root,
+            windows: !LINUX.contains(&kind),
             stable_inodes: kind != FAT && kind != EXFAT,
         })
     }
@@ -182,17 +187,20 @@ impl Drive {
     /// Builds a reviewable plan. Changes nothing. `None` means "leave it alone".
     pub fn plan(
         &self,
-        picks: &[(PathBuf, Option<usize>)],
+        picks: &[(PathBuf, Option<Place>)],
         cats: &[Category],
     ) -> io::Result<Vec<Move>> {
         let mut out = Vec::new();
-        for (from, pick) in picks {
-            let Some(cat) = pick.and_then(|i| cats.get(i)) else {
+        let mut spelled = HashMap::new();
+        for (from, place) in picks {
+            let place = place.as_ref();
+            let Some((cat, place)) = place.and_then(|p| Some((cats.get(p.category)?, p))) else {
                 continue;
             };
             plain(&cat.folder)?;
+            let folder = self.folder_of(cat, place, &mut spelled);
             let (parent, name) = split(from)?;
-            if parent == cat.folder {
+            if parent == folder {
                 continue;
             }
             let st = fs::statat(self.dir(parent)?, name, AtFlags::SYMLINK_NOFOLLOW)?;
@@ -201,13 +209,33 @@ impl Drive {
             }
             out.push(Move {
                 from: from.clone(),
-                to: cat.folder.join(name),
+                to: folder.join(name),
                 ino: st.st_ino,
                 size: st.st_size,
                 mtime: st.st_mtime,
             });
         }
         Ok(out)
+    }
+
+    /// With folders that are there already, or come earlier in the plan, as they are written:
+    /// "ABBA" and "Abba" would be two folders here and one in Windows.
+    fn folder_of(
+        &self,
+        cat: &Category,
+        place: &Place,
+        spelled: &mut HashMap<(PathBuf, String), OsString>,
+    ) -> PathBuf {
+        let mut at = cat.folder.clone();
+        for name in place.below() {
+            let known = spelled.entry((at.clone(), name.to_lowercase()));
+            let name = known.or_insert_with(|| {
+                let there = self.spelled(&at, OsStr::new(name));
+                there.unwrap_or_else(|| name.into())
+            });
+            at.push(name);
+        }
+        at
     }
 
     fn rename(

@@ -25,6 +25,8 @@ use std::{
 pub const MOST_INPUT: u64 = 50_000_000;
 /// To be raised whenever the text of a document comes out differently: texts are kept.
 pub const TEXTS: u32 = 1;
+/// Bytes of an answer of `facts`.
+const MOST_FACTS: u32 = 8192;
 /// The longest a file may take.
 pub const MOST_TIME: Duration = Duration::from_secs(20);
 
@@ -76,10 +78,54 @@ pub fn text(
     most: u32,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(String, bool), Trouble> {
+    if file.metadata().is_ok_and(|m| m.len() > MOST_INPUT) {
+        return Err(Trouble::TooLarge);
+    }
     let job = ["text".to_owned(), most.to_string()];
     let (text, cut) = ask(worker, &job, file, most, MOST_TIME, cancel)?;
     let text = String::from_utf8(text).map_err(|_| Trouble::Nonsense)?;
     Ok((text, cut))
+}
+
+/// What a picture or a piece of music says about itself. Written by strangers, like its file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// It names the camera it was made with.
+    pub camera: bool,
+    pub year: Option<u16>,
+    /// Width and height.
+    pub size: Option<(u32, u32)>,
+    /// Of the whole album, if it says so. Empty if not there, as is the album.
+    pub artist: String,
+    pub album: String,
+}
+
+/// Reads at most `most` bytes from the start of the file: these things are at the front.
+/// `file` has to be open for reading only. Blocks.
+pub fn facts(
+    worker: &Path,
+    file: File,
+    most: u64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Facts, Trouble> {
+    let job = ["facts".to_owned(), most.to_string()];
+    let (answer, _) = ask(worker, &job, file, MOST_FACTS, MOST_TIME, cancel)?;
+    let answer = String::from_utf8(answer).map_err(|_| Trouble::Nonsense)?;
+    let mut f = Facts::default();
+    for line in answer.lines() {
+        match line.split_once(' ').ok_or(Trouble::Nonsense)? {
+            ("camera", _) => f.camera = true,
+            ("year", y) => f.year = y.parse().ok(),
+            ("size", s) => {
+                let s = s.split_once(' ');
+                f.size = s.and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+            }
+            ("artist", a) => f.artist = a.into(),
+            ("album", a) => f.album = a.into(),
+            _ => return Err(Trouble::Nonsense),
+        }
+    }
+    Ok(f)
 }
 
 /// Where the program is when it was built or installed beside this one.
@@ -113,9 +159,6 @@ pub fn ask(
         .map_err(|e| Trouble::Refused(e.to_string()))?;
     if !m.is_file() {
         return Err(Trouble::Refused("is not a regular file".into()));
-    }
-    if m.len() > MOST_INPUT {
-        return Err(Trouble::TooLarge);
     }
     let end = Instant::now() + time;
     let mut child = command(worker, job)?

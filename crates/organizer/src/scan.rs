@@ -99,11 +99,11 @@ pub(crate) fn is_library(name: &OsStr) -> bool {
     NAMES.iter().any(|n| n.as_bytes() == name) || ENDS.iter().any(|e| name.ends_with(e.as_bytes()))
 }
 
-type Names = Vec<(OsString, FileType)>;
+pub(crate) type Names = Vec<(OsString, FileType)>;
 
 /// What a folder belongs to, by the names in it.
 #[rustfmt::skip]
-fn owner_of(names: &Names) -> Option<Why> {
+pub(crate) fn owner_of(names: &Names) -> Option<Why> {
     const PROJECT: &[&str] = &[
         ".git", "Cargo.toml", "package.json", "pyproject.toml", "go.mod", "CMakeLists.txt",
         "Makefile", ".idea", ".vscode",
@@ -135,14 +135,14 @@ pub fn in_use(drive: &Path) -> HashSet<PathBuf> {
 }
 
 /// `a.b.TXT` to `a.b` and `txt`.
-fn parts(name: &[u8]) -> (&[u8], Vec<u8>) {
+pub(crate) fn parts(name: &[u8]) -> (&[u8], Vec<u8>) {
     match name.iter().rposition(|b| *b == b'.').filter(|d| *d > 0) {
         Some(d) => (&name[..d], name[d + 1..].to_ascii_lowercase()),
         None => (name, vec![]),
     }
 }
 
-fn is_number(t: &[u8]) -> bool {
+pub(crate) fn is_number(t: &[u8]) -> bool {
     !t.is_empty() && t.iter().all(u8::is_ascii_digit)
 }
 
@@ -211,7 +211,7 @@ fn keys(names: &[&[u8]]) -> Vec<Vec<u8>> {
 }
 
 impl Drive {
-    fn names(&self, dir: &Path) -> io::Result<Names> {
+    pub(crate) fn names(&self, dir: &Path) -> io::Result<Names> {
         let mut all = vec![];
         for e in fs::Dir::new(self.dir(dir)?)? {
             let e = e?;
@@ -224,7 +224,7 @@ impl Drive {
         Ok(all)
     }
 
-    fn may_change(&self, dir: &Path) -> bool {
+    pub(crate) fn may_change(&self, dir: &Path) -> bool {
         let both = Access::WRITE_OK | Access::EXEC_OK;
         let may = |d| fs::accessat(d, ".", both, AtFlags::EACCESS).is_ok();
         self.dir(dir).is_ok_and(may)

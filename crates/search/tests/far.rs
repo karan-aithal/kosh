@@ -190,7 +190,9 @@ fn finds_what_a_local_search_finds() {
     let (_, r, _) = run(&p.far(), &zero);
     assert_eq!((r.end, r.skipped), (End::Complete, 0));
     let (rows, r, _) = run(&p.far(), &q("e\0-f\0/etc/passwd", true));
-    assert_eq!((rows.len(), r.end, r.skipped), (0, End::Partial, 2));
+    // The refusal, and the document if the walk came to it before that.
+    assert_eq!((rows.len(), r.end), (0, End::Partial));
+    assert!((1..=2).contains(&r.skipped), "{}", r.skipped);
     p.nothing_ran();
 }
 

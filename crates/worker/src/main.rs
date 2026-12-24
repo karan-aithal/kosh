@@ -1,5 +1,6 @@
 //! Reads one file, given as its input, inside a sandbox. See the library beside it.
 mod documents;
+mod facts;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -9,7 +10,13 @@ fn main() -> ExitCode {
             let Ok(most) = most.parse() else {
                 return ExitCode::from(2);
             };
-            worker::serve(|file| documents::text(file, most)).into()
+            worker::serve(worker::MOST_INPUT, |file| documents::text(file, most)).into()
+        }
+        ["facts", most] => {
+            let Ok(most) = most.parse() else {
+                return ExitCode::from(2);
+            };
+            worker::serve(most, facts::facts).into()
         }
         _ => {
             eprintln!("The file manager starts this program by itself.");

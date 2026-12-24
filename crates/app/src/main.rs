@@ -22,6 +22,7 @@ mod session;
 mod share;
 mod sidebar;
 mod sides;
+mod sorting;
 mod thumbs;
 mod trash;
 
@@ -2021,7 +2022,14 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
     for ids in [
         &["new-folder", "new-file"][..],
         &["undo", "redo", "history", "reopen-tab"],
-        &["hidden", "refresh", "goto", "jump", "trash-open"],
+        &[
+            "hidden",
+            "refresh",
+            "goto",
+            "jump",
+            "trash-open",
+            "sort-folders",
+        ],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

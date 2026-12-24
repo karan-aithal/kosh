@@ -58,7 +58,7 @@ fn probe(args: &[String]) -> u8 {
         std::io::Write::write_all(&mut std::io::stdout(), &raw).unwrap();
         return 0;
     }
-    worker::serve(|file| match what {
+    worker::serve(worker::MOST_INPUT, |file| match what {
         "echo" => Ok((file, false)),
         "refuse" => Err("no\n<b>".into()),
         "crash" => std::process::abort(),

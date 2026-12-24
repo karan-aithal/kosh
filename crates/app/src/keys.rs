@@ -116,6 +116,7 @@ pub const ACTIONS: &[Action] = &[
     act("view-grid", "Show as a grid", "<Control>2", false, |a| a.with_pane(|p| p.choose_view(View::Grid))),
     act("view-columns", "Show as columns", "<Control>3", false, |a| a.with_pane(|p| p.choose_view(View::Columns))),
     act("trash-open", "Open the trash", "", false, crate::trash::open),
+    act("sort-folders", "Folders to sort into", "", false, crate::sorting::open),
     act("history", "History: undo or redo earlier actions", "<Shift><Control>h", false, crate::history::open),
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),

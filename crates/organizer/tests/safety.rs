@@ -1,4 +1,4 @@
-use organizer::{Category, Drive, Outcome};
+use organizer::{Category, Drive, Outcome, Place};
 use std::{
     fs::{self, File},
     os::unix::{ffi::OsStrExt, fs::symlink},
@@ -21,10 +21,10 @@ impl Drop for Tmp {
 }
 
 fn cats(f: &str) -> Vec<Category> {
-    vec![Category { folder: f.into() }]
+    vec![Category::new(f)]
 }
-fn pick(f: impl AsRef<Path>) -> Vec<(PathBuf, Option<usize>)> {
-    vec![(f.as_ref().into(), Some(0))]
+fn pick(f: impl AsRef<Path>) -> Vec<(PathBuf, Option<Place>)> {
+    vec![(f.as_ref().into(), Some(0.into()))]
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn refuses_escape_symlink_and_bad_category() {
     assert!(d.plan(&pick("a"), &cats("/etc")).is_err());
     assert!(d.plan(&pick("../a"), &cats("D")).is_err());
     assert!(
-        d.plan(&[("a".into(), Some(9))], &cats("D"))
+        d.plan(&[("a".into(), Some(9.into()))], &cats("D"))
             .unwrap()
             .is_empty(),
         "unknown category is ignored"

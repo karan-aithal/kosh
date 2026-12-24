@@ -97,6 +97,7 @@ list { background: @page; color: @ink; }
 .props .icon-choice:checked { border-color: @accent; background: @picked; }
 .props .heading { font-weight: bold; }
 .props .dim-label { color: @dim; opacity: 1; }
+.props .problem { color: @red; }
 .props .monospace { font-family: monospace; font-size: 0.92em; }
 .files listview row:selected .note, .sidebar row:selected .small { color: @ink; }
 

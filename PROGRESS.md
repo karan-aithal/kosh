@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-03 and P4-05, categories and built-in rules. P4-01 is done, P4-02 except for its window.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-04, own rules, then P4-06, the review window. P4-01, 03 and 05 are done, P4-02 except for its window.
 
 | Task | State |
 |---|---|
@@ -50,6 +50,8 @@
 | P3-14 | done, see "Between servers (P3-14)" at the end |
 | P4-01 | done, see "Sorting: drives and files (P4-01, P4-02)" at the end. The probe has not run on the owner's drives |
 | P4-02 | the rules are done, the same section; choosing folders in a window comes with P4-06 |
+| P4-03 | done, see "Sorting: categories and built-in rules (P4-03, P4-05)" at the end |
+| P4-05 | done, the same section; nothing in the window uses the rules before P4-06 |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -663,3 +665,20 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tests: `crates/organizer/tests/scan.rs` and `from_the_table_of_mounts`, on tmpfs, ext4 and NTFS. Seven protections were switched off one at a time, and each time a test failed. On this computer the list shows the right four drives (read only, nothing was tried on them).
 - To test on NTFS without rights and without a real drive: `mkntfs -F -Q` on a file, mounted with `ntfs-3g` in a user namespace that has a range of ids (`newuidmap`, `newgidmap`). With a single id the driver ends at `setgroups`.
 - Not tested: FAT, exFAT, btrfs, xfs, LVM, encrypted drives, very large folders.
+
+## Sorting: categories and built-in rules (P4-03, P4-05)
+
+2026-12-24.
+
+- `organizer/src/cats.rs`: a category is a folder on the drive, a line about it, and what the built-in rules put there (`Takes`). The last one is not in the plan: without it "Bilder" or "Photos" could not be the place for pictures. `Drive::categories` lists top folders with files in them (or one level below), `starters` the usual six that nothing covers yet.
+- Names typed by the user are checked (`category_folder`): no hidden ones, no separators, control or invisible characters, 80 letters, at most two new folders inside each other, not in a project, a program's folder, a link or another drive. On anything but ext4, btrfs, xfs, f2fs and tmpfs also what Windows does not allow. An existing folder keeps its own spelling.
+- Kept per drive UUID in the program's database, step 3: table `categories` (`ops/src/sorting.rs`). One table instead of the plan's `drive` and `category`, as nothing else is kept about a drive yet.
+- Window: menu, "Folders to sort into", for the drive of the folder being shown. It only keeps the choice. A saved folder is taken off by removing its tick.
+- `organizer/src/rules.rs`: every row of the table in `ai-sorting.md`. The main program compares the first 4 KB with known beginnings; camera data, picture size and music tags are read by the worker (`facts`), at most 1 MB of a JPEG or PNG and 8 MB of others. Without the sandbox nothing is read and the file is "Not sure". Tag text passes `clean`; a `Place` holds single cleaned names, never a path.
+- Beyond the table: pictures without camera data go to Pictures and music without tags to Music. Documents go to the folder for documents, only as a last resort: P4-10 and P4-11 have to be asked before `Reason::Kind(Documents)`. A file already below its category stays where it is.
+- Not recognised: tags of WMA, and tags after the first 8 MB (some long M4A). Those go to Music. An image as large as a screen without camera data counts as a screenshot, so wallpapers do too; the plan wants it so, and the review shows the reason.
+- New libraries, all for the worker: `kamadak-exif` 0.6.2 (BSD-2-Clause, 2026-11-05), `imagesize` 0.15.0 (MIT, 2026-07-09), `lofty` 0.26.0 (MIT or Apache-2.0, 2026-12-05; brings `lofty_attr`, `ogg_pager`, `byteorder`, `data-encoding`, `paste`). No build scripts or prebuilt parts in those three; `lofty` has some `unsafe`, `kamadak-exif` one. `cargo deny check` passes.
+- Tests: `worker/tests/sorting.rs` (each row, with the real sandbox), `organizer/tests/cats.rs`, unit tests for names, `ops/tests/store.rs`. Pass on tmpfs, ext4 and the NTFS image. Eleven protections were switched off one at a time, each was noticed. Real MP3, M4A, Ogg, Opus and FLAC files by `ffmpeg`, and small sample PNG, WebP, TIFF, JPEG and HEIC files with a camera name written in, were read rightly.
+- On NTFS an empty demo folder of a test is sometimes left, probably because a worker that is just ending still has a file open.
+- The GitHub check of 7b77034 failed in `finds_what_a_local_search_finds`: the test expected two skipped places where one is right too, depending on timing. The test was corrected, the program not changed.
+- Not tested: photos from real cameras and phones, the owner's drives, many thousands of pictures (each starts a sandbox, four at a time; speed comes at the end), the window with a screen reader.

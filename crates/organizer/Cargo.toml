@@ -7,5 +7,7 @@ publish = false
 [dependencies]
 listing = { path = "../listing" }
 rustix.workspace = true
+# Looks into pictures and music, in its sandbox.
+worker = { path = "../worker" }
 [lints]
 workspace = true

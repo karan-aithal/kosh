@@ -41,12 +41,14 @@ mod folders;
 mod part;
 mod perms;
 mod queue;
+mod sorting;
 mod store;
 mod trash;
 pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
+pub use sorting::{Kept, Sorting};
 use store::Store;
 pub use trash::{trashed, TrashCfg, Trashed};
 
