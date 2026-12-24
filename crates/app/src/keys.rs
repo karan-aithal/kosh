@@ -99,6 +99,7 @@ pub const ACTIONS: &[Action] = &[
     act("open-with", "Open with…", "<Shift><Control>o", true, crate::open::open_with),
     act("terminal", "Open a terminal here", "<Shift><Control>j", true, crate::open::terminal),
     act("properties", "Properties", "<Alt>Return", true, crate::props::open),
+    act("quick-view", "Look into the selected file", "space", true, crate::preview::quick),
     act("menu", "Open the menu", "<Shift>F10", true, |a| a.with_pane(|p| a.popup_menu(p, None))),
     act("back", "Back", "<Alt>Left", false, |a| a.with_pane(|p| p.back())),
     act("forward", "Forward", "<Alt>Right", false, |a| a.with_pane(|p| p.forward())),
@@ -134,6 +135,7 @@ pub const ACTIONS: &[Action] = &[
     act("send-copy", "Copy to the other pane", "F7", false, |a| a.send_to_other(false)),
     act("send-move", "Move to the other pane", "F8", false, |a| a.send_to_other(true)),
     act("sidebar", "Show or hide the sidebar", "F9", false, |a| a.side_box.set_visible(!a.side_box.is_visible())),
+    act("preview", "Show or hide the preview", "<Alt>p", false, |a| a.toggle_preview()),
     act("palette", "Find a command", "<Shift><Control>p", false, open_palette),
     act("settings", "Settings", "<Control>comma", false, crate::prefs::open),
     act("keys", "Keyboard shortcuts", "F1", false, open),
@@ -235,7 +237,10 @@ fn refuse(on_files: bool, key: Key, mods: Mods) -> Option<&'static str> {
     ) {
         return Some("Tab, Escape and Enter are needed to move around");
     }
-    if !held && !function_key && !(on_files && matches!(key, Key::Delete | Key::Insert)) {
+    if !held
+        && !function_key
+        && !(on_files && matches!(key, Key::Delete | Key::Insert | Key::space))
+    {
         return Some("Add Ctrl or Alt, or use a function key (F1 to F12)");
     }
     let ctrl_only = mods & !Mods::SHIFT_MASK == Mods::CONTROL_MASK;

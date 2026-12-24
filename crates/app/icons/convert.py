@@ -6,7 +6,7 @@ from fontTools.pens.recordingPen import RecordingPen
 src,out=sys.argv[1:3]; os.makedirs(out,exist_ok=True)
 f=TTFont(src+'/font/lucide.ttf'); gs=f.getGlyphSet(); cmap=f.getBestCmap()
 info=json.load(open(src+'/font/info.json')); upm=f['head'].unitsPerEm; asc=f['hhea'].ascent
-names="panel-left arrow-left arrow-right arrow-up house folder folder-open star search columns-2 command menu plus clipboard-paste scissors copy pencil trash-2 eye eye-off file-output file-input ellipsis arrow-up-down x pause play rotate-ccw hard-drive usb server monitor layers file file-text file-code database music image film archive disc type presentation sheet globe app-window download image camera chevron-right check list layout-grid columns-3 stretch-horizontal".split()
+names="panel-left panel-right arrow-left arrow-right arrow-up house folder folder-open star search columns-2 command menu plus clipboard-paste scissors copy pencil trash-2 eye eye-off file-output file-input ellipsis arrow-up-down x pause play rotate-ccw hard-drive usb server monitor layers file file-text file-code database music image film archive disc type presentation sheet globe app-window download image camera chevron-right check list layout-grid columns-3 stretch-horizontal".split()
 for n in dict.fromkeys(names):
     if n not in info: print("missing",n); continue
     cp=info[n]['encodedCode'].lstrip('\\'); g=cmap[int(cp,16)]

@@ -7,7 +7,7 @@ mod list;
 mod memory;
 mod name;
 mod pick;
-pub use inside::{lines, Line};
+pub use inside::{document, is_document, lines, Line};
 use inside::{Inside, Look};
 pub use limits::Filter;
 #[doc(hidden)]

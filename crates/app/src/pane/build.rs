@@ -96,7 +96,13 @@ impl Pane {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("pane");
-        root.append(&toolbar());
+        // Scrolls where there is no room, or two panes would push the preview out of the window.
+        let tools = gtk::ScrolledWindow::builder()
+            .child(&toolbar())
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        root.append(&tools);
         root.append(&search_bar);
         let old = gtk::Label::builder()
             .xalign(0.0)
@@ -199,6 +205,7 @@ impl Pane {
             }),
             on_change: RefCell::new(None),
             on_message: RefCell::new(None),
+            on_select: RefCell::new(None),
             on_offline: RefCell::default(),
             on_far: RefCell::default(),
             busy: Cell::new(false),

@@ -20,7 +20,7 @@ mod review;
 mod rules;
 pub mod sample;
 mod scan;
-pub use cats::{starters, Category, Takes};
+pub use cats::{hides, starters, Category, Takes};
 pub use drives::{drives, Found, Kind};
 pub use own::{Count, Own, Rule};
 pub use review::{visible, Fate};

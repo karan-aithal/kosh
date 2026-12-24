@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-03, pictures in the worker. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -61,6 +61,8 @@
 | P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
 | P4-13 | done, see "Sorting: learning from corrections (P4-13)" at the end. Files that already lie in a folder do not serve as examples yet |
 | P4-14 | done, see "Sorting: Ollama (P4-14)" at the end. Not yet tried with a real Ollama |
+| P5-01, 02 | done, see "Preview: panel, quick view, text (P5-01, P5-02)" at the end; files on servers have no preview yet |
+| P5-05 | the text is there, through the worker of P2-09, marked as text only; spreadsheets have no table |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -854,3 +856,22 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 | Undo of 5,000 files is exact | Passed. `FM_TEST_MANY=5000` on ext4 and NTFS, and in the window on ext4: 5,000 moved, program closed, started again, Ctrl+Z; names, times, permissions and contents as before |
 
 Not tested: the owner's own drives, a real Ollama, real files. Formats other than these two stay switched off for sorting.
+
+## Preview: panel, quick view, text (P5-01, P5-02)
+
+`app/src/preview.rs`, with `preview/text.rs` (reading) and `preview/colour.rs` (code). Alt+P or the button at the right of the header shows the panel, and the setting is kept. Space opens the selected file in a window of its own: arrows go to the next file, Page Up and Down scroll, Space or Escape closes. While a filter is typed, Space is a space. Ctrl+Space still picks single rows.
+
+- Nothing is read until the selection has rested for 80 ms. A newer selection makes the older reading worthless, and stops the worker. All reading is off the UI thread.
+- Text comes in pieces of 64 KB, the next when the end comes near, 8 MB at most; "Show the end" reads the last piece. What is not whole says so. Lines over 2,000 characters are broken.
+- UTF-8, UTF-16 (with or without a mark), otherwise Windows-1252, which is a guess; what is not UTF-8 is named under "Encoding". `encoding_rs` was in the program already, through the search.
+- Colours are our own small reader, for files under 1 MB. It can be fooled, then a colour is wrong. The usual libraries work with patterns that a hostile file can make slow. Words are also bold and comments slanted. A line full of quotes without a partner took 2,000 times too long at first; the debug run of the test found it.
+- Control characters and those that turn the direction are shown as `[U+202E]`. Never markup.
+- Only ordinary files are opened, and never in a way that waits: no pipe, no device. PDF and Office files go to the worker in its sandbox, as in the search. Pictures are not opened at all yet.
+- A file that changed is read again, or, if one has scrolled down in it, "Read again" is offered. That needs the list to notice, so live updates or F5.
+- The keys of the file list now come before GTK's own, or Space would never arrive.
+
+Tried in a sandboxed window with demo files, light and dark: code, UTF-16, Latin-1, random bytes, a pipe, a 5 GB log (mostly a hole) at its start and end, 2 MB in one line, direction marks, empty, folders, a `.docx`, a broken link, no permission, several selected, a changed file. 999 times Down, one every 12 ms, with the panel open: the list was at the last row right after the last key, and its preview was there 0.6 s later.
+
+Also a PDF, the grid and the columns, and two panes: these pushed the panel out of a window 1,200 pixels wide, so the row of buttons above a list now scrolls when there is no room.
+
+Not tested: the sandbox missing, high contrast, Orca, Wayland, network drives, memory after many files (for the gate).

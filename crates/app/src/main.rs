@@ -18,6 +18,7 @@ mod open;
 mod pane;
 mod picker;
 mod prefs;
+mod preview;
 mod props;
 mod review;
 mod rules;
@@ -82,6 +83,10 @@ struct App {
     side: sidebar::Sidebar,
     side_box: gtk::Box,
     dual: gtk::Button,
+    preview: Rc<preview::Preview>,
+    preview_button: gtk::Button,
+    /// The window of the Space key, while it is open.
+    quick_view: RefCell<Option<preview::Quick>>,
     closed: RefCell<Vec<PathBuf>>,
     /// Messages, shown for a while over the lists.
     status: gtk::Label,
@@ -291,6 +296,7 @@ impl App {
         }
         self.side.select(&path);
         self.show_star(&p);
+        self.show_preview();
         // Only a new one: setting it again would cut off a message being read out.
         let title = p.0.tab.text();
         if self.win.title().as_ref() != Some(&title) {
@@ -574,6 +580,16 @@ impl App {
                 }
             }
         }));
+        *pane.0.on_select.borrow_mut() = Some(Box::new({
+            let app = app.clone();
+            move |p| {
+                let app = app.upgrade();
+                let front = |a: &Rc<App>| a.current().is_some_and(|c| Rc::ptr_eq(&c.0, &p.0));
+                if let Some(a) = app.filter(front) {
+                    a.show_preview();
+                }
+            }
+        }));
         *pane.0.on_offline.borrow_mut() = Some(Box::new({
             let app = app.clone();
             move |p| {
@@ -750,6 +766,8 @@ impl App {
     /// Puts the file keys on one list.
     fn attach_shortcuts(self: &Rc<Self>, pane: &Pane) {
         let sc = gtk::ShortcutController::new();
+        // Before the list, that would take Space for itself.
+        sc.set_propagation_phase(gtk::PropagationPhase::Capture);
         let mut attached = self.file_keys.borrow_mut();
         attached.retain(|(_, s)| s.upgrade().is_some());
         for (i, act) in keys::ACTIONS.iter().enumerate().filter(|(_, a)| a.on_files) {
@@ -1828,7 +1846,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     );
     side_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     side_box.append(&sidebar::shelf());
-    let (header, dual) = header_bar();
+    let (header, dual, preview_button) = header_bar();
+    let panel = preview::Preview::new(Some("win.preview"));
+    panel.root.set_visible(false);
+    panel.root.set_width_request(260);
     let win = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Files")
@@ -1847,6 +1868,9 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         side,
         side_box: side_box.clone(),
         dual,
+        preview: panel.clone(),
+        preview_button,
+        quick_view: RefCell::default(),
         closed: RefCell::default(),
         status,
         said: Cell::new(0),
@@ -1940,9 +1964,16 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         }
     });
     watch_drives(&state);
+    let files = gtk::Paned::builder()
+        .start_child(&over)
+        .end_child(&panel.root)
+        .resize_end_child(false)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .build();
     let split = gtk::Paned::builder()
         .start_child(&side_box)
-        .end_child(&over)
+        .end_child(&files)
         .position((210.0 * look::text_scale(&side_box)) as i32)
         .resize_start_child(false)
         .shrink_start_child(false)
@@ -2033,7 +2064,7 @@ fn bad_names_are_noticed() {
     }
 }
 
-fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
+fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
     let menu = gio::Menu::new();
     for ids in [
         &["new-folder", "new-file"][..],
@@ -2068,6 +2099,12 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
         "Show or hide the second pane",
         "win.dual",
     );
+    let preview = look::button(
+        "fm-panel-right-symbolic",
+        "Show or hide the preview",
+        "win.preview",
+    );
+    header.pack_end(&preview);
     header.pack_end(&look::menu_button("fm-menu-symbolic", "Menu", &menu));
     header.pack_end(&look::button(
         "fm-command-symbolic",
@@ -2080,7 +2117,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button) {
         "Search names or inside files, here and below",
         "win.search",
     ));
-    (header, dual)
+    (header, dual, preview)
 }
 
 /// The card that tells how far a copy or another long job is.

@@ -6,6 +6,7 @@ use crate::{
     lines::Lines,
     look,
     model::{FileModel, RowObject},
+    preview::Aim,
     sides::{self, Side},
     thumbs,
 };
@@ -236,6 +237,8 @@ pub struct Inner {
     setting_arrow: Cell<bool>,
     pub on_change: OnChange,
     pub on_message: OnMessage,
+    /// Other rows are selected, or have changed.
+    pub on_select: OnChange,
     /// A folder was asked for whose server is not connected.
     pub on_offline: OnFolder,
     /// Items of a server are to be opened.
@@ -323,6 +326,9 @@ impl Pane {
             }
             p.show_sides();
             p.show_lines();
+            if let Some(f) = &*p.0.on_select.borrow() {
+                f(&p);
+            }
             p.pictures_soon();
         });
     }
@@ -1119,6 +1125,40 @@ impl Pane {
             all.retain(|p| !p.ancestors().skip(1).any(|a| set.contains(a)));
         }
         all
+    }
+
+    /// What a preview is to show.
+    pub fn aim(&self) -> Aim {
+        let sel = self.0.sel.selection();
+        match sel.size() {
+            0 => Aim::Nothing,
+            1 => {
+                let i = sel.nth(0) as usize;
+                let list = self.0.model.list();
+                let row = list.row(i);
+                let (is_dir, size, mtime) = (row.is_dir, row.size, row.mtime);
+                Aim::One(crate::preview::Item {
+                    path: self.path_at(i),
+                    is_dir,
+                    size,
+                    mtime,
+                })
+            }
+            n => Aim::Many(n),
+        }
+    }
+
+    /// Selects the next row, or the one before.
+    pub fn select_next(&self, by: i32) {
+        let (sel, n) = (self.0.sel.selection(), self.0.model.n_items());
+        let to = match sel.size() {
+            0 => Some(0),
+            _ => sel.nth(0).checked_add_signed(by),
+        };
+        if let Some(to) = to.filter(|t| *t < n) {
+            self.0.sel.select_item(to, true);
+            self.reveal(Some(to), None);
+        }
     }
 
     pub fn navigate(&self, to: PathBuf) {

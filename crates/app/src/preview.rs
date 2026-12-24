@@ -1,0 +1,827 @@
+//! What is in the selected file: a panel at the right, and a window of its own with Space.
+//! Text is read here, a piece at a time. PDF and Office files are turned into text by the worker
+//! in its sandbox, never here, and pictures are not opened at all.
+mod colour;
+mod text;
+
+use crate::{look, props, App};
+use gtk::{gio, glib, pango, prelude::*};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    io::{self, Cursor},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex, PoisonError,
+    },
+    time::Duration,
+};
+use text::{Piece, Reader, MOST};
+
+/// So long the selection has to rest before anything is read.
+const REST: Duration = Duration::from_millis(80);
+/// After so long it says that it is reading.
+const LONG: Duration = Duration::from_millis(400);
+/// Of a folder.
+const MOST_ROWS: usize = 100;
+const MOST_NAMES: usize = 20_000;
+
+/// One item of a list, as the list knows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Aim {
+    #[default]
+    Nothing,
+    One(Item),
+    Many(u64),
+}
+
+enum Body {
+    Text(Box<Reader>, Piece),
+    /// The text of a document, and whether some is missing.
+    Document(Box<Reader>, Piece, bool),
+    /// Names, and whether each is a folder; how many there are, and whether there are even more.
+    Folder(Vec<(Vec<u8>, bool)>, usize, bool),
+    Not(String),
+}
+
+struct Seen {
+    rows: Vec<(&'static str, String)>,
+    body: Body,
+}
+
+/// Reads what is to be shown. Blocks.
+fn look_at(i: &Item, stop: &AtomicBool) -> Seen {
+    let name = i.path.file_name().unwrap_or_default();
+    let mut rows = vec![];
+    let known = i.mtime > 0;
+    let far = remote::split(&i.path).is_some();
+    let meta = if far {
+        None
+    } else {
+        fs::metadata(&i.path).ok()
+    };
+    if !i.is_dir {
+        let size = meta.as_ref().map_or(i.size, fs::Metadata::len);
+        rows.push(("Size", glib::format_size(size).into()));
+    }
+    rows.extend(
+        props::when(i.mtime)
+            .filter(|_| known)
+            .map(|t| ("Modified", t)),
+    );
+    if let Some(m) = &meta {
+        rows.push(("Permissions", props::mode_text(m.mode())));
+    }
+    let above = if far {
+        remote::above(&i.path)
+    } else {
+        i.path.parent()
+    };
+    rows.push(("Where", remote::shown(above.unwrap_or(&i.path))));
+    let body = match (far, meta) {
+        (true, _) => Body::Not("Files on a server have no preview yet".into()),
+        // A link that leads nowhere has no facts of its own.
+        (_, None) => Body::Not("This can't be read: it is gone, or a broken link".into()),
+        (_, Some(m)) if m.is_dir() => folder(&i.path).unwrap_or_else(no),
+        // Opening one of these could set something off, or never end.
+        (_, Some(m)) if !m.is_file() => Body::Not("This is not an ordinary file".into()),
+        _ => file(&i.path, &name.to_string_lossy(), stop).unwrap_or_else(no),
+    };
+    if let Body::Text(r, _) = &body {
+        if r.encoding != encoding_rs::UTF_8 {
+            rows.push(("Encoding", r.encoding.name().into()));
+        }
+    }
+    Seen { rows, body }
+}
+
+fn no(e: io::Error) -> Body {
+    Body::Not(match e.kind() {
+        io::ErrorKind::PermissionDenied => "You don't have permission to read this".into(),
+        _ => format!("This can't be read: {e}"),
+    })
+}
+
+fn folder(path: &Path) -> io::Result<Body> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut all = vec![];
+    let mut names = fs::read_dir(path)?;
+    for e in names.by_ref().take(MOST_NAMES) {
+        let e = e?;
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        all.push((e.file_name().into_vec(), is_dir));
+    }
+    let more = names.next().is_some();
+    let count = all.len();
+    all.sort_by_cached_key(|(name, is_dir)| {
+        (!is_dir, String::from_utf8_lossy(name).to_lowercase())
+    });
+    all.truncate(MOST_ROWS);
+    Ok(Body::Folder(all, count, more))
+}
+
+fn file(path: &Path, name: &str, stop: &AtomicBool) -> io::Result<Body> {
+    // Never waits, as opening a pipe would that was put there in this moment.
+    let wait_not = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(wait_not)
+        .open(path)?;
+    let m = file.metadata()?;
+    if !m.is_file() {
+        return Ok(Body::Not("This is not an ordinary file".into()));
+    }
+    if search::is_document(path) {
+        let worker = worker::beside().unwrap_or_default();
+        let read = match search::document(&worker, file, &|| stop.load(Relaxed)) {
+            Ok(Some(read)) => read,
+            Ok(None) => return Ok(Body::Not(String::new())),
+            Err(why) => return Ok(Body::Not(format!("“{name}” {why}"))),
+        };
+        if read.0.trim().is_empty() {
+            return Ok(Body::Not("There is no text in this document".into()));
+        }
+        let size = read.0.len() as u64;
+        let from = Box::new(Cursor::new(read.0.into_bytes()));
+        let Some(mut r) = Reader::new(from, size, "")? else {
+            return Ok(Body::Not("There is no text in this document".into()));
+        };
+        let first = r.next()?;
+        return Ok(Body::Document(Box::new(r), first, read.1));
+    }
+    if m.len() == 0 {
+        return Ok(Body::Not("This file is empty".into()));
+    }
+    let Some(mut r) = Reader::new(Box::new(file), m.len(), name)? else {
+        return Ok(Body::Not("No preview for this kind of file yet".into()));
+    };
+    let first = r.next()?;
+    Ok(Body::Text(Box::new(r), first))
+}
+
+pub struct Preview {
+    pub root: gtk::Box,
+    stack: gtk::Stack,
+    view: gtk::TextView,
+    scroll: gtk::ScrolledWindow,
+    gutter: gtk::DrawingArea,
+    /// Of the lines in the view.
+    numbers: RefCell<Vec<u32>>,
+    list: gtk::ListBox,
+    icon: gtk::Image,
+    note: gtk::Label,
+    part: gtk::Label,
+    /// To the end of a long file, or back to its start.
+    other: gtk::Button,
+    fresh: gtk::Button,
+    name: gtk::Label,
+    kind: gtk::Label,
+    facts: gtk::Grid,
+    aim: RefCell<Aim>,
+    round: Cell<u64>,
+    stop: RefCell<Arc<AtomicBool>>,
+    reader: RefCell<Option<Arc<Mutex<Reader>>>>,
+    reading: Cell<bool>,
+    at_end: Cell<bool>,
+}
+
+impl Preview {
+    /// `close`: with a title and a button for that.
+    pub fn new(close: Option<&str>) -> Rc<Preview> {
+        let column = || gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let root = column();
+        root.add_css_class("preview");
+        if let Some(action) = close {
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            let title = gtk::Label::builder()
+                .label("Preview")
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["section"])
+                .build();
+            head.append(&title);
+            head.append(&look::button("fm-x-symbolic", "Close the preview", action));
+            root.append(&head);
+        }
+        let view = gtk::TextView::builder()
+            .editable(false)
+            .cursor_visible(false)
+            .accepts_tab(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(8)
+            .right_margin(8)
+            .top_margin(6)
+            .bottom_margin(6)
+            .build();
+        look::spoken(&view, "Text of the file");
+        let gutter = gtk::DrawingArea::builder()
+            .css_classes(["line-numbers"])
+            .build();
+        view.set_gutter(gtk::TextWindowType::Left, Some(&gutter));
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&view)
+            .vexpand(true)
+            .build();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        look::spoken(&list, "In this folder");
+        let names = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let icon = look::icon("fm-file-symbolic");
+        icon.set_pixel_size(48);
+        icon.set_halign(gtk::Align::Center);
+        let label = |x: f32| {
+            let l = props::text("");
+            l.set_width_chars(20);
+            l.set_xalign(x);
+            l
+        };
+        let note = label(0.5);
+        note.set_justify(gtk::Justification::Center);
+        let empty = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(14)
+            .valign(gtk::Align::Center)
+            .vexpand(true)
+            .css_classes(["nothing"])
+            .build();
+        empty.append(&icon);
+        empty.append(&note);
+        // Only as large as what it shows, or a long name in the hidden list would widen it.
+        let stack = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .css_classes(["content"])
+            .build();
+        stack.add_named(&empty, Some("note"));
+        stack.add_named(&scroll, Some("text"));
+        stack.add_named(&names, Some("folder"));
+        root.append(&stack);
+        let about = column();
+        about.add_css_class("about");
+        let part = label(0.0);
+        part.add_css_class("small");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let (other, fresh) = (
+            gtk::Button::default(),
+            gtk::Button::with_label("Read again"),
+        );
+        row.append(&other);
+        row.append(&fresh);
+        let (name, kind) = (label(0.0), label(0.0));
+        name.add_css_class("card-title");
+        kind.add_css_class("small");
+        let title = gtk::Label::builder()
+            .label("Information")
+            .xalign(0.0)
+            .css_classes(["section"])
+            .build();
+        let facts = gtk::Grid::builder()
+            .row_spacing(4)
+            .column_spacing(12)
+            .build();
+        for w in [
+            part.upcast_ref::<gtk::Widget>(),
+            row.upcast_ref(),
+            name.upcast_ref(),
+            kind.upcast_ref(),
+            title.upcast_ref(),
+            facts.upcast_ref(),
+        ] {
+            about.append(w);
+        }
+        root.append(&about);
+        let p = Rc::new(Preview {
+            root,
+            stack,
+            view,
+            scroll,
+            gutter,
+            numbers: RefCell::default(),
+            list,
+            icon,
+            note,
+            part,
+            other,
+            fresh,
+            name,
+            kind,
+            facts,
+            aim: RefCell::new(Aim::Many(0)),
+            round: Cell::default(),
+            stop: RefCell::default(),
+            reader: RefCell::default(),
+            reading: Cell::default(),
+            at_end: Cell::default(),
+        });
+        p.connect();
+        p.show(Aim::Nothing);
+        p
+    }
+
+    fn connect(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        self.gutter.set_draw_func(move |_, cr, width, _| {
+            if let Some(p) = w.upgrade() {
+                p.draw_numbers(cr, width);
+            }
+        });
+        let adj = self.scroll.vadjustment();
+        let w = Rc::downgrade(self);
+        let moved = move |_: &gtk::Adjustment| {
+            if let Some(p) = w.upgrade() {
+                p.gutter.queue_draw();
+                p.more_soon();
+            }
+        };
+        adj.connect_value_changed(moved.clone());
+        adj.connect_changed(moved);
+        let w = Rc::downgrade(self);
+        self.fresh.connect_clicked(move |_| {
+            if let Some(p) = w.upgrade() {
+                p.load(Duration::ZERO);
+            }
+        });
+        let w = Rc::downgrade(self);
+        self.other.connect_clicked(move |_| {
+            if let Some(p) = w.upgrade() {
+                match p.at_end.get() {
+                    true => p.load(Duration::ZERO),
+                    false => p.show_end(),
+                }
+            }
+        });
+    }
+
+    /// Follows the selection. Does nothing if this is what it shows.
+    pub fn show(self: &Rc<Self>, aim: Aim) {
+        let same = match (&*self.aim.borrow(), &aim) {
+            (a, b) if a == b => return,
+            (Aim::One(a), Aim::One(b)) => a.path == b.path,
+            _ => false,
+        };
+        *self.aim.borrow_mut() = aim;
+        // It has changed on the drive. Whoever is reading further down is not thrown back.
+        if same && self.scroll.vadjustment().value() > 0.0 {
+            return self.fresh.set_visible(true);
+        }
+        self.load(REST);
+    }
+
+    /// Forgets all, also what is being read.
+    pub fn clear(self: &Rc<Self>) {
+        self.show(Aim::Nothing);
+    }
+
+    fn turn(&self) -> (u64, Arc<AtomicBool>) {
+        self.round.set(self.round.get() + 1);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop.replace(stop.clone()).store(true, Relaxed);
+        self.reading.set(false);
+        (self.round.get(), stop)
+    }
+
+    fn load(self: &Rc<Self>, rest: Duration) {
+        let (round, stop) = self.turn();
+        let item = match &*self.aim.borrow() {
+            Aim::One(i) => i.clone(),
+            other => {
+                self.icon.set_icon_name(Some("fm-file-symbolic"));
+                self.heading("", "", &[]);
+                self.fresh.set_visible(false);
+                return self.say(match other {
+                    Aim::Many(n) => format!("{n} items are selected"),
+                    _ => "Select a file to see what is in it".into(),
+                });
+            }
+        };
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let now = || w.upgrade().filter(|p| p.round.get() == round);
+            glib::timeout_future(rest).await;
+            if now().is_none() {
+                return;
+            }
+            let slow = w.clone();
+            let slow = glib::timeout_add_local_once(LONG, move || {
+                if let Some(p) = slow.upgrade().filter(|p| p.round.get() == round) {
+                    p.say("Reading…".into());
+                }
+            });
+            let (i, stopped) = (item.clone(), stop.clone());
+            let seen = gio::spawn_blocking(move || look_at(&i, &stopped)).await;
+            // It is gone when it has run, and may only be taken away before.
+            if glib::MainContext::default()
+                .find_source_by_id(&slow)
+                .is_some()
+            {
+                slow.remove();
+            }
+            let Some(p) = now() else { return };
+            match seen {
+                Ok(seen) => p.fill(&item, seen),
+                Err(_) => p.say("This could not be read".into()),
+            }
+        });
+    }
+
+    fn heading(&self, name: &str, kind: &str, rows: &[(&'static str, String)]) {
+        self.name.set_text(name);
+        self.kind.set_text(kind);
+        while let Some(c) = self.facts.first_child() {
+            self.facts.remove(&c);
+        }
+        for (y, (what, value)) in rows.iter().enumerate() {
+            let v = props::text(value);
+            v.set_width_chars(14);
+            // One line each: the grid gives lines that wrap too little room.
+            v.set_wrap(false);
+            v.set_ellipsize(pango::EllipsizeMode::Middle);
+            v.set_tooltip_text(Some(value));
+            props::row(&self.facts, y as i32, what, &v);
+        }
+        if let Some(about) = self.name.parent() {
+            about.set_visible(!name.is_empty());
+        }
+    }
+
+    /// Words in the place of the file.
+    fn say(&self, text: String) {
+        self.reader.take();
+        self.empty_text();
+        self.part.set_visible(false);
+        self.other.set_visible(false);
+        self.note.set_text(&text);
+        self.stack.set_visible_child_name("note");
+    }
+
+    fn empty_text(&self) {
+        // Not `None`: GTK asks a view without a buffer for its lines.
+        self.view.set_buffer(Some(&gtk::TextBuffer::new(None)));
+        self.numbers.borrow_mut().clear();
+    }
+
+    fn fill(self: &Rc<Self>, i: &Item, seen: Seen) {
+        let raw = i.path.file_name().unwrap_or(i.path.as_os_str());
+        let (kind, icon) = {
+            use std::os::unix::ffi::OsStrExt;
+            listing::kind(raw.as_bytes(), i.is_dir)
+        };
+        let folder = matches!(seen.body, Body::Folder(..));
+        let kind = if folder { "Folder" } else { kind };
+        self.icon.set_icon_name(Some(icon));
+        self.fresh.set_visible(false);
+        self.heading(&organizer::visible(raw), kind, &seen.rows);
+        self.at_end.set(false);
+        let (reader, first, document) = match seen.body {
+            Body::Not(why) => return self.say(why),
+            Body::Folder(names, count, more) => return self.fill_folder(&names, count, more),
+            Body::Text(r, p) => (r, p, None),
+            Body::Document(r, p, cut) => (r, p, Some(cut)),
+        };
+        self.new_text(document.is_none(), &first);
+        self.tell_part(&reader, document);
+        *self.reader.borrow_mut() = Some(Arc::new(Mutex::new(*reader)));
+        self.stack.set_visible_child_name("text");
+        self.stay(false);
+    }
+
+    fn fill_folder(&self, names: &[(Vec<u8>, bool)], count: usize, more: bool) {
+        if count == 0 {
+            return self.say("This folder is empty".into());
+        }
+        self.say(String::new());
+        while let Some(row) = self.list.first_child() {
+            self.list.remove(&row);
+        }
+        for (name, is_dir) in names {
+            use std::os::unix::ffi::OsStrExt;
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let icon = listing::kind(name, *is_dir).1;
+            let image = look::icon(icon);
+            image.set_css_classes(&["kind", icon]);
+            let l = gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(pango::EllipsizeMode::Middle)
+                .single_line_mode(true)
+                .build();
+            l.set_text(&organizer::visible(std::ffi::OsStr::from_bytes(name)));
+            row.append(&image);
+            row.append(&l);
+            self.list.append(&row);
+        }
+        let number = crate::find::number(count as u64);
+        self.part.set_text(&match (more, count > names.len()) {
+            (true, _) => format!("The first {} of more than {number} items", names.len()),
+            (_, true) => format!("The first {} of {number} items", names.len()),
+            _ if count == 1 => "1 item".into(),
+            _ => format!("{number} items"),
+        });
+        self.part.set_visible(true);
+        self.stack.set_visible_child_name("folder");
+    }
+
+    fn new_text(&self, numbers: bool, first: &Piece) {
+        self.empty_text();
+        let buffer = gtk::TextBuffer::new(None);
+        // In the order of `Kind`.
+        for (name, italic) in [
+            ("dim", true),
+            ("teal", false),
+            ("orange", false),
+            ("violet", false),
+        ] {
+            let tag = gtk::TextTag::new(Some(name));
+            #[allow(deprecated)]
+            tag.set_foreground_rgba(self.view.style_context().lookup_color(name).as_ref());
+            if italic {
+                tag.set_style(pango::Style::Italic);
+            }
+            // Not by the colour alone.
+            if name == "violet" {
+                tag.set_weight(700);
+            }
+            buffer.tag_table().add(&tag);
+        }
+        self.view.set_buffer(Some(&buffer));
+        self.gutter.set_visible(numbers);
+        self.add(first);
+    }
+
+    /// At the start or the end of a new text, while GTK is still finding out how high it is and
+    /// moves the view about.
+    fn stay(self: &Rc<Self>, end: bool) {
+        let (p, round, left) = (Rc::downgrade(self), self.round.get(), Cell::new(20));
+        self.view.add_tick_callback(move |_, _| {
+            let Some(p) = p.upgrade().filter(|p| p.round.get() == round) else {
+                return glib::ControlFlow::Break;
+            };
+            let adj = p.scroll.vadjustment();
+            adj.set_value(if end {
+                adj.upper() - adj.page_size()
+            } else {
+                0.0
+            });
+            left.set(left.get() - 1);
+            match left.get() {
+                0 => glib::ControlFlow::Break,
+                _ => glib::ControlFlow::Continue,
+            }
+        });
+    }
+
+    fn add(&self, p: &Piece) {
+        let b = self.view.buffer();
+        let start = b.end_iter().offset();
+        b.insert(&mut b.end_iter(), &p.text);
+        let table = b.tag_table();
+        let tags: Vec<_> = ["dim", "teal", "orange", "violet"]
+            .map(|n| table.lookup(n))
+            .into();
+        for (r, kind) in &p.colours {
+            if let Some(Some(tag)) = tags.get(*kind as usize) {
+                let at = |n: u32| b.iter_at_offset(start + n as i32);
+                b.apply_tag(tag, &at(r.start), &at(r.end));
+            }
+        }
+        let mut numbers = self.numbers.borrow_mut();
+        numbers.extend(&p.numbers);
+        let last = numbers.iter().rev().find(|n| **n > 0);
+        // Room for a few more digits than now, so that the text does not move while scrolling.
+        let digits = last.map_or(0, |n| n.to_string().len().max(3));
+        let sample = self.number(&"0".repeat(digits));
+        let width = if digits == 0 {
+            0
+        } else {
+            sample.pixel_size().0 + 14
+        };
+        self.gutter.set_content_width(width);
+        self.gutter.queue_draw();
+    }
+
+    fn number(&self, text: &str) -> pango::Layout {
+        self.view.create_pango_layout(Some(text))
+    }
+
+    fn draw_numbers(&self, cr: &gtk::cairo::Context, width: i32) {
+        let seen = self.view.visible_rect();
+        let numbers = self.numbers.borrow();
+        #[allow(deprecated)]
+        let style = self.gutter.style_context();
+        let (mut line, _) = self.view.line_at_y(seen.y());
+        loop {
+            let (y, _) = self.view.line_yrange(&line);
+            if y > seen.y() + seen.height() {
+                return;
+            }
+            let n = numbers.get(line.line() as usize).copied().unwrap_or(0);
+            if n > 0 {
+                let l = self.number(&n.to_string());
+                let x = width - 6 - l.pixel_size().0;
+                let kind = gtk::TextWindowType::Left;
+                let (_, y) = self.view.buffer_to_window_coords(kind, 0, y);
+                #[allow(deprecated)]
+                gtk::render_layout(&style, cr, x.into(), y.into(), &l);
+            }
+            if !line.forward_line() {
+                return;
+            }
+        }
+    }
+
+    /// A preview that is not whole says so.
+    fn tell_part(&self, r: &Reader, document: Option<bool>) {
+        let size = |n: u64| glib::format_size(n);
+        let whole = r.done && r.read >= r.size;
+        let text = match (document, whole) {
+            (Some(true), _) => "Only the text, and not all of it".into(),
+            (Some(false), _) => "Only the text, without pictures and layout".into(),
+            (_, true) if !self.at_end.get() => String::new(),
+            _ if self.at_end.get() => format!("The end of {}", size(r.size)),
+            _ if r.done => format!("Only the first {} of {}", size(MOST), size(r.size)),
+            _ => format!(
+                "The first {} of {}. More follows below",
+                size(r.read),
+                size(r.size)
+            ),
+        };
+        self.part.set_text(&text);
+        self.part.set_visible(!text.is_empty());
+        self.other
+            .set_visible(document.is_none() && !text.is_empty());
+        self.other.set_label(match self.at_end.get() {
+            true => "Show the start",
+            false => "Show the end",
+        });
+    }
+
+    /// Reads on when the end of what is there comes near.
+    fn more_soon(self: &Rc<Self>) {
+        let adj = self.scroll.vadjustment();
+        let far = adj.upper() - adj.value() > 3.0 * adj.page_size();
+        if far || adj.page_size() < 1.0 || self.reading.get() || self.at_end.get() {
+            return;
+        }
+        let reader = self.reader.borrow().clone();
+        if let Some(r) = reader {
+            self.read(r, false);
+        }
+    }
+
+    fn show_end(self: &Rc<Self>) {
+        let reader = self.reader.borrow().clone();
+        if let Some(r) = reader {
+            self.turn();
+            self.at_end.set(true);
+            self.read(r, true);
+        }
+    }
+
+    fn read(self: &Rc<Self>, reader: Arc<Mutex<Reader>>, end: bool) {
+        // Never waits: nobody else has it while `reading` is off, but for the last moment of a
+        // reading that nobody wants any more.
+        let done = reader.try_lock().is_ok_and(|r| r.done);
+        if !end && done {
+            return;
+        }
+        self.reading.set(true);
+        let (round, w) = (self.round.get(), Rc::downgrade(self));
+        glib::spawn_future_local(async move {
+            let r = reader.clone();
+            let work = move || {
+                let mut r = r.lock().unwrap_or_else(PoisonError::into_inner);
+                if end {
+                    r.go_to_end()?;
+                }
+                r.next()
+            };
+            let piece = gio::spawn_blocking(work).await;
+            let Some(p) = w.upgrade().filter(|p| p.round.get() == round) else {
+                return;
+            };
+            let piece = match piece {
+                Ok(Ok(piece)) => piece,
+                Ok(Err(e)) => return p.say(format!("This can't be read to its end: {e}")),
+                Err(_) => return p.say("This could not be read".into()),
+            };
+            if end {
+                p.new_text(false, &piece);
+                p.stay(true);
+            } else {
+                p.add(&piece);
+            }
+            p.reading.set(false);
+            // What a document says about itself stays as it is.
+            let plain = p.gutter.is_visible() || end;
+            if let (true, Ok(r)) = (plain, reader.try_lock()) {
+                p.tell_part(&r, None);
+            }
+            p.more_soon();
+        });
+    }
+}
+
+/// Space: the selected file in a window of its own. The arrow keys go on to the next.
+pub struct Quick {
+    win: gtk::Window,
+    preview: Rc<Preview>,
+}
+
+impl App {
+    /// Shows what is selected in the open panel and window.
+    pub fn show_preview(&self) {
+        let quick = self.quick_view.borrow();
+        let panel = Some(&self.preview).filter(|p| p.root.is_visible());
+        let all = panel.into_iter().chain(quick.iter().map(|q| &q.preview));
+        let mut aim = None;
+        for p in all {
+            let aim = aim.get_or_insert_with(|| self.current().map(|p| p.aim()));
+            p.show(aim.clone().unwrap_or_default());
+        }
+        if let (Some(q), Some(Some(Aim::One(i)))) = (&*quick, &aim) {
+            let name = i.path.file_name().unwrap_or(i.path.as_os_str());
+            q.win.set_title(Some(&organizer::visible(name)));
+        }
+    }
+}
+
+pub fn quick(app: &Rc<App>) {
+    let open = app.quick_view.take();
+    if let Some(q) = open {
+        return q.win.close();
+    }
+    if app.current().is_none_or(|p| p.aim() == Aim::Nothing) {
+        return app.say("Select a file first");
+    }
+    let win = gtk::Window::builder()
+        .transient_for(&app.win)
+        .title("Preview")
+        .default_width(760)
+        .default_height(620)
+        .build();
+    let preview = Preview::new(None);
+    win.set_child(Some(&preview.root));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (a, w, p) = (Rc::downgrade(app), win.downgrade(), Rc::downgrade(&preview));
+    keys.connect_key_pressed(move |_, key, _, held| {
+        use gtk::gdk::{Key, ModifierType as M};
+        let (Some(a), Some(w), Some(p)) = (a.upgrade(), w.upgrade(), p.upgrade()) else {
+            return glib::Propagation::Proceed;
+        };
+        if held.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK | M::SUPER_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        let page = |by: f64| {
+            let shown = p
+                .stack
+                .visible_child()
+                .and_downcast::<gtk::ScrolledWindow>();
+            if let Some(adj) = shown.map(|s| s.vadjustment()) {
+                adj.set_value(adj.value() + by * 0.9 * adj.page_size());
+            }
+        };
+        match key {
+            Key::space | Key::Escape => w.close(),
+            Key::Down | Key::Right => a.with_pane(|p| p.select_next(1)),
+            Key::Up | Key::Left => a.with_pane(|p| p.select_next(-1)),
+            Key::Page_Down | Key::KP_Page_Down => page(1.0),
+            Key::Page_Up | Key::KP_Page_Up => page(-1.0),
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    });
+    win.add_controller(keys);
+    let a = Rc::downgrade(app);
+    win.connect_close_request(move |_| {
+        if let Some(a) = a.upgrade() {
+            a.quick_view.take();
+            a.with_pane(|p| p.focus_list());
+        }
+        look::return_memory();
+        glib::Propagation::Proceed
+    });
+    *app.quick_view.borrow_mut() = Some(Quick {
+        win: win.clone(),
+        preview: preview.clone(),
+    });
+    app.show_preview();
+    win.present();
+    preview.view.grab_focus();
+}

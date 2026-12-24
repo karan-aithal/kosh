@@ -27,7 +27,7 @@ struct Facts {
     mine: bool,
 }
 
-fn when(secs: i64) -> Option<String> {
+pub fn when(secs: i64) -> Option<String> {
     let t = glib::DateTime::from_unix_local(secs).ok()?;
     t.format("%Y-%m-%d %H:%M:%S").ok().map(Into::into)
 }
@@ -157,7 +157,7 @@ fn shown(p: &Path) -> String {
     remote::shown(p)
 }
 
-fn mode_text(m: u32) -> String {
+pub fn mode_text(m: u32) -> String {
     let rwx = |i: u32| {
         if m >> (8 - i) & 1 == 1 {
             b"rwx"[i as usize % 3]

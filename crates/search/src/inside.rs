@@ -136,7 +136,8 @@ impl Drop for Turn {
     }
 }
 
-pub(crate) fn is_document(path: &Path) -> bool {
+/// By its name: the worker has to read it.
+pub fn is_document(path: &Path) -> bool {
     let ending = path.extension().and_then(|e| e.to_str());
     ending.is_some_and(|e| DOCUMENTS.iter().any(|d| d.eq_ignore_ascii_case(e)))
 }
@@ -228,30 +229,15 @@ impl Inside {
         mut take: Take<impl FnMut(&SinkMatch) -> bool>,
     ) -> Look {
         let stop = || stop.iter().any(|s| s.load(Relaxed));
-        let name = memory::name(&file);
-        let kept = name.as_ref().and_then(|n| memory::get(n, MOST_TEXT));
-        let (text, cut) = if let Some(kept) = kept {
-            kept
-        } else {
-            let Some(worker) = &self.worker else {
-                return Look::Skipped(
-                    "could not be read: this program does not know where it is".into(),
-                );
-            };
-            let Some(turn) = Turn::wait(&stop) else {
-                return Look::Nothing;
-            };
-            let same = file.try_clone();
-            let read = worker::text(worker, file, MOST_TEXT, &stop);
-            drop(turn);
-            let (text, cut) = match read {
-                Ok(read) => read,
-                Err(e) => return Look::Skipped(e.to_string()),
-            };
-            if let (Some(name), Ok(file)) = (name, same) {
-                memory::put(&file, &name, &text, cut);
-            }
-            (text, cut)
+        let Some(worker) = &self.worker else {
+            return Look::Skipped(
+                "could not be read: this program does not know where it is".into(),
+            );
+        };
+        let (text, cut) = match document(worker, file, &stop) {
+            Ok(Some(read)) => read,
+            Ok(None) => return Look::Nothing,
+            Err(e) => return Look::Skipped(e),
         };
         let done = self
             .searcher
@@ -299,6 +285,31 @@ impl Inside {
     pub fn look(&mut self, path: &Path, stop: [&AtomicBool; 2]) -> Look {
         self.read(path, stop, |_| false)
     }
+}
+
+/// The text of a PDF or Office file, kept or read by the worker, and whether some is missing.
+/// `None` if nobody waits for it any more; what went wrong is to be read after the name.
+pub fn document(
+    worker: &Path,
+    file: File,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<(String, bool)>, String> {
+    let name = memory::name(&file);
+    let kept = name.as_ref().and_then(|n| memory::get(n, MOST_TEXT));
+    if kept.is_some() {
+        return Ok(kept);
+    }
+    let Some(turn) = Turn::wait(stop) else {
+        return Ok(None);
+    };
+    let same = file.try_clone();
+    let read = worker::text(worker, file, MOST_TEXT, stop);
+    drop(turn);
+    let (text, cut) = read.map_err(|e| e.to_string())?;
+    if let (Some(name), Ok(file)) = (name, same) {
+        memory::put(&file, &name, &text, cut);
+    }
+    Ok(Some((text, cut)))
 }
 
 fn failed(e: &io::Error) -> Look {

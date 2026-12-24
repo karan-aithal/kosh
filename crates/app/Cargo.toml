@@ -21,5 +21,8 @@ libsecret = { version = "0.9", features = ["v0_20"] }
 zeroize = "1"
 # Keeps comments and unknown keys when the settings are saved.
 toml_edit = "0.25"
+# Turns text of all kinds into UTF-8. Already there for the search inside files.
+encoding_rs = "0.8"
+rustix = { workspace = true }
 [lints]
 workspace = true

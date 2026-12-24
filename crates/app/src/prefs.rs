@@ -77,7 +77,9 @@ const ICONS: [&str; 4] = [
     "filemanager-dev-maze",
 ];
 /// Key, label, default.
-const FLAGS: [(&str, &str, bool); 4] = [
+/// Position in `FLAGS`.
+const PREVIEW: usize = 4;
+const FLAGS: [(&str, &str, bool); 5] = [
     ("folders_first", "Folders before files", true),
     ("show_hidden", "Show hidden files", false),
     ("confirm_trash", "Ask before moving to the trash", false),
@@ -86,6 +88,7 @@ const FLAGS: [(&str, &str, bool); 4] = [
         "Show what a search finds as a tree",
         false,
     ),
+    ("preview", "Show a preview beside the files", false),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -393,6 +396,19 @@ impl App {
             glib::user_cache_dir().join("filemanager-dev/text"),
             new.kept_text(),
         );
+        let shown = new.flags[PREVIEW];
+        if self.preview.root.is_visible() != shown {
+            self.preview.root.set_visible(shown);
+            match shown {
+                true => self.preview_button.add_css_class("on"),
+                false => {
+                    self.preview_button.remove_css_class("on");
+                    self.preview.clear();
+                    look::return_memory();
+                }
+            }
+            self.show_preview();
+        }
         if old.kept_text() > new.kept_text() {
             gio::spawn_blocking(|| {
                 if let Err(e) = search::tidy_texts() {
@@ -434,6 +450,13 @@ impl App {
             }
             app.prefs_saving.set(false);
         });
+    }
+
+    pub fn toggle_preview(self: &Rc<Self>) {
+        let mut p = self.prefs.borrow().clone();
+        p.flags[PREVIEW] = !p.flags[PREVIEW];
+        self.use_prefs(p);
+        self.save_prefs();
     }
 
     pub fn set_ollama(self: &Rc<Self>, on: bool, model: &str) {
