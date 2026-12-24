@@ -575,23 +575,37 @@ impl Sftp {
         if a.kind() != super::Kind::File {
             return Err(io::ErrorKind::NotFound.into());
         }
+        // As much ahead as is worth it when most files are read only in part.
+        let mut r = self.reader_from(path, a.size, 0, stop)?;
+        r.ahead = 8;
+        Ok((r, a.size))
+    }
+
+    /// Reads a regular file of this size from `start` on.
+    pub fn reader_from<'a>(
+        &'a self,
+        path: &Path,
+        size: u64,
+        start: u64,
+        stop: &'a AtomicBool,
+    ) -> io::Result<Reader<'a>> {
         const READ: u32 = 1;
         let how = Body::default().text(path.as_os_str().as_bytes());
         let opened = wait(&self.ask_with(kind::OPEN, how.u32(READ).u32(0))?, stop)?;
         let opened = opened
             .ok_or(io::ErrorKind::TimedOut)?
             .expect(kind::HANDLE)?;
-        let r = Reader {
+        Ok(Reader {
             files: self,
             handle: Parts(&opened).text()?.to_vec(),
             stop,
-            size: a.size,
-            next: 0,
+            size,
+            next: start,
+            ahead: super::transfer::UNDER_WAY / self.chunk.0,
             asked: VecDeque::new(),
             have: vec![],
             at: 0,
-        };
-        Ok((r, a.size))
+        })
     }
 }
 
@@ -679,6 +693,8 @@ pub struct Reader<'a> {
     stop: &'a AtomicBool,
     size: u64,
     next: u64,
+    /// Requests under way at once.
+    ahead: usize,
     asked: VecDeque<(u64, usize, Receiver<Answer>)>,
     have: Vec<u8>,
     at: usize,
@@ -695,7 +711,7 @@ impl Read for Reader<'_> {
     /// Ends when nobody waits for it any more.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.at == self.have.len() {
-            while self.next < self.size && self.asked.len() < 8 {
+            while self.next < self.size && self.asked.len() < self.ahead {
                 let n = (self.size - self.next).min(self.files.chunk.0 as u64);
                 self.asked.push_back(self.ask(self.next, n as usize)?);
                 self.next += n;

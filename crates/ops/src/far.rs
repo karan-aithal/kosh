@@ -1,4 +1,4 @@
-//! Copying and moving to and from a server. The rules are those for local files: everything is written into
+//! Copying and moving to, from and between servers. The rules are those for local files: everything is written into
 //! a new folder of our own beside its place, checked, and only then renamed to where it belongs,
 //! never over something else. A server has no trash, so what is replaced there is gone.
 //!
@@ -100,28 +100,32 @@ fn same(
 /// A move must never bring something onto itself and then remove it. The server can be this
 /// computer, or both can share a drive, and names do not tell. So a new folder of our own is made
 /// in the destination, and looked for in the source.
-fn apart(ctx: &Ctx, near: &OwnedFd, files: &Sftp, far: &Path, up: bool) -> io::Result<()> {
+fn apart(near: &OwnedFd, files: &Sftp, far: &Path, cancel: &AtomicBool) -> io::Result<()> {
     let name = format!("{STAGE}{}", random_hex()?);
-    let there = far.join(&name);
-    let same = if up {
-        files.make_dir(&there, 0o700, ctx.cancel)?;
-        let same = present(near, OsStr::new(&name));
-        let folder = Attrs {
-            mode: Some(0o040_700),
-            ..Attrs::default()
-        };
-        files.remove_same(&[(there, folder)], &AtomicBool::new(false))?;
-        same
-    } else {
-        rfs::mkdirat(near, &*name, Mode::from_raw_mode(0o700))?;
-        let same = files.exists(&there, ctx.cancel);
-        rfs::unlinkat(near, &*name, AtFlags::REMOVEDIR)?;
-        same?
-    };
-    if same {
-        return Err(same_place());
+    rfs::mkdirat(near, &*name, Mode::from_raw_mode(0o700))?;
+    let same = files.exists(&far.join(&name), cancel);
+    rfs::unlinkat(near, &*name, AtFlags::REMOVEDIR)?;
+    match same? {
+        true => Err(same_place()),
+        false => Ok(()),
     }
-    Ok(())
+}
+
+/// As `apart`, with the destination `into` on a server.
+fn apart_far(ctx: &Ctx, from: &Folder, files: &Sftp, into: &Path) -> io::Result<()> {
+    let name = format!("{STAGE}{}", random_hex()?);
+    let there = into.join(&name);
+    files.make_dir(&there, 0o700, ctx.cancel)?;
+    let same = from.has(OsStr::new(&name), ctx.cancel);
+    let folder = Attrs {
+        mode: Some(0o040_700),
+        ..Attrs::default()
+    };
+    files.remove_same(&[(there, folder)], &AtomicBool::new(false))?;
+    match same? {
+        true => Err(same_place()),
+        false => Ok(()),
+    }
 }
 
 fn same_place() -> io::Error {
@@ -175,7 +179,7 @@ fn down_one(
                 ctx.undoable = false;
                 let into = open_dir_at(dst.dir, dst.name)?;
                 if ctx.moving {
-                    apart(ctx, &into, files, from, false)?;
+                    apart(&into, files, from, ctx.cancel)?;
                 }
                 down_children(ctx, files, from, &into, shown, depth)?;
                 sync(&into);
@@ -483,24 +487,195 @@ impl Yard<'_> {
     }
 }
 
+/// What goes to a server: something here, or on a server too, which can be the same one. Two
+/// servers know nothing of each other, so then every byte comes here and goes out again. Nothing
+/// of it is written to a drive here.
+enum Src<'a> {
+    Near(At<'a>),
+    Far(&'a Sftp, PathBuf, Attrs),
+}
+
+/// An opened folder of a source.
+enum Folder<'a> {
+    Near(OwnedFd),
+    Far(&'a Sftp, &'a Path),
+}
+
+/// Fills the buffer with what stands at this place of the source.
+type Give<'a> = Box<dyn FnMut(u64, &mut [u8]) -> io::Result<()> + 'a>;
+
+/// A file of a source.
+struct Content<'a> {
+    /// Changes when the file does.
+    sig: String,
+    /// To be read in order from this place on.
+    open: Box<dyn Fn(u64) -> io::Result<Give<'a>> + 'a>,
+}
+
+impl<'a> Src<'a> {
+    fn name(&self) -> &OsStr {
+        match self {
+            Src::Near(at) => at.name,
+            Src::Far(_, p, _) => p.file_name().unwrap_or_default(),
+        }
+    }
+
+    /// A folder must be the one we looked at.
+    fn folder(&self, st: Option<&Stat>, shown: &Path) -> io::Result<Folder<'_>> {
+        match (self, st) {
+            (Src::Near(at), Some(st)) => open_checked(*at, st, shown).map(Folder::Near),
+            (Src::Near(at), None) => open_dir_at(at.dir, at.name).map(Folder::Near),
+            (Src::Far(files, p, _), _) => Ok(Folder::Far(files, p)),
+        }
+    }
+
+    fn link(&self, cancel: &AtomicBool) -> io::Result<OsString> {
+        match self {
+            Src::Near(at) => {
+                let to = rfs::readlinkat(at.dir, at.name, Vec::new())?;
+                Ok(OsString::from_vec(to.into_bytes()))
+            }
+            Src::Far(files, p, _) => files.read_link(p, cancel),
+        }
+    }
+
+    /// As `same`, also between two servers.
+    fn is_same(
+        &self,
+        ctx: &Ctx,
+        files: &Sftp,
+        to: &Path,
+        a: &Attrs,
+        shown: &Path,
+    ) -> io::Result<bool> {
+        let (from, p, was) = match self {
+            Src::Near(at) => return same(ctx, *at, files, to, a, shown),
+            Src::Far(from, p, was) => (*from, p, was),
+        };
+        match (was.kind(), a.kind()) {
+            (Sort::Link, Sort::Link) => {
+                Ok(from.read_link(p, ctx.cancel)? == files.read_link(to, ctx.cancel)?)
+            }
+            (Sort::File, Sort::File) if was.size == a.size => {
+                let mut give = (far_content(from, p, was, ctx.cancel, shown).open)(0)?;
+                let (mut equal, mut buf) = (true, vec![]);
+                let r = files.fetch(to, a, 0, ctx.cancel, |at, data| {
+                    ctx.check()?;
+                    buf.resize(data.len(), 0);
+                    give(at, &mut buf)?;
+                    equal = buf == data;
+                    match equal {
+                        true => Ok(()),
+                        false => Err(msg("")), // enough seen
+                    }
+                });
+                match r {
+                    _ if !equal => Ok(false),
+                    r => r.map(|()| true),
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+impl Folder<'_> {
+    fn names(&self, cancel: &AtomicBool) -> io::Result<Vec<(OsString, Option<Attrs>)>> {
+        match self {
+            Folder::Near(fd) => {
+                let all = names_in(fd)?.into_iter();
+                Ok(all.map(|(n, _)| (n, None)).collect())
+            }
+            Folder::Far(files, p) => {
+                let all = files.list(p, cancel)?.into_iter();
+                Ok(all.map(|(n, a)| (n, Some(a))).collect())
+            }
+        }
+    }
+
+    fn has(&self, name: &OsStr, cancel: &AtomicBool) -> io::Result<bool> {
+        match self {
+            Folder::Near(fd) => Ok(present(fd, name)),
+            Folder::Far(files, p) => files.exists(&p.join(name), cancel),
+        }
+    }
+}
+
+fn near_attrs(st: &Stat) -> Attrs {
+    Attrs {
+        size: st.st_size as u64,
+        mode: Some(st.st_mode),
+        mtime: st.st_mtime,
+        owner: None,
+    }
+}
+
+fn far_content<'a>(
+    files: &'a Sftp,
+    p: &'a Path,
+    a: &Attrs,
+    cancel: &'a AtomicBool,
+    shown: &'a Path,
+) -> Content<'a> {
+    let size = a.size;
+    let open = move |start| {
+        let (mut from, mut next) = (files.reader_from(p, size, start, cancel)?, start);
+        let give = move |at: u64, buf: &mut [u8]| {
+            if at != next {
+                return Err(msg("read out of order"));
+            }
+            next += buf.len() as u64;
+            from.read_exact(buf).map_err(|e| match e.kind() {
+                io::ErrorKind::UnexpectedEof => changed(shown),
+                _ => e,
+            })
+        };
+        Ok(Box::new(give) as Give)
+    };
+    Content {
+        sig: format!("{}:{}", a.size, a.mtime),
+        open: Box::new(open),
+    }
+}
+
 /// As `place`, with the destination `into` on a server.
 fn up(
     ctx: &mut Ctx,
     yard: &mut Yard,
-    src: At,
+    src: &Src,
+    into: &Path,
+    shown: &Path,
+) -> io::Result<Option<OsString>> {
+    let placed = up_one(ctx, yard, src, into, shown)?;
+    if let (Src::Far(_, p, a), true) = (src, ctx.moving && placed.is_some()) {
+        ctx.brought.push((p.clone(), *a));
+    }
+    Ok(placed)
+}
+
+fn up_one(
+    ctx: &mut Ctx,
+    yard: &mut Yard,
+    src: &Src,
     into: &Path,
     shown: &Path,
 ) -> io::Result<Option<OsString>> {
     ctx.check()?;
     let files = yard.files;
-    let st = lstat(src.dir, src.name)?;
-    let sort = kind(&st);
-    let folder = sort == FileType::Directory;
-    if !folder && !matches!(sort, FileType::RegularFile | FileType::Symlink) {
+    let (st, like) = match src {
+        Src::Near(at) => {
+            let st = lstat(at.dir, at.name)?;
+            (Some(st), near_attrs(&st))
+        }
+        Src::Far(_, _, a) => (None, Attrs { owner: None, ..*a }),
+    };
+    let sort = like.kind();
+    let folder = sort == Sort::Folder;
+    if sort == Sort::Other {
         not_regular(ctx, shown);
         return Ok(None);
     }
-    let to = into.join(src.name);
+    let to = into.join(src.name());
     if !ctx.staged && matches!(ctx.policy, Policy::Skip | Policy::Merge) {
         let old = match files.stat(&to, ctx.cancel) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -512,15 +687,15 @@ fn up(
                 return Ok(None);
             }
             Some(a) if folder && a.kind() == Sort::Folder => {
-                let from = open_checked(src, &st, shown)?;
+                let from = src.folder(st.as_ref(), shown)?;
                 if ctx.moving {
-                    apart(ctx, &from, files, &to, true)?;
+                    apart_far(ctx, &from, files, &to)?;
                 }
                 up_children(ctx, yard, &from, &to, shown, &HashSet::new())?;
-                return Ok(Some(src.name.to_owned()));
+                return Ok(Some(src.name().to_owned()));
             }
-            Some(a) if !folder && same(ctx, src, files, &to, &a, shown)? => {
-                return Ok(Some(src.name.to_owned()));
+            Some(a) if !folder && src.is_same(ctx, files, &to, &a, shown)? => {
+                return Ok(Some(src.name().to_owned()));
             }
             _ => {}
         }
@@ -545,31 +720,23 @@ fn up(
             r => Some(r?.kind()),
         };
         let good = match sort {
-            FileType::Directory => there == Some(Sort::Folder),
-            _ => half && sort == FileType::RegularFile && there == Some(Sort::File),
+            Sort::Folder => there == Some(Sort::Folder),
+            _ => half && sort == Sort::File && there == Some(Sort::File),
         };
         if there.is_some() && !good {
             files.remove(&entry, ctx.cancel)?;
             there = None;
         }
     }
-    let like = Attrs {
-        size: st.st_size as u64,
-        mode: Some(st.st_mode),
-        mtime: st.st_mtime as i64,
-        owner: None,
-    };
     match sort {
-        FileType::Symlink => {
-            let to = rfs::readlinkat(src.dir, src.name, Vec::new())?;
-            files.make_link(OsStr::from_bytes(to.to_bytes()), &entry, ctx.cancel)?;
-        }
-        FileType::Directory => {
-            let from = open_checked(src, &st, shown)?;
+        Sort::Link => files.make_link(&src.link(ctx.cancel)?, &entry, ctx.cancel)?,
+        Sort::Folder => {
+            let from = src.folder(st.as_ref(), shown)?;
             let have = match there {
                 Some(_) => tidy_far(ctx, files, &from, &entry, shown)?,
                 None => {
-                    files.make_dir(&entry, st.st_mode | 0o700, ctx.cancel)?;
+                    let mode = like.mode.unwrap_or(0o755) | 0o700;
+                    files.make_dir(&entry, mode, ctx.cancel)?;
                     HashSet::new()
                 }
             };
@@ -581,22 +748,37 @@ fn up(
             let _ = files.set_time(&entry, like.mtime, ctx.cancel);
         }
         _ => {
-            let (from, now) = open_same(src.dir, src.name, &st, shown)?;
-            let timed = up_file(
-                ctx,
-                files,
-                &from,
-                &now,
-                &like,
-                &entry,
-                there.is_some(),
-                shown,
-            )?;
-            let after = rfs::fstat(&from)?;
-            let looks = |s: &Stat| (s.st_size, s.st_mtime, s.st_mtime_nsec);
-            if looks(&after) != looks(&now) || looks(&now) != looks(&st) {
-                return Err(changed(shown));
-            }
+            let there = there.is_some();
+            let timed = match (src, st) {
+                (Src::Near(at), Some(st)) => {
+                    let (from, now) = open_same(at.dir, at.name, &st, shown)?;
+                    let like = near_attrs(&now);
+                    let content = Content {
+                        sig: format!("{}:{}:{}", now.st_size, now.st_mtime, now.st_mtime_nsec),
+                        open: Box::new(|_| {
+                            Ok(Box::new(|at, buf: &mut [u8]| give(&from, at, buf, shown)))
+                        }),
+                    };
+                    let timed = up_file(ctx, files, &content, &like, &entry, there, shown)?;
+                    let after = rfs::fstat(&from)?;
+                    let looks = |s: &Stat| (s.st_size, s.st_mtime, s.st_mtime_nsec);
+                    if looks(&after) != looks(&now) || looks(&now) != looks(&st) {
+                        return Err(changed(shown));
+                    }
+                    timed
+                }
+                (Src::Far(source, p, a), _) => {
+                    let content = far_content(source, p, a, ctx.cancel, shown);
+                    let timed = up_file(ctx, files, &content, &like, &entry, there, shown)?;
+                    let now = source.stat(p, ctx.cancel)?;
+                    let looks = |a: &Attrs| (a.kind(), a.size, a.mtime);
+                    if looks(&now) != looks(a) {
+                        return Err(changed(shown));
+                    }
+                    timed
+                }
+                _ => return Err(changed(shown)),
+            };
             if !timed {
                 let what = remote::shown(shown);
                 ctx.warnings
@@ -605,13 +787,26 @@ fn up(
         }
     }
     if staged {
-        return Ok(Some(src.name.to_owned()));
+        return Ok(Some(src.name().to_owned()));
     }
-    let (mut name, mut k) = (src.name.to_owned(), 1);
+    settle_far(ctx, files, &entry, into, src.name(), folder, shown)
+}
+
+/// Renames something on a server to where it belongs, by the rules for names that are taken.
+fn settle_far(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    entry: &Path,
+    into: &Path,
+    wanted: &OsStr,
+    folder: bool,
+    shown: &Path,
+) -> io::Result<Option<OsString>> {
+    let (mut name, mut k) = (wanted.to_owned(), 1);
     loop {
         ctx.check()?;
         let to = into.join(&name);
-        if files.rename(&entry, &to, ctx.cancel)? {
+        if files.rename(entry, &to, ctx.cancel)? {
             return Ok(Some(name));
         }
         match ctx.policy {
@@ -620,7 +815,7 @@ fn up(
                 return Ok(None);
             }
             Policy::KeepBoth | Policy::Merge => {
-                name = keep_name(src.name, k);
+                name = keep_name(wanted, k);
                 k += 1;
             }
             Policy::Replace if folder => {
@@ -629,7 +824,7 @@ fn up(
                 ));
             }
             Policy::Replace => {
-                files.replace(&entry, &to, ctx.cancel)?;
+                files.replace(entry, &to, ctx.cancel)?;
                 return Ok(Some(name));
             }
         }
@@ -637,21 +832,19 @@ fn up(
 }
 
 /// The contents of one file. `there`: the half of it from the last try is.
-#[allow(clippy::too_many_arguments)]
 fn up_file(
     ctx: &mut Ctx,
     files: &Sftp,
-    from: &File,
-    now: &Stat,
+    from: &Content,
     like: &Attrs,
     entry: &Path,
     there: bool,
     shown: &Path,
 ) -> io::Result<bool> {
-    let sig = format!("{}:{}:{}", now.st_size, now.st_mtime, now.st_mtime_nsec);
+    let sig = &from.sig;
     let mut start = 0;
-    if let Some(safe) = ctx.go_on(shown, &sig) {
-        match there && matches(ctx, files, from, like, entry, safe, shown)? {
+    if let Some(safe) = ctx.go_on(shown, sig) {
+        match there && matches(ctx, files, from, like, entry, safe)? {
             true => start = safe,
             false => ctx.start_over(shown, "could not go on where it stopped"),
         }
@@ -662,6 +855,7 @@ fn up_file(
     ctx.starts(like.size);
     ctx.moved(start as usize);
     let saved = std::cell::Cell::new(start);
+    let mut give = (from.open)(start)?;
     let r = files.send(
         entry,
         like,
@@ -669,18 +863,19 @@ fn up_file(
         ctx.cancel,
         |at, buf| {
             ctx.check()?;
-            give(from, at, buf, shown)?;
+            // Stopped in the middle, it looks as if the file had ended.
+            give(at, buf).map_err(|e| ctx.check().err().unwrap_or(e))?;
             ctx.moved(buf.len());
             Ok(())
         },
         |upto| {
-            ctx.save(shown, &sig, upto);
+            ctx.save(shown, sig, upto);
             saved.set(upto);
         },
     );
     if r.as_ref().is_err_and(|e| ctx.keeps(e)) {
         // Also if it is nothing: then this one is not taken for complete the next time.
-        ctx.save(shown, &sig, saved.get());
+        ctx.save(shown, sig, saved.get());
     }
     let timed = r?;
     if start > 0 {
@@ -699,11 +894,10 @@ fn up_file(
 fn matches(
     ctx: &Ctx,
     files: &Sftp,
-    from: &File,
+    from: &Content,
     like: &Attrs,
     entry: &Path,
     safe: u64,
-    shown: &Path,
 ) -> io::Result<bool> {
     let a = files.stat(entry, ctx.cancel)?;
     if a.size < safe || a.size > like.size {
@@ -716,7 +910,7 @@ fn matches(
     }
     let start = safe.saturating_sub(AGAIN);
     let mut here = vec![0; (safe - start) as usize];
-    give(from, start, &mut here, shown)?;
+    (from.open)(start)?(start, &mut here).map_err(|e| ctx.check().err().unwrap_or(e))?;
     Ok(files.part(entry, start, here.len(), ctx.cancel)? == here)
 }
 
@@ -724,18 +918,22 @@ fn matches(
 fn tidy_far(
     ctx: &Ctx,
     files: &Sftp,
-    from: &OwnedFd,
+    from: &Folder,
     into: &Path,
     shown: &Path,
 ) -> io::Result<HashSet<OsString>> {
     let mut have = HashSet::new();
+    let all: HashMap<_, _> = from.names(ctx.cancel)?.into_iter().collect();
     for (n, a) in files.list(into, ctx.cancel)? {
-        let st = lstat(from, &n).ok();
+        let was = match from {
+            Folder::Near(fd) => lstat(fd, &n).ok().map(|st| near_attrs(&st)),
+            Folder::Far(..) => all.get(&n).copied().flatten(),
+        };
         let half = ctx.is_part(&shown.join(&n));
-        let good = st.is_some_and(|st| match kind(&st) {
-            FileType::Directory => a.kind() == Sort::Folder,
-            FileType::RegularFile => {
-                let same = (a.size, a.mtime) == (st.st_size as u64, st.st_mtime);
+        let good = was.is_some_and(|was| match was.kind() {
+            Sort::Folder => a.kind() == Sort::Folder,
+            Sort::File => {
+                let same = (a.size, a.mtime) == (was.size, was.mtime);
                 a.kind() == Sort::File && (half || same)
             }
             _ => false,
@@ -749,28 +947,82 @@ fn tidy_far(
     Ok(have)
 }
 
-/// `up` for the item itself. A move then removes the original by the rules for local files.
+/// `up` for the item itself. A move then removes the original: by the rules for local files, or
+/// as `bring` does.
 fn send(
     ctx: &mut Ctx,
     yard: &mut Yard,
-    src: At,
+    src: &Src,
     into: &Path,
     shown: &Path,
 ) -> io::Result<Option<OsString>> {
     if !ctx.moving {
         return up(ctx, yard, src, into, shown);
     }
-    may_remove_from(src.dir)?;
-    let before = tree_sig(src.dir, src.name)?;
+    let before = match src {
+        Src::Near(at) => {
+            may_remove_from(at.dir)?;
+            tree_sig(at.dir, at.name)?
+        }
+        Src::Far(..) => String::new(),
+    };
     yard.open(ctx.cancel)?;
-    if yard.stage.file_name().is_some_and(|n| present(src.dir, n)) {
+    let ours = yard.stage.file_name().unwrap_or_default();
+    let here = match src {
+        Src::Near(at) => present(at.dir, ours),
+        Src::Far(files, p, _) => files.exists(&p.with_file_name(ours), ctx.cancel)?,
+    };
+    if here {
         return Err(same_place());
     }
+    if let Src::Far(files, p, a) = src {
+        if let Some(placed) = move_there(ctx, yard, files, p, a, into, shown)? {
+            return Ok(placed);
+        }
+    }
     let placed = up(ctx, yard, src, into, shown)?;
-    if placed.is_some() {
-        take_away(ctx, src, &before, shown)?;
+    match src {
+        _ if placed.is_none() => {}
+        Src::Near(at) => take_away(ctx, *at, &before, shown)?,
+        Src::Far(..) if ctx.skipped > 0 => kept(ctx, shown),
+        Src::Far(files, ..) => {
+            if let Err(e) = files.remove_same(&ctx.brought, ctx.cancel) {
+                left_behind(ctx, shown, &e);
+            }
+        }
     }
     Ok(placed)
+}
+
+/// On one and the same server a move is only a new name. `None` if it has to be done by copying:
+/// between servers, between drives of a server, and into a folder that is there.
+fn move_there(
+    ctx: &mut Ctx,
+    yard: &Yard,
+    from: &Sftp,
+    p: &Path,
+    a: &Attrs,
+    into: &Path,
+    shown: &Path,
+) -> io::Result<Option<Option<OsString>>> {
+    // One session, so one server for certain.
+    if !std::ptr::eq(from, yard.files) || a.kind() == Sort::Other {
+        return Ok(None);
+    }
+    let name = p.file_name().unwrap_or_default();
+    let taken = from.exists(&into.join(name), ctx.cancel)?;
+    if ctx.policy == Policy::Merge && taken {
+        return Ok(None);
+    }
+    let folder = a.kind() == Sort::Folder;
+    match settle_far(ctx, from, p, into, name, folder, shown) {
+        Ok(placed) => Ok(Some(placed)),
+        // Copying it would come to the same end.
+        Err(e) if folder && taken => Err(e),
+        // The server does not say why. If it still can't be done, copying says it.
+        Err(e) if e.kind() == io::ErrorKind::Other && from.exists(p, ctx.cancel)? => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The folder we are about to read must be the one we looked at.
@@ -785,21 +1037,23 @@ fn open_checked(src: At, st: &Stat, shown: &Path) -> io::Result<OwnedFd> {
 fn up_children(
     ctx: &mut Ctx,
     yard: &mut Yard,
-    from: &OwnedFd,
+    from: &Folder,
     into: &Path,
     shown: &Path,
     have: &HashSet<OsString>,
 ) -> io::Result<()> {
-    for (n, _) in names_in(from)? {
+    for (n, a) in from.names(ctx.cancel)? {
         not_ours(&n, yard.stage.file_name())?;
-        if have.contains(&n) {
-            continue;
-        }
-        let src = At {
-            dir: from,
-            name: &n,
+        let src = match (from, a) {
+            (Folder::Far(files, p), Some(a)) => Src::Far(files, p.join(&n), a),
+            (Folder::Near(dir), _) => Src::Near(At { dir, name: &n }),
+            _ => continue,
         };
-        up(ctx, yard, src, into, &shown.join(&n))?;
+        if !have.contains(&n) {
+            up(ctx, yard, &src, into, &shown.join(&n))?;
+        } else if let (Src::Far(_, p, a), true) = (src, ctx.moving) {
+            ctx.brought.push((p, a));
+        }
     }
     Ok(())
 }
@@ -1036,10 +1290,9 @@ impl Ops {
         policy: Policy,
         cancel: &AtomicBool,
     ) -> io::Result<Report> {
-        match (is_far(src), is_far(dst_dir)) {
-            (true, true) => Err(msg(format!("a {kind} between servers isn't built yet"))),
-            (true, false) => self.download(kind, src, dst_dir, policy, cancel),
-            _ => self.upload(kind, src, dst_dir, policy, cancel),
+        match is_far(dst_dir) {
+            true => self.upload(kind, src, dst_dir, policy, cancel),
+            false => self.download(kind, src, dst_dir, policy, cancel),
         }
     }
 
@@ -1097,8 +1350,29 @@ impl Ops {
         cancel: &AtomicBool,
     ) -> io::Result<Report> {
         let (files, into) = remote::for_copying(dst_dir)?;
-        let (src_dir, name) = open_parent(src)?;
-        lstat(&src_dir, &name)?;
+        let source = match is_far(src) {
+            true => Some(remote::for_copying(src)?),
+            false => None,
+        };
+        let (src_dir, name) = match &source {
+            None => open_parent(src)?,
+            Some((_, p)) => {
+                let name = p
+                    .file_name()
+                    .ok_or_else(|| msg("that is the whole server"))?;
+                (open_dir_path(Path::new("/"))?, name.to_owned()) // not used
+            }
+        };
+        let from = match &source {
+            None => Src::Near(At {
+                dir: &src_dir,
+                name: &name,
+            }),
+            Some((files, p)) => Src::Far(files, p.clone(), files.stat(p, cancel)?),
+        };
+        if source.is_none() {
+            lstat(&src_dir, &name)?;
+        }
         let target = dst_dir.join(&name);
         let stage = format!("{STAGE}{}", random_hex()?);
         let mut found = None;
@@ -1139,12 +1413,8 @@ impl Ops {
         } else {
             ctx.forget();
         }
-        let from = At {
-            dir: &src_dir,
-            name: &name,
-        };
         ctx.moving = kind == "move";
-        let r = send(&mut ctx, &mut yard, from, &into, &target);
+        let r = send(&mut ctx, &mut yard, &from, &into, &target);
         let kept = yard.made && files.saves() && r.as_ref().is_err_and(|e| ctx.keeps(e));
         let clean = !kept && (!yard.made || remove_stage(&dst_dir.join(&stage)));
         let mut warnings = ctx.warnings;

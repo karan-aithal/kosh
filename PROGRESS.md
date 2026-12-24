@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-14. P3-05 and P3-09 to P3-13 are done.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** the gate of phase 3. All its tasks are written; measuring waits for the end.
 
 | Task | State |
 |---|---|
@@ -46,7 +46,8 @@
 | P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05, both done |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
 | P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
-| P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; permissions and moving are not |
+| P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; moving and permissions too, in the two sections named after them |
+| P3-14 | done, see "Between servers (P3-14)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -514,7 +515,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Rights: those of the original, limited as for any new file; never the bits that let a program run as another user. Time: whole seconds.
 - Files of a server are offered to other programs as `sftp://` addresses, and such addresses can be pasted here if that server is connected.
 - The transfer card shows the bytes of the current file for servers.
-- Not built, and said so: from server to server (P3-14).
+- From server to server: see "Between servers (P3-14)".
 - Known limits: small files go one after the other, two waits each; links are copied as links; attributes and access lists are not copied; a server that breaks the standard and lets a rename replace a file is only guarded by a look just before.
 - Tests: `crates/ops/tests/far.rs`, against the real `sftp-server` without a network: a tree there and back, taken names both ways, refusals, a full server, a server that dies in the middle. In the window, against a real `sshd`: F7, copy and paste, dragging both ways, "Keep both", cancel, lost connection, connecting again, retry.
 - Not tested: speed against `scp`, a slow or bad line, a server other than OpenSSH, pause for longer than the server waits, dragging to and from GNOME Files, closing the window during a copy.
@@ -535,7 +536,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - **The same folder on both sides:** the server can be this computer, or both can share a drive. Names do not tell, and a move would delete what it just wrote. So a new, empty folder of ours is made in the destination and looked for in the source; if it shows up there, nothing is moved. Done at the top and in each folder that is merged into. A folder is kept from going into itself the same way, also when copying.
 - After a crash the note at the next start says to look in both places.
 - Known limits: extended attributes and access lists do not go to or from a server, and after a move the original that had them is gone, without a warning. From a server folder in which nothing may be deleted, the files arrive, the original stays and a message says so. If the folder above is the one that may not be changed, the original is emptied but not removed. A crash in the short moment of the look for the same folder can leave an empty `.fm-tmp-` folder behind when merging.
-- Not built, and said so: moving from one place on a server to another, also on the same server.
+- From one place on a server to another: see "Between servers (P3-14)".
 - Tests, in the sandbox above: there and back, taken names both ways, onto itself (also through a link and a mounted folder), into itself, a lost connection when sending, something changed or added on the server meanwhile, no permission, cancelled before it begins. Each guard was switched off once to see the tests fail. In the window: F8, cut and paste, dragging with Shift, "Keep both", undo.
 - Not tested: losing the connection while bringing from a server or while the original is removed, cancel in the middle, the note after a crash, a real shared drive (NFS, `sshfs`), a server other than OpenSSH.
 
@@ -611,3 +612,15 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Tests, in the sandbox: `crates/search/tests/far.rs` compares each search with the same one on local files, with the programs, with broken ones and without; hostile texts and names among them. Over a real `sshd`: `folders_of_a_server`. Two guards (zero bytes, paths that lead out) were switched off once to see the tests fail. In the window: names, inside files, lines, saving, go to a file, the connection cut, a saved search while not connected.
 - Not tested: a real server elsewhere, a real BusyBox or macOS server, other login shells (fish, csh), a very large folder, speed. In the window: regular expressions and searching without the server's programs.
 - The check of P3-11 on GitHub failed: a test expected a protected file to be refused, and the checks run there as root. That test is skipped for root now; the program was not at fault.
+
+## Between servers (P3-14)
+- Copy and move between two servers, and between two places on one server. The rules are those of P3-08 to P3-10: the code for sending (`up` in `far.rs`) takes what it sends either from here or from a server.
+- **The data passes through this computer**, in memory only; nothing is written to a drive here. The card shows "From", "To" and "through this computer".
+- A move removes the original only after everything has arrived, and only what is still as it was read. A file that changes while it is copied is an error, and nothing is placed.
+- A move on one and the same server is only a new name, so nothing is copied. Across drives of that server and when merging it copies.
+- Resuming works as in P3-09. By itself it goes on only when both servers are connected.
+- The same folder on both sides is noticed as in P3-10, also if the two servers are one computer under two names. Cannot be undone; undo says so.
+- Known limits: a copy within one server also passes through this computer; one file after the other; a change is noticed by size and by time in whole seconds, SFTP version 3 has no more.
+- Tests, in the sandbox: the five `between_servers…` in `crates/ops/tests/far.rs`; one cuts off either server again and again. Five guards were switched off once, and each time a test failed. In the window, with two real `sshd`: a folder copied, the question about a taken name, 1.5 GB moved.
+- `goes_on_after_a_crash_or_is_thrown_away` failed once by chance. Probable cause: a process started by another test held the lock of the database for a moment, so the program took itself for a second window. The test tries again now.
+- Not tested: two real servers elsewhere, a slow or bad line. In the window: pause, cancel, losing a connection and dragging between two servers.

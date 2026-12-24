@@ -93,6 +93,8 @@ struct App {
     queue: Arc<Mutex<ops::Queue>>,
     pause: Arc<AtomicBool>,
     bytes: Arc<ops::Bytes>,
+    /// What is under way comes from a server and goes to one.
+    through_here: Cell<bool>,
     /// Items done and items in all, of the running job.
     step: Cell<(i64, i64)>,
     running: Cell<bool>,
@@ -908,16 +910,10 @@ impl App {
     async fn send_far(self: &Rc<Self>, kind: Kind, items: Vec<PathBuf>, dst: PathBuf) -> bool {
         let far = |p: &Path| remote::split(p).is_some();
         let to_server = far(&dst);
-        let (doing, done) = match kind {
-            Kind::Move => ("Moving", "moved"),
-            _ => ("Copying", "copied"),
+        let done = match kind {
+            Kind::Move => "moved",
+            _ => "copied",
         };
-        if to_server && items.iter().any(|i| far(i)) {
-            self.say(&format!(
-                "{doing} from one place on a server to another isn't built yet"
-            ));
-            return false;
-        }
         let to = dst.clone();
         let look = gio::spawn_blocking(move || -> io::Result<Vec<_>> {
             // What each is: nothing, something, or a folder.
@@ -948,9 +944,12 @@ impl App {
             }
             Err(_) => return false,
         };
+        // A copy beside its original is a duplicate: no question to ask.
+        let beside = |i: &Path| i.parent() == Some(&dst);
         let mut choice = [ops::Policy::Skip; 2]; // for files, for folders
         for folders in [false, true] {
-            let n = found.iter().filter(|f| f.0 == Some(folders)).count();
+            let asked = |f: &&(Option<bool>, PathBuf)| f.0 == Some(folders) && !beside(&f.1);
+            let n = found.iter().filter(asked).count();
             if n > 0 {
                 match self.ask_conflict(n, folders, to_server).await {
                     Some(p) => choice[usize::from(folders)] = p,
@@ -958,8 +957,16 @@ impl App {
                 }
             }
         }
-        let policy = |c: Option<bool>| c.map_or(ops::Policy::Skip, |f| choice[usize::from(f)]);
-        let items = found.into_iter().map(|(c, i)| (i, policy(c))).collect();
+        let policy = |c: Option<bool>, i: &Path| match c {
+            _ if beside(i) => ops::Policy::KeepBoth,
+            Some(folder) => choice[usize::from(folder)],
+            None => ops::Policy::Skip,
+        };
+        let items = found.into_iter().map(|(c, i)| {
+            let policy = policy(c, &i);
+            (i, policy)
+        });
+        let items = items.collect();
         self.enqueue(kind, items, dst);
         true
     }
@@ -1575,6 +1582,9 @@ impl App {
             let moved = self.bytes.moved.load(Ordering::Relaxed).min(size);
             let (moved, size) = (glib::format_size(moved), glib::format_size(size));
             text += &format!(", this file: {moved} of {size}");
+            if self.through_here.get() {
+                text += ", through this computer";
+            }
         }
         self.card.bar.set_fraction(n as f64 / total.max(1) as f64);
         self.card.detail.set_text(&text);
@@ -1587,6 +1597,7 @@ impl App {
                 n,
                 total,
                 src,
+                dst,
             } => {
                 let verb = match kind {
                     Kind::Copy => "Copying",
@@ -1600,7 +1611,13 @@ impl App {
                 let c = &self.card;
                 c.title.set_text(&format!("{verb} “{name}”"));
                 let from = src.parent().unwrap_or(Path::new("/"));
-                c.from.set_text(&format!("From: {}", remote::shown(from)));
+                let far = remote::split(&src).is_some() && remote::split(&dst).is_some();
+                self.through_here.set(far);
+                let mut way = format!("From: {}", remote::shown(from));
+                if far {
+                    way += &format!("\nTo: {}", remote::shown(&dst));
+                }
+                c.from.set_text(&way);
                 let held = self.pause.load(Ordering::Relaxed);
                 c.state.set_text(if held { "Paused" } else { "Running" });
                 self.step.set(((n - 1).max(0), total));
@@ -1830,6 +1847,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         retry: retry.clone(),
         pause: journal.pause_flag(),
         bytes: journal.bytes(),
+        through_here: Cell::default(),
         step: Cell::default(),
         worker: Arc::new(Mutex::new(journal)),
         quick: Arc::new(Mutex::new(quick)),

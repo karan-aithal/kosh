@@ -62,6 +62,8 @@ pub enum Event {
         n: i64,
         total: i64,
         src: PathBuf,
+        /// Empty if nothing goes anywhere.
+        dst: PathBuf,
     },
     JobEnd {
         kind: Kind,
@@ -86,11 +88,12 @@ pub struct Status {
     pub waiting: usize,
 }
 
-/// A copy or move that ended with the connection to its server.
+/// A copy or move that ended with the connection to a server.
 struct Cut {
     job: i64,
     item: i64,
-    server: remote::Address,
+    /// All that it needs: which of them was lost is not known.
+    servers: Vec<remote::Address>,
 }
 
 pub struct Queue {
@@ -158,11 +161,13 @@ impl Queue {
         Ok(())
     }
 
-    /// Queues what a lost connection cut off, if its server is connected again. Other failures
+    /// Queues what a lost connection cut off, if its servers are connected again. Other failures
     /// wait for the user. Never a delete: what is there may have changed since it was confirmed.
     pub fn go_on(&mut self) -> io::Result<()> {
         let all = std::mem::take(&mut self.cut);
-        let (now, later): (Vec<_>, _) = all.into_iter().partition(|c| remote::is_open(&c.server));
+        let (now, later): (Vec<_>, _) = all
+            .into_iter()
+            .partition(|c| c.servers.iter().all(remote::is_open));
         self.cut = later;
         let t = db(self.db.transaction())?;
         for c in now {
@@ -387,6 +392,7 @@ pub fn run(
                 n,
                 total: job.total,
                 src: it.src.clone(),
+                dst: job.dst.clone(),
             });
             ops.job = Some((job.id, it.id));
             ops.bytes.size.store(0, Ordering::Relaxed);
@@ -421,13 +427,15 @@ pub fn run(
                         no_trash.push(it.src);
                         "skipped"
                     } else {
-                        let server = remote::split(&it.src).or_else(|| remote::split(&job.dst));
+                        let servers = [&it.src, &job.dst].into_iter();
+                        let servers = servers.filter_map(|p| remote::split(p)).map(|s| s.0);
+                        let servers: Vec<_> = servers.collect();
                         let copies = matches!(job.kind, Kind::Copy | Kind::Move);
-                        if let (Some((server, _)), true) = (server, copies && lost(&e)) {
+                        if !servers.is_empty() && copies && lost(&e) {
                             lock(q).cut.push(Cut {
                                 job: job.id,
                                 item: it.id,
-                                server,
+                                servers,
                             });
                         }
                         "failed"

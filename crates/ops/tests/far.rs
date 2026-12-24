@@ -18,6 +18,7 @@ struct Place {
 impl Drop for Place {
     fn drop(&mut self) {
         remote::set_open(&self.name, None);
+        remote::set_open(&self.second(), None);
         fs::remove_dir_all(&self.root).unwrap();
     }
 }
@@ -34,13 +35,31 @@ impl Place {
     }
     /// `wrap` is put before the command, for a server that behaves differently.
     fn connect(&self, wrap: &str) {
+        self.connect_to(&self.name, wrap);
+    }
+    /// Another server, on `far2`.
+    fn second(&self) -> Address {
+        Address::parse(&format!("{}-2", self.name)).unwrap()
+    }
+    fn far2(&self, p: &str) -> PathBuf {
+        self.root.join("far2").join(p)
+    }
+    fn there2(&self, p: &str) -> PathBuf {
+        remote::at(&self.second(), &self.far2(p))
+    }
+    fn with_second(self) -> Place {
+        fs::create_dir(self.far2("")).unwrap();
+        self.connect_to(&self.second(), "");
+        self
+    }
+    fn connect_to(&self, name: &Address, wrap: &str) {
         let wrap = wrap.to_owned();
         let files = Sftp::over(move || {
             let mut c = Command::new("sh");
             c.args(["-c", &format!("{wrap} exec /usr/lib/openssh/sftp-server")]);
             c
         });
-        remote::set_open(&self.name, Some(Arc::new(files.unwrap())));
+        remote::set_open(name, Some(Arc::new(files.unwrap())));
     }
     fn near(&self, p: &str) -> PathBuf {
         self.root.join("near").join(p)
@@ -231,7 +250,7 @@ fn what_is_refused() {
     fs::write(p.far("f"), "f").unwrap();
     o.mv(&p.there("f"), &p.there("d"), Policy::KeepBoth, &GO)
         .unwrap_err();
-    o.copy(&p.there("f"), &p.there(""), Policy::KeepBoth, &GO)
+    o.copy(&p.there(""), &p.there("f"), Policy::KeepBoth, &GO)
         .unwrap_err();
     o.copy(&p.near("f"), &p.there("none"), Policy::Skip, &GO)
         .unwrap_err();
@@ -937,7 +956,14 @@ fn goes_on_after_a_crash_or_is_thrown_away() {
         )
         .unwrap();
         drop(c);
-        let (ops, notes) = p.ops();
+        // A process that another test starts just now can hold our lock for a moment. Then this
+        // counts as a second window, which leaves everything as it is.
+        let (ops, notes) = (0..50)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                Some(p.ops()).filter(|(_, notes)| !notes.is_empty())
+            })
+            .expect("nothing was said about the copy");
         assert!(notes[0].contains("can go on where it stopped"), "{notes:?}");
         assert!(half.exists());
         let q = Mutex::new(Queue::open(&ops).unwrap());
@@ -1014,4 +1040,248 @@ fn what_goes_on_by_itself() {
     p.connect("");
     assert_eq!(go_on(&mut g), 0);
     assert!(!p.near("old").exists());
+}
+
+#[test]
+fn between_servers() {
+    let p = Place::new("between").with_second();
+    let (mut o, _) = p.ops();
+    some_tree(&p.far("t"));
+    let want = tree(&p.far("t"));
+    let r = o.copy(&p.there("t"), &p.there2(""), Policy::Skip, &GO);
+    let r = r.unwrap();
+    assert_eq!((r.dest, r.warnings), (Some(p.there2("t")), vec![]));
+    assert_eq!(tree(&p.far2("t")), want);
+    assert!(o
+        .undo()
+        .unwrap_err()
+        .to_string()
+        .contains("cannot be undone"));
+    // From a server to another place on it, and beside itself.
+    fs::create_dir(p.far("sub")).unwrap();
+    o.copy(&p.there("t"), &p.there("sub"), Policy::Skip, &GO)
+        .unwrap();
+    assert_eq!(tree(&p.far("sub/t")), want);
+    let r = o.copy(&p.there("t"), &p.there(""), Policy::KeepBoth, &GO);
+    assert_eq!(r.unwrap().dest, Some(p.there("t (copy)")));
+    assert_eq!(tree(&p.far("t (copy)")), want);
+    // Moved to the other server.
+    let r = o.mv(&p.there("sub/t"), &p.there2("t"), Policy::Skip, &GO);
+    assert_eq!(r.unwrap().warnings, Vec::<String>::new());
+    assert_eq!(tree(&p.far2("t/t")), want);
+    assert!(!p.far("sub/t").exists() && p.far("sub").exists());
+    // Moved on one server: the same file under a new name, whatever is in it.
+    let id = fs::metadata(p.far("t/big")).unwrap().ino();
+    let made = Command::new("mkfifo").arg(p.far("t/pipe")).status();
+    assert!(made.unwrap().success());
+    let r = o.mv(&p.there("t"), &p.there("sub"), Policy::Skip, &GO);
+    assert_eq!(r.unwrap().warnings, Vec::<String>::new());
+    assert_eq!(fs::metadata(p.far("sub/t/big")).unwrap().ino(), id);
+    assert!(!p.far("t").exists());
+    nothing_hidden(&p.root);
+    assert_eq!(fs::read_dir(p.near("")).unwrap().count(), 0);
+    let stop = AtomicBool::new(true);
+    o.mv(&p.there("sub/t"), &p.there2(""), Policy::Skip, &stop)
+        .unwrap_err();
+    o.copy(&p.there("none"), &p.there2(""), Policy::Skip, &GO)
+        .unwrap_err();
+    assert!(p.far("sub/t/big").exists());
+    nothing_hidden(&p.root);
+}
+
+#[test]
+fn between_servers_onto_taken_names() {
+    let p = Place::new("between-taken").with_second();
+    let (mut o, _) = p.ops();
+    let read = |f: PathBuf| fs::read_to_string(f).unwrap();
+    // To the other server, and to another folder of the same one.
+    for (dst, dst_dir) in [(p.far2("to"), p.there2("to")), (p.far("to"), p.there("to"))] {
+        for kind in [Kind::Copy, Kind::Move] {
+            let src = p.far("from");
+            let fresh = || {
+                for d in [&src, &dst] {
+                    let _ = fs::remove_dir_all(d);
+                    fs::create_dir_all(d.join("d/in")).unwrap();
+                }
+                for (f, new, old) in [
+                    ("f", "new", "old"),
+                    ("d/same", "s", "s"),
+                    ("d/in/x", "a", "b"),
+                ] {
+                    fs::write(src.join(f), new).unwrap();
+                    fs::write(dst.join(f), old).unwrap();
+                }
+                symlink("f", src.join("d/link")).unwrap();
+                symlink("f", dst.join("d/link")).unwrap();
+            };
+            let mut go = |f: &str, policy| match kind {
+                Kind::Copy => o.copy(&p.there("from").join(f), &dst_dir, policy, &GO),
+                _ => o.mv(&p.there("from").join(f), &dst_dir, policy, &GO),
+            };
+            let stays = |f: &str| assert_eq!(src.join(f).exists(), kind == Kind::Copy, "{f}");
+            fresh();
+            for f in ["f", "d"] {
+                assert_eq!(go(f, Policy::Skip).unwrap().dest, None);
+                assert!(src.join(f).exists());
+            }
+            assert_eq!(read(dst.join("f")), "old");
+            go("f", Policy::KeepBoth).unwrap();
+            assert_eq!(
+                (read(dst.join("f")), read(dst.join("f (copy)"))),
+                ("old".into(), "new".into())
+            );
+            stays("f");
+            let e = go("d", Policy::Replace).unwrap_err().to_string();
+            assert!(e.contains("not replaced"), "{e}");
+            assert!(src.join("d/in/x").exists());
+            fresh();
+            go("f", Policy::Replace).unwrap();
+            assert_eq!(read(dst.join("f")), "new");
+            stays("f");
+            let r = go("d", Policy::Merge).unwrap();
+            assert_eq!(r.warnings, Vec::<String>::new());
+            stays("d");
+            assert_eq!(
+                (read(dst.join("d/in/x")), read(dst.join("d/in/x (copy)"))),
+                ("b".into(), "a".into())
+            );
+            assert_eq!(fs::read_dir(dst.join("d")).unwrap().count(), 3);
+            nothing_hidden(&p.root);
+        }
+    }
+}
+
+/// Both servers are this computer, and one shows the folder of the other under another name.
+#[test]
+fn between_servers_onto_itself() {
+    let p = Place::new("between-itself").with_second();
+    let (mut o, _) = p.ops();
+    some_tree(&p.far("d"));
+    fs::write(p.far("f"), "f").unwrap();
+    symlink(p.far(""), p.far2("other-name")).unwrap();
+    symlink(p.far(""), p.far("own-name")).unwrap();
+    let names = || {
+        tree(&p.far(""))
+            .into_iter()
+            .map(|e| (e.0, e.1, e.2))
+            .collect::<Vec<_>>()
+    };
+    let before = names();
+    let same = [p.there2("other-name"), p.there("own-name"), p.there("")];
+    for policy in [
+        Policy::Skip,
+        Policy::KeepBoth,
+        Policy::Replace,
+        Policy::Merge,
+    ] {
+        for i in ["f", "d"] {
+            for to in &same {
+                let e = o.mv(&p.there(i), to, policy, &GO).unwrap_err().to_string();
+                assert!(e.contains("same folder on both sides"), "{e}");
+            }
+        }
+        for to in &same {
+            let e = o.mv(&p.there("d"), &to.join("d/deep"), policy, &GO);
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("into itself"), "{e}");
+            let e = o.copy(&p.there("d"), &to.join("d/deep"), policy, &GO);
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("into itself"), "{e}");
+        }
+    }
+    assert_eq!(names(), before);
+}
+
+/// The same size, so only its time tells.
+#[test]
+fn between_servers_changed_while_copying() {
+    let p = Place::new("between-changed").with_second();
+    let (mut o, _) = p.ops();
+    // Each its own file: the server of the round before also touches one when it ends.
+    for (kind, name) in [(Kind::Copy, "a"), (Kind::Move, "b")] {
+        let f = p.far(name);
+        fs::write(&f, noise(20 << 20)).unwrap();
+        p.connect(&format!(
+            "/usr/lib/openssh/sftp-server | (stdbuf -o0 head -c {}; touch -cd @1000 '{}'; cat); exit;",
+            8 << 20,
+            f.display()
+        ));
+        let r = match kind {
+            Kind::Copy => o.copy(&p.there(name), &p.there2(""), Policy::Skip, &GO),
+            _ => o.mv(&p.there(name), &p.there2(""), Policy::Skip, &GO),
+        };
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("changed while copying"), "{e}");
+        assert!(f.exists());
+        assert_eq!(fs::read_dir(p.far2("")).unwrap().count(), 0);
+    }
+}
+
+/// Either server goes away again and again. The move ends all the same, with nothing lost.
+#[test]
+fn between_servers_cut_off_many_times() {
+    for (source, name) in [(true, "cuts-from"), (false, "cuts-to")] {
+        let p = Place::new(name).with_second();
+        remote::SAVE_EVERY.store(1 << 20, Ordering::Relaxed);
+        some_tree(&p.far("d"));
+        fs::write(p.far("d/deep/m-long"), noise(40 << 20)).unwrap();
+        let read_only = fs::Permissions::from_mode(0o440);
+        fs::set_permissions(p.far("d/deep/m-long"), read_only).unwrap();
+        for f in ["d/deep/m-long", "d/deep"] {
+            long_ago(&p.far(f));
+        }
+        let want = tree(&p.far("d"));
+        let (mut ops, _) = p.ops();
+        let q = Mutex::new(Queue::open(&ops).unwrap());
+        let items = [(p.there("d"), Policy::Skip)];
+        q.lock()
+            .unwrap()
+            .add(Kind::Move, &p.there2(""), &items)
+            .unwrap();
+        // A server that sends is cut in what it sends, one that receives in what it gets.
+        let cut = |after: usize| {
+            let server = "/usr/lib/openssh/sftp-server";
+            let head = format!("stdbuf -o0 head -c {after}");
+            match source {
+                true => p.connect(&format!("{server} | ({head}; kill -9 $$); exit;")),
+                false => p.connect_to(&p.second(), &format!("{head} | {server}; exit;")),
+            }
+        };
+        let mut cuts = 0;
+        let notes = loop {
+            cut((6 << 20) + cuts * 7_919_317 % (3 << 20));
+            let mut end = None;
+            run(&q, &mut ops, &GO, |e| end = Some(e)).unwrap();
+            let Some(Event::JobEnd { failed, notes, .. }) = end else {
+                panic!("nothing was done");
+            };
+            if failed == 0 {
+                break notes;
+            }
+            assert_eq!(tree(&p.far("d")), want);
+            cuts += 1;
+            assert!(cuts < 100, "no way forward: {notes:?}");
+            // It goes on by itself, but only when both are there.
+            if cuts == 1 {
+                for name in [p.name.clone(), p.second()] {
+                    let files = remote::find(&remote::at(&name, Path::new("/"))).unwrap().0;
+                    remote::set_open(&name, None);
+                    q.lock().unwrap().go_on().unwrap();
+                    assert_eq!(q.lock().unwrap().status().unwrap().waiting, 1);
+                    remote::set_open(&name, Some(files));
+                }
+            }
+            q.lock().unwrap().go_on().unwrap();
+            assert_eq!(q.lock().unwrap().status().unwrap().waiting, 0);
+        };
+        eprintln!("{name}: cut off {cuts} times {notes:?}");
+        assert!(cuts >= 4, "only {cuts}");
+        assert_eq!(tree(&p.far2("d")), want);
+        let said = |l: &str| notes.iter().any(|n| n.contains(l));
+        assert!(!p.far("d").exists() || said("already there") || said("could not be removed"));
+        p.connect("");
+        p.connect_to(&p.second(), "");
+        ops.sweep().unwrap();
+        nothing_hidden(&p.root);
+    }
 }

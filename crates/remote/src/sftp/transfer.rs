@@ -13,7 +13,7 @@ pub(super) const CHUNK: usize = 32 << 10;
 /// Below the 256 KB that a packet of OpenSSH may have, with room for the rest of it.
 const MOST_CHUNK: u64 = 255 << 10;
 /// Bytes under way at once. More than the 2 MB that `ssh` itself lets through.
-const UNDER_WAY: usize = 4 << 20;
+pub(super) const UNDER_WAY: usize = 4 << 20;
 /// Folders in folders. A made-up tree could go on for ever.
 const DEEPEST: usize = 1000;
 

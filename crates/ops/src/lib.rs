@@ -992,7 +992,7 @@ impl Ops {
             let (a, b) = (path(a), path(b));
             if state == "intent"
                 && matches!(kind.as_str(), "copy" | "move")
-                && far::is_far(&a) != far::is_far(&b)
+                && (far::is_far(&a) || far::is_far(&b))
                 && self.may_go_on(id)?
             {
                 self.state(id, "part");
