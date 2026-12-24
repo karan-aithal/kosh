@@ -7,13 +7,14 @@ use crate::{
     picker, props,
     rules::{self, files, short},
     sorting::{self, category, usual},
-    suggest, App,
+    suggest::{self, Which, With},
+    App,
 };
 use gtk::{gio, glib, prelude::*};
 use ops::KeptRule;
 use organizer::{
     in_use, sample::needs_reading, visible, Category, Drive, Fate, How, Item, Move, Note, Own,
-    Pick, Place, Reason, Rules,
+    Pick, Place, Rules,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -94,15 +95,15 @@ fn stopped() -> io::Error {
     io::ErrorKind::Interrupted.into()
 }
 
-/// Goes through the folders, asks the rules, and then the language model if it is there and
-/// `read`. Changes nothing, and blocks for long.
+/// Goes through the folders, asks the rules, and then the language models if they are there
+/// and `read` is given: ours, and the Ollama in it if the user wants that. Changes nothing, and blocks for long.
 fn look_through(
     drive: &organizer::Found,
     places: &[PathBuf],
     inside: bool,
     ops: &ops::Ops,
     home: &Path,
-    read: bool,
+    read: Option<Option<Which>>,
     going: &Going,
 ) -> io::Result<Found> {
     let kept = ops::Sorting::open(ops)?;
@@ -145,11 +146,12 @@ fn look_through(
     };
     let mut picks = rules.picks(&d, &groups, &going.stop)?;
     let silent = match read {
-        true => {
-            let lessons = kept.lessons(&drive.uuid)?;
-            suggest::add(&d, &cats, &groups, &mut picks, &lessons, &worker, going)?
+        Some(ollama) => {
+            let lessons = &kept.lessons(&drive.uuid)?;
+            let with = With { lessons, ollama };
+            suggest::add(&d, &cats, &groups, &mut picks, with, &worker, going)?
         }
-        false => None,
+        None => None,
     };
     Ok(Found {
         at: now,
@@ -216,7 +218,7 @@ fn lines(
         match fate {
             Fate::Moves(m) => {
                 // How good the language model is isn't known yet, so the user has to say yes.
-                let guess = matches!(&found.picks[i], Pick::To(_, Reason::Contents))
+                let guess = matches!(&found.picks[i], Pick::To(_, r) if r.is_guess())
                     && !to.contains_key(&one.path);
                 (one.can, one.on, one.moves) = (true, !guess, m);
             }
@@ -284,7 +286,7 @@ fn lesson(o: &One, d: &Draft) -> Option<(Move, PathBuf)> {
     let (folder, place) = d.to.get(&o.path)?;
     let found = d.found.as_ref()?;
     let pick = &found.picks[o.group?];
-    let read = needs_reading(pick) || matches!(pick, Pick::To(_, Reason::Contents));
+    let read = needs_reading(pick) || matches!(pick, Pick::To(_, r) if r.is_guess());
     let fits = found
         .cats
         .get(place.category)
@@ -902,7 +904,7 @@ impl Win {
         let (drive, home) = (self.known.borrow().drive.clone(), glib::home_dir());
         let (quick, w) = (app.quick.clone(), Rc::downgrade(self));
         // Labels are there to judge it by, so it has no say in which files are asked about.
-        let read = !label::on();
+        let read = (!label::on()).then(|| app.prefs.borrow().ollama());
         glib::spawn_future_local(async move {
             let work = gio::spawn_blocking(move || {
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
@@ -984,9 +986,9 @@ impl Win {
             true => "There is nothing to sort in these folders".into(),
             false => format!("As the files were at {time}. Nothing has been moved yet."),
         };
-        let by_text = |p: &Pick| matches!(p, Pick::To(_, Reason::Contents));
+        let by_text = |p: &Pick| matches!(p, Pick::To(_, r) if r.is_guess());
         if found.picks.iter().any(by_text) {
-            made += "\nWhat the language model suggests is marked “experimental” and has no tick.";
+            made += "\nWhat a language model suggests is marked “experimental” and has no tick.";
         }
         if let Some(why) = &found.silent {
             made += &format!("\n{why}");

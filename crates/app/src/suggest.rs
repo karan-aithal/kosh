@@ -1,16 +1,20 @@
 //! Where the language model joins in: documents that the rules can't place are read by the worker
 //! in its box, and the helper of `classify`, in another, says which of the user's folders the text
-//! is most like. It only ever chooses one of them, and the review window shows it as a suggestion.
+//! is most like. If the user turned it on, Ollama is asked about those that are still open. Each
+//! only ever chooses one of the folders, and the review window shows it as a suggestion.
 use crate::{language, review::Going};
 use classify::{
     accept, describe,
     model::{stand, Stand},
+    ollama::{self, Ollama},
     Helper, Trouble, LEAD, MOST_TEXT,
 };
 use organizer::{sample::needs_reading, Category, Drive, Item, Note, Pick, Reason, Takes};
 use std::{
+    ffi::OsStr,
     fs::File,
     io,
+    net::SocketAddr,
     os::unix::fs::FileExt,
     path::Path,
     sync::{
@@ -22,7 +26,20 @@ use std::{
 /// When the helper has broken off so many times, it is not started again.
 const TRIES: usize = 3;
 
+/// Where Ollama is, and its model.
+pub type Which = (SocketAddr, String);
+
+/// What it may use besides our own model.
+pub struct With<'a> {
+    /// Documents the user has sorted on this drive. They serve as examples.
+    pub lessons: &'a [ops::Lesson],
+    /// If it is to be asked.
+    pub ollama: Option<Which>,
+}
+
 enum State {
+    /// The model is not on this computer.
+    Absent,
     Works(Helper),
     /// Broke off. The next text gets a new one.
     Broken,
@@ -48,18 +65,18 @@ fn each(n: usize, stop: &(dyn Fn() -> bool + Sync), one: impl Fn(usize) + Sync) 
     std::thread::scope(|s| (0..threads).for_each(|_| drop(s.spawn(work))));
 }
 
-/// Changes picks for documents where the helper is sure enough. Without the model nothing happens.
-/// `lessons` are documents the user has sorted on this drive, and serve as examples.
+/// Changes picks for documents where a language model has an answer. Without one nothing happens.
 /// Says why it could not help, if so. Only an end by the user is an error. Blocks for long.
 pub fn add(
     drive: &Drive,
     cats: &[Category],
     groups: &[Vec<Item>],
     picks: &mut [Pick],
-    lessons: &[ops::Lesson],
+    with: With,
     worker: &Path,
     going: &Going,
 ) -> io::Result<Option<String>> {
+    let With { lessons, ollama } = with;
     let model = language::folder();
     let open: Vec<_> = cats.iter().filter(|c| takes_documents(c)).collect();
     // The user has put it there.
@@ -70,11 +87,16 @@ pub fn add(
     let asked = (0..groups.len()).filter(|i| needs_reading(&picks[*i]) && !placed(&groups[*i]));
     let asked: Vec<_> = asked.collect();
     // Between fewer than two there is nothing to choose.
-    if open.len() < 2 || asked.is_empty() || stand(&model) != Stand::Ready {
+    if open.len() < 2 || asked.is_empty() {
+        return Ok(None);
+    }
+    let ready = stand(&model) == Stand::Ready;
+    if !ready && ollama.is_none() {
         return Ok(None);
     }
     let about: Vec<_> = open.iter().map(|c| meant(c)).collect();
     let stop = || going.stop.load(Relaxed);
+    let lessons = if ready { lessons } else { &[] };
     let examples = Mutex::new(vec![]);
     going.all.fetch_add(lessons.len(), Relaxed);
     each(lessons.len(), &stop, |i| {
@@ -95,11 +117,15 @@ pub fn add(
         Helper::start(&program, &model, &about, &examples, &stop)
     };
     let begin = || start().map_or_else(State::Over, State::Works);
-    let state = match begin() {
-        State::Over(Trouble::Stopped) => return Err(io::ErrorKind::Interrupted.into()),
-        State::Over(e) => return Ok(Some(silent(&e))),
-        works => Mutex::new(works),
-    };
+    let state = if ready { begin() } else { State::Absent };
+    let ollama = ollama.map(|(at, model)| Ollama::start(at, &model, &about, &stop));
+    if stop() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if !matches!(state, State::Works(_)) && !matches!(ollama, Some(Ok(_))) {
+        return Ok(silent(&state, &ollama));
+    }
+    let (state, ollama) = (Mutex::new(state), Mutex::new(ollama));
     going.all.fetch_add(asked.len(), Relaxed);
     let broken = AtomicUsize::new(0);
     let ask = |text: &str| {
@@ -122,43 +148,79 @@ pub fn add(
             }
         }
     };
+    let odd = AtomicUsize::new(0);
+    let ask_ollama = |name: &OsStr, folder: &OsStr, text: &str| {
+        // One question at a time, however many threads there are.
+        let mut now = ollama.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(Ok(o)) = &*now else {
+            return None;
+        };
+        match o.ask(
+            &name.to_string_lossy(),
+            &folder.to_string_lossy(),
+            text,
+            &stop,
+        ) {
+            Ok(c) => c,
+            Err(ollama::Trouble::Odd) if odd.fetch_add(1, Relaxed) + 1 < TRIES => None,
+            Err(e) => {
+                *now = Some(Err(e));
+                None
+            }
+        }
+    };
     let found = Mutex::new(vec![]);
     each(asked.len(), &stop, |n| {
         let i = asked[n];
         let odd = picks[i] == Pick::NotSure(Note::NoRule);
         let mut texts = groups[i]
             .iter()
-            .filter_map(|f| read(drive, f, worker, odd, &stop));
-        if let Some(c) = texts.next().and_then(|t| ask(&t)) {
+            .filter_map(|f| Some((f, read(drive, f, worker, odd, &stop)?)));
+        let choice = texts.next().and_then(|(f, text)| {
+            let name = f.path.file_name().unwrap_or_default();
+            let folder = f.path.parent().and_then(Path::file_name);
+            let folder = folder.unwrap_or_default();
+            match ask(&describe(name, folder, &text)) {
+                Some(c) => Some((i, c, Reason::Contents)),
+                None => Some((i, ask_ollama(name, folder, &text)?, Reason::Ollama)),
+            }
+        });
+        if let Some(c) = choice {
             let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
-            found.push((i, c));
+            found.push(c);
         }
         going.seen.fetch_add(1, Relaxed);
     });
     if stop() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    for (i, c) in found.into_inner().unwrap_or_else(PoisonError::into_inner) {
+    for (i, c, why) in found.into_inner().unwrap_or_else(PoisonError::into_inner) {
         let to = cats.iter().position(|x| x.folder == open[c].folder);
         match (to, &picks[i]) {
             // The rules said the same, and can say why.
             (Some(to), Pick::To(p, _)) if p.category == to => {}
-            (Some(to), _) => picks[i] = Pick::To(to.into(), Reason::Contents),
+            (Some(to), _) => picks[i] = Pick::To(to.into(), why),
             (None, _) => {}
         }
     }
-    let why = match state.into_inner().unwrap_or_else(PoisonError::into_inner) {
-        State::Over(e) => Some(silent(&e)),
-        _ => None,
-    };
-    Ok(why)
+    let state = state.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let ollama = ollama.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok(silent(&state, &ollama))
 }
 
-fn silent(why: &Trouble) -> String {
-    format!("The language model could not help: {why}.")
+/// Why one of them, or both, did not help to the end.
+fn silent(state: &State, ollama: &Option<Result<Ollama, ollama::Trouble>>) -> Option<String> {
+    let mut why = vec![];
+    if let State::Over(e) = state {
+        why.push(format!("The language model could not help: {e}."));
+    }
+    if let Some(Err(e)) = ollama {
+        why.push(format!("Ollama could not help: {e}."));
+    }
+    (!why.is_empty()).then(|| why.join("\n"))
 }
 
-/// What the helper is told about a folder.
+/// What a language model is told about a folder.
 fn meant(c: &Category) -> String {
     let name = c.folder.file_name().unwrap_or_default().to_string_lossy();
     match c.about.is_empty() {
@@ -167,7 +229,7 @@ fn meant(c: &Category) -> String {
     }
 }
 
-/// What the helper is told about a file: nothing if there is no text in it. By its name alone it
+/// The beginning of its text, if it has any. By its name alone the helper
 /// was wrong nearly every second time. `odd`: nobody knows what it is, so it may be no text.
 fn read(
     drive: &Drive,
@@ -185,10 +247,7 @@ fn read(
             return None;
         }
     }
-    let text = words(worker, file, stop)?;
-    let name = item.path.file_name().unwrap_or_default();
-    let folder = item.path.parent().and_then(Path::file_name);
-    Some(describe(name, folder.unwrap_or_default(), &text))
+    words(worker, file, stop)
 }
 
 /// The beginning of its text, if it has any.

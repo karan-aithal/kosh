@@ -553,7 +553,7 @@ impl App {
 
     fn make_pane(self: &Rc<Self>, path: &Path) -> Pane {
         let pane = Pane::new(path, self.orders.clone());
-        let p = *self.prefs.borrow();
+        let p = self.prefs.borrow().clone();
         pane.show_hidden(p.show_hidden());
         pane.folders_first(p.folders_first());
         pane.show_tree(p.results_as_tree());

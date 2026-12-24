@@ -3,8 +3,14 @@
 //! in one file beside the settings; `--label-report` compares the rules with them, and the
 //! language model.
 use crate::{
-    data_dir, find::number, language, look, open as launch, props, review::Going, rules,
-    sorting::category, suggest, unix_now, App,
+    data_dir,
+    find::number,
+    language, look, open as launch, prefs, props,
+    review::Going,
+    rules,
+    sorting::category,
+    suggest::{self, With},
+    unix_now, App,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 use organizer::{
@@ -327,6 +333,8 @@ fn compare() -> io::Result<String> {
     let mut sums = [Score::default(); 4];
     let mut with_model = sums;
     let mut its_own = Score::default();
+    let mut by_ollama = its_own;
+    let ollama = prefs::load(&prefs::file()).map_or(None, |(p, _)| p.ollama());
     let model = classify::model::stand(&language::folder()) == classify::model::Stand::Ready;
     let mut drives: Vec<_> = all.iter().map(|l| &l.drive).collect();
     drives.sort();
@@ -356,12 +364,16 @@ fn compare() -> io::Result<String> {
         let on = Drive::open(&d.path)?;
         let picks = rules.picks(&on, &groups, &AtomicBool::new(false))?;
         let mut better = picks.clone();
+        let with = With {
+            lessons: &[],
+            ollama: ollama.clone(),
+        };
         let silent = suggest::add(
             &on,
             &cats,
             &groups,
             &mut better,
-            &[],
+            with,
             &worker,
             &Going::default(),
         )?;
@@ -381,6 +393,9 @@ fn compare() -> io::Result<String> {
             }
             if matches!(b, Pick::To(_, Reason::Contents)) {
                 its_own.count(truth, b);
+            }
+            if matches!(b, Pick::To(_, Reason::Ollama)) {
+                by_ollama.count(truth, b);
             }
             if let Pick::To(place, _) = p {
                 by[place.category].count(truth, p);
@@ -413,13 +428,17 @@ fn compare() -> io::Result<String> {
         }
     };
     table("By rules alone:", sums);
-    match model {
+    match model || ollama.is_some() {
         true => {
             table("With the language model:", with_model);
             let (right, all) = (its_own.right, its_own.suggested);
             out += &format!("  Chosen by the model itself: {all}, {right} of these right\n");
         }
         false => out += "\nThe language model is not here, so it was not asked.\n",
+    }
+    if by_ollama.suggested > 0 {
+        let (right, all) = (by_ollama.right, by_ollama.suggested);
+        out += &format!("  Chosen by Ollama: {all}, {right} of these right\n");
     }
     Ok(out.trim_end().into())
 }

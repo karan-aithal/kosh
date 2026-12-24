@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07 and P4-09 to P4-11 and P4-13 are done.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -60,6 +60,7 @@
 | P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
 | P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
 | P4-13 | done, see "Sorting: learning from corrections (P4-13)" at the end. Files that already lie in a folder do not serve as examples yet |
+| P4-14 | done, see "Sorting: Ollama (P4-14)" at the end. Not yet tried with a real Ollama |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -824,3 +825,18 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Tests: `ops/tests/store.rs`, `classify/tests/helper.rs`. Six protections switched off one at a time; four were noticed at once, two after the tests were sharpened.
 - Tried in the window in a sandbox: teaching with three recipes, after which the other recipes were suggested; undo, forgetting one and all.
 - Not tested: two real drives side by side in the window (only in the database test), hundreds of lessons, a screen reader, an upgrade of a real database (only of made-up ones).
+
+## Sorting: Ollama (P4-14)
+
+2026-12-25. Off until the user turns it on in the window "Language model for sorting", which says what is passed to Ollama. The app never starts Ollama and asks it nothing, not even for its models, while the switch is off.
+
+- Asked are only documents that the rules and our own model leave open. It works without our own model too. One document at a time: name, name of the folder, the beginning of the text, and what the folders are for.
+- `classify/src/ollama.rs`, about 230 lines on the standard library, no new packages. HTTP 1.0 to a number of this computer: no names, no proxy, no redirect. The address can only be changed in `settings.toml` (`[ai] ollama_url`), and any other than a loopback number is reported and not used.
+- Cloud models: known by `remote_host` or `remote_model`, by a tag that is `cloud` or ends in `-cloud`, or by a size below 1 MB (read in the source of Ollama 0.40.25). They are not offered, the list is checked again before each run, and an answer from another computer ends the asking. That last check comes too late for the one text, which would only matter if a model became a cloud model in the middle of a run.
+- The answer has to be one of `c0`, `c1`, ... or `none`; three that make no sense end the asking. Suggestions say "Suggested by Ollama (experimental)" and have no tick. If it can't help, the review window says why and the rest goes on.
+- ponytail: no limit for the time of a whole run. 180 seconds for one answer, and the user can stop at any time, but then the whole look at the files is lost. Turning the switch off counts from the next look on.
+- Known: any program of any user on this computer could listen at that address while Ollama is not running. The app can't tell.
+- `--label-report` asks Ollama too if it is on, and counts what it chose.
+- Tests: `classify/src/ollama/tests.rs`, against a stand-in. Sixteen protections switched off one at a time; fifteen were noticed at once, the limit for the size of a reply after its test was sharpened. All suites pass in both builds, except the three of `listing` that need more inotify instances.
+- Tried in the window in a sandbox with the stand-in and 58 demo files: switch, choice of a model, with and without our own model, orders in a text, Ollama not running, closing during a slow answer.
+- Not tested: **this code with a real Ollama**, so nothing is known about how good or how fast its suggestions are. Also not: the report with Ollama on, real files, a screen reader.

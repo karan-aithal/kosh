@@ -2,10 +2,12 @@
 //! A wrong value falls back alone, unknown keys and comments are kept, and a file that is not
 //! TOML at all is set aside, never overwritten.
 use crate::{look, pane::View, App};
+use classify::ollama;
 use gtk::{gio, glib, prelude::*};
 use std::{
     fs,
     io::{self, Write},
+    net::SocketAddr,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     rc::Rc,
@@ -86,10 +88,15 @@ const FLAGS: [(&str, &str, bool); 4] = [
     ),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     picks: [usize; PICKS.len()],
     flags: [bool; FLAGS.len()],
+    /// Section "ai": whether Ollama is asked, which of its models, and where it listens. The
+    /// last is only changed in the file.
+    ollama: bool,
+    model: String,
+    at: SocketAddr,
 }
 
 impl Default for Prefs {
@@ -97,6 +104,9 @@ impl Default for Prefs {
         Prefs {
             picks: [0; PICKS.len()],
             flags: FLAGS.map(|f| f.2),
+            ollama: false,
+            model: String::new(),
+            at: ollama::USUAL,
         }
     }
 }
@@ -138,6 +148,14 @@ impl Prefs {
     pub fn results_as_tree(&self) -> bool {
         self.flags[3]
     }
+    /// Where Ollama is, and its model. Nothing if it is not to be asked.
+    pub fn ollama(&self) -> Option<(SocketAddr, String)> {
+        self.ollama.then(|| (self.at, self.model.clone()))
+    }
+    /// Also when it is off.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
 
     /// The settings, and what was wrong with single lines. `Err` if the file makes no sense.
     fn parse(text: &str) -> Result<(Prefs, Vec<String>), String> {
@@ -153,8 +171,8 @@ impl Prefs {
         for (key, item) in doc.iter() {
             match key {
                 "version" => {}
-                "view" if item.is_table_like() => {}
-                "view" => return Err("\"view\" must be a section".into()),
+                "view" | "ai" if item.is_table_like() => {}
+                "view" | "ai" => return Err(format!("\"{key}\" must be a section")),
                 _ => wrong.push(format!("\"{key}\" is not known")),
             }
         }
@@ -175,6 +193,21 @@ impl Prefs {
                 wrong.push(format!("\"view.{key}\" has a value that is not allowed"));
             }
         }
+        let ai = doc.get("ai").and_then(Item::as_table_like);
+        for (key, item) in ai.iter().flat_map(|v| v.iter()) {
+            let known = match key {
+                "ollama" => item.as_bool().map(|v| p.ollama = v),
+                "ollama_model" => item.as_str().map(|v| p.model = v.into()),
+                "ollama_url" => item.as_str().and_then(ollama::address).map(|v| p.at = v),
+                _ => {
+                    wrong.push(format!("\"ai.{key}\" is not known"));
+                    continue;
+                }
+            };
+            if known.is_none() {
+                wrong.push(format!("\"ai.{key}\" has a value that is not allowed"));
+            }
+        }
         Ok((p, wrong))
     }
 
@@ -185,27 +218,38 @@ impl Prefs {
         if doc.is_empty() {
             doc["version"] = toml_edit::value(1);
         }
-        let view = doc.entry("view").or_insert(Item::Table(Table::new()));
-        let view = view.as_table_like_mut().ok_or("not a section")?;
-        let mut set = |key: &str, new: Value| match view.get_mut(key).and_then(Item::as_value_mut) {
-            Some(v) => {
-                let around = v.decor().clone(); // the comment behind it
-                *v = new;
-                *v.decor_mut() = around;
-            }
-            None => {
-                view.insert(key, toml_edit::value(new));
+        let mut set = |section: &str, key: &str, new: Value| {
+            let part = doc.entry(section).or_insert(Item::Table(Table::new()));
+            // `parse` has seen that it is one.
+            let Some(part) = part.as_table_like_mut() else {
+                return;
+            };
+            match part.get_mut(key).and_then(Item::as_value_mut) {
+                Some(v) => {
+                    let around = v.decor().clone(); // the comment behind it
+                    *v = new;
+                    *v.decor_mut() = around;
+                }
+                None => {
+                    part.insert(key, toml_edit::value(new));
+                }
             }
         };
         for (i, p) in PICKS.iter().enumerate() {
             if self.picks[i] != old.picks[i] {
-                set(p.0, p.2[self.picks[i]].0.into());
+                set("view", p.0, p.2[self.picks[i]].0.into());
             }
         }
         for (i, f) in FLAGS.iter().enumerate() {
             if self.flags[i] != old.flags[i] {
-                set(f.0, self.flags[i].into());
+                set("view", f.0, self.flags[i].into());
             }
+        }
+        if self.ollama != old.ollama {
+            set("ai", "ollama", self.ollama.into());
+        }
+        if self.model != old.model {
+            set("ai", "ollama_model", self.model.as_str().into());
         }
         Ok(doc.to_string())
     }
@@ -329,7 +373,7 @@ fn icon_in_menu(icon: &str) -> io::Result<()> {
 impl App {
     /// Uses new settings at once. The file is written by `save_prefs`.
     pub fn use_prefs(&self, new: Prefs) {
-        let old = self.prefs.replace(new);
+        let old = self.prefs.replace(new.clone());
         if old.row_class() != new.row_class() {
             self.win.remove_css_class(old.row_class());
         }
@@ -338,8 +382,9 @@ impl App {
         gtk::Window::set_default_icon_name(new.icon());
         if self.win.icon_name().as_deref() != Some(new.icon()) {
             self.win.set_icon_name(Some(new.icon()));
+            let icon = new.icon();
             gio::spawn_blocking(move || {
-                if let Err(e) = icon_in_menu(new.icon()) {
+                if let Err(e) = icon_in_menu(icon) {
                     eprintln!("the icon in the applications menu was not changed: {e}");
                 }
             });
@@ -376,7 +421,7 @@ impl App {
         let app = self.clone();
         glib::spawn_future_local(async move {
             while app.prefs_dirty.replace(false) {
-                let p = *app.prefs.borrow();
+                let p = app.prefs.borrow().clone();
                 match gio::spawn_blocking(move || save(&p, &file())).await {
                     Ok(Ok(None)) => {}
                     Ok(Ok(Some(old))) => app.say(&format!(
@@ -391,13 +436,20 @@ impl App {
         });
     }
 
+    pub fn set_ollama(self: &Rc<Self>, on: bool, model: &str) {
+        let mut p = self.prefs.borrow().clone();
+        (p.ollama, p.model) = (on, model.into());
+        self.use_prefs(p);
+        self.save_prefs();
+    }
+
     /// Picks up changes made to the file in an editor. Called when the window comes to the front:
     /// that needs no file watch, and those are often used up on this kind of machine.
     pub fn check_prefs(self: &Rc<Self>) {
         if self.prefs_saving.get() {
             return;
         }
-        let (app, before) = (self.clone(), *self.prefs.borrow());
+        let (app, before) = (self.clone(), self.prefs.borrow().clone());
         glib::spawn_future_local(async move {
             let Ok(found) = gio::spawn_blocking(|| load(&file())).await else {
                 return;
@@ -444,7 +496,7 @@ fn icon_row(app: &Rc<App>) -> gtk::Box {
         let app = Rc::downgrade(app);
         b.connect_toggled(move |b| {
             if let Some(app) = app.upgrade().filter(|_| b.is_active()) {
-                let mut p = *app.prefs.borrow();
+                let mut p = app.prefs.borrow().clone();
                 p.picks[ICON] = i;
                 app.use_prefs(p);
                 app.save_prefs();
@@ -514,7 +566,7 @@ pub fn open(app: &Rc<App>) {
     clear.set_halign(gtk::Align::Start);
     clear.connect_clicked(|b| show_kept(b, true));
     show_kept(&clear, false);
-    let now = *app.prefs.borrow();
+    let now = app.prefs.borrow().clone();
     let mut y = 0;
     for (i, (_, what, values)) in PICKS.iter().enumerate() {
         if i == ICON && !PICTURES {
@@ -532,7 +584,7 @@ pub fn open(app: &Rc<App>) {
         let (app, clear) = (Rc::downgrade(app), clear.clone());
         d.connect_selected_notify(move |d| {
             if let Some(app) = app.upgrade() {
-                let mut p = *app.prefs.borrow();
+                let mut p = app.prefs.borrow().clone();
                 p.picks[i] = (d.selected() as usize).min(PICKS[i].2.len() - 1);
                 app.use_prefs(p);
                 app.save_prefs();
@@ -549,7 +601,7 @@ pub fn open(app: &Rc<App>) {
         let app = Rc::downgrade(app);
         s.connect_active_notify(move |s| {
             if let Some(app) = app.upgrade() {
-                let mut p = *app.prefs.borrow();
+                let mut p = app.prefs.borrow().clone();
                 p.flags[i] = s.is_active();
                 app.use_prefs(p);
                 app.save_prefs();
@@ -626,7 +678,7 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let f = d.join("settings.toml");
         let mut p = Prefs::default();
-        assert_eq!(load(&f).unwrap(), (p, String::new()), "no file");
+        assert_eq!(load(&f).unwrap(), (p.clone(), String::new()), "no file");
 
         let text = "# mine\n[view]\ntheme = \"dark\" # night\nshow_hidden = 7\n[later]\nx = 1\n";
         fs::write(&f, text).unwrap();
@@ -649,8 +701,17 @@ mod tests {
             assert_eq!(fs::read(&f).unwrap(), broken, "reading must not touch it");
             let kept = save(&p, &f).unwrap().unwrap();
             assert_eq!(fs::read(kept).unwrap(), broken);
-            assert_eq!(load(&f).unwrap(), (p, String::new()));
+            assert_eq!(load(&f).unwrap(), (p.clone(), String::new()));
         }
+        let far = "[ai]\nollama = true\nollama_url = \"http://192.168.1.4:11434\"\n";
+        fs::write(&f, far).unwrap();
+        let (mut got, note) = load(&f).unwrap();
+        assert_eq!(got.ollama(), Some((ollama::USUAL, String::new())));
+        assert!(note.contains("ai.ollama_url"), "{note}");
+        (got.ollama, got.model) = (false, "a \"b\"".into());
+        assert_eq!(save(&got, &f).unwrap(), None);
+        assert_eq!(load(&f).unwrap().0, got);
+        assert_eq!(got.ollama(), None);
         fs::remove_dir_all(d).unwrap();
     }
 }
