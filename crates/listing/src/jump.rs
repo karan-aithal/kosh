@@ -119,7 +119,7 @@ fn quality(q: &str, path: &str) -> Option<f64> {
     let allowed = if n < 4 { 0 } else { 1 + n / 6 };
     let head: String = base.chars().take(n).collect();
     let d = distance(q, base).min(distance(q, &head));
-    (d <= allowed).then(|| 1.0 / (1.0 + d as f64))
+    (d <= allowed).then_some(1.0 / (1.0 + d as f64))
 }
 
 fn is_subsequence(q: &str, s: &str) -> bool {
