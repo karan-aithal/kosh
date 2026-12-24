@@ -74,7 +74,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
         .set(&d, "size", "grid")
         .unwrap();
     drop(ops);
-    assert_eq!(version(&d.join("j.db")), 5);
+    assert_eq!(version(&d.join("j.db")), 6);
 
     let bak = d.join("j.v0.bak");
     assert_eq!(version(&bak), 0);
@@ -90,7 +90,7 @@ fn an_old_database_is_upgraded_once_after_a_backup() {
     // A new one needs no backup.
     let n = dir("fresh");
     drop(open(&n));
-    assert_eq!(version(&n.join("j.db")), 5);
+    assert_eq!(version(&n.join("j.db")), 6);
     assert!(!n.join("j.v0.bak").exists());
     fs::remove_dir_all(d).unwrap();
     fs::remove_dir_all(n).unwrap();
@@ -209,5 +209,38 @@ fn rules_keep_their_order() {
     s.set_rules("A", &[]).unwrap();
     assert_eq!(again.rules("A").unwrap(), []);
     assert_eq!(again.rules("B").unwrap(), all[..1]);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn lessons_belong_to_one_drive() {
+    let d = dir("lessons");
+    let (ops, _) = open(&d);
+    let mut s = Sorting::open(&ops).unwrap();
+    let l = |p: &[u8], f: &str| (PathBuf::from(OsStr::from_bytes(p)), PathBuf::from(f));
+    s.learn("A", &[l(b"In/a\xff", "In"), l(b"In/b", "In")])
+        .unwrap();
+    s.learn("B", &[l(b"In/old", "In")]).unwrap();
+    // A change of mind: the last word counts, and is the newest.
+    s.learn("A", &[l(b"In/a\xff", "Out")]).unwrap();
+    let again = Sorting::open(&ops).unwrap();
+    let both = [l(b"In/a\xff", "Out"), l(b"In/b", "In")];
+    assert_eq!(again.lessons("A").unwrap(), both);
+    assert_eq!(again.lessons("B").unwrap(), [l(b"In/old", "In")]);
+    assert_eq!(again.lessons("C").unwrap(), []);
+    s.forget("A", Some(Path::new("In/b"))).unwrap();
+    assert_eq!(again.lessons("A").unwrap(), both[..1]);
+    assert_eq!(again.lessons("B").unwrap().len(), 1);
+    // The oldest of a folder make room, those of others and of other drives stay.
+    let many: Vec<_> = (0..40)
+        .map(|i| l(format!("In/{i}").as_bytes(), "In"))
+        .collect();
+    s.learn("A", &many).unwrap();
+    let all = again.lessons("A").unwrap();
+    assert_eq!(all.len(), ops::LESSONS + 1);
+    assert_eq!((&all[0], all.last().unwrap()), (&many[39], &both[0]));
+    s.forget("A", None).unwrap();
+    assert_eq!(again.lessons("A").unwrap(), []);
+    assert_eq!(again.lessons("B").unwrap().len(), 1);
     fs::remove_dir_all(d).unwrap();
 }

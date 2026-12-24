@@ -10,7 +10,8 @@ use std::{
 };
 
 /// Step n brings version n to n + 1. Never change a step that was published: add one.
-const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 5] = [first, second, third, fourth, fifth];
+const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 6] =
+    [first, second, third, fourth, fifth, sixth];
 
 /// How each part of the program gets its own handle.
 #[derive(Clone)]
@@ -112,6 +113,15 @@ fn fourth(c: &Connection) -> rusqlite::Result<()> {
 /// The drive of a sorted file, see `tidy.rs`.
 fn fifth(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("ALTER TABLE journal ADD COLUMN drive TEXT;")
+}
+
+/// Documents the user sorted by hand, see `sorting.rs`.
+fn sixth(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE lessons(
+           id INTEGER PRIMARY KEY, drive TEXT NOT NULL, path BLOB NOT NULL, folder BLOB NOT NULL,
+           UNIQUE(drive, path));",
+    )
 }
 
 fn version(c: &Connection) -> io::Result<usize> {

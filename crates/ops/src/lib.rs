@@ -49,7 +49,7 @@ pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
-pub use sorting::{Kept, KeptRule, Sorting};
+pub use sorting::{Kept, KeptRule, Lesson, Sorting, LESSONS};
 use store::Store;
 pub use tidy::Tidied;
 pub use trash::{trashed, TrashCfg, Trashed};

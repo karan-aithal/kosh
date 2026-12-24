@@ -474,7 +474,17 @@ fn can_tell(head: &[u8]) -> bool {
 impl Drive {
     /// Open for reading only. Nothing if it is not the file any more that was listed.
     pub fn open_same(&self, item: &Item) -> io::Result<Option<File>> {
-        let (parent, name) = split(&item.path)?;
+        let Some(file) = self.open_file(&item.path)? else {
+            return Ok(None);
+        };
+        let m = file.metadata()?;
+        let same = (m.len(), m.mtime()) == (item.size, item.mtime);
+        Ok(same.then_some(file))
+    }
+
+    /// Open for reading only. Nothing if there is no regular file with this name.
+    pub fn open_file(&self, path: &Path) -> io::Result<Option<File>> {
+        let (parent, name) = split(path)?;
         // Without waiting, should it be a pipe by now.
         let how = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let file = match fs::openat(self.dir(parent)?, name, how, Mode::empty()) {
@@ -482,8 +492,7 @@ impl Drive {
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOENT) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let m = file.metadata()?;
-        let same = m.is_file() && (m.len(), m.mtime()) == (item.size, item.mtime);
-        Ok(same.then_some(file))
+        let is_file = file.metadata()?.is_file();
+        Ok(is_file.then_some(file))
     }
 }

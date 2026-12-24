@@ -112,7 +112,7 @@ pub fn lock(limits: &Limits) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// The calls that reading, computing and answering need. Any other ends the program at once.
-/// `files`: also what a file that stays open needs.
+/// `files`: also reading from the middle of a file that stays open. Closing it is forbidden.
 fn filter(files: bool) -> Result<BpfProgram, seccompiler::BackendError> {
     let free = [
         libc::SYS_read,
@@ -135,7 +135,7 @@ fn filter(files: bool) -> Result<BpfProgram, seccompiler::BackendError> {
     ];
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = free.map(|c| (c, vec![])).into();
     if files {
-        rules.extend([libc::SYS_pread64, libc::SYS_close].map(|c| (c, vec![])));
+        rules.insert(libc::SYS_pread64, vec![]);
     }
     // Memory yes, but none that can be run as a program.
     for call in [libc::SYS_mmap, libc::SYS_mprotect] {

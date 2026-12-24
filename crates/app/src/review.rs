@@ -12,7 +12,8 @@ use crate::{
 use gtk::{gio, glib, prelude::*};
 use ops::KeptRule;
 use organizer::{
-    in_use, visible, Category, Drive, Fate, How, Item, Move, Note, Own, Pick, Place, Reason, Rules,
+    in_use, sample::needs_reading, visible, Category, Drive, Fate, How, Item, Move, Note, Own,
+    Pick, Place, Reason, Rules,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -144,7 +145,10 @@ fn look_through(
     };
     let mut picks = rules.picks(&d, &groups, &going.stop)?;
     let silent = match read {
-        true => suggest::add(&d, &cats, &groups, &mut picks, &worker, going)?,
+        true => {
+            let lessons = kept.lessons(&drive.uuid)?;
+            suggest::add(&d, &cats, &groups, &mut picks, &lessons, &worker, going)?
+        }
         false => None,
     };
     Ok(Found {
@@ -273,6 +277,40 @@ fn rule_for(path: &Path, folder: PathBuf) -> KeptRule {
         e => k.words[1] = e.into(),
     }
     k
+}
+
+/// A document that goes where the user said, and that folder.
+fn lesson(o: &One, d: &Draft) -> Option<(Move, PathBuf)> {
+    let (folder, place) = d.to.get(&o.path)?;
+    let found = d.found.as_ref()?;
+    let pick = &found.picks[o.group?];
+    let read = needs_reading(pick) || matches!(pick, Pick::To(_, Reason::Contents));
+    let fits = found
+        .cats
+        .get(place.category)
+        .is_some_and(suggest::takes_documents);
+    let first = o.moves.first().filter(|_| read && fits)?;
+    Some((first.clone(), folder.clone()))
+}
+
+/// Keeps those that have arrived, and says how many.
+fn learn(
+    ops: &ops::Ops,
+    drive: &organizer::Found,
+    by_hand: Vec<(Move, PathBuf)>,
+) -> io::Result<usize> {
+    if by_hand.is_empty() {
+        return Ok(0);
+    }
+    let on = Drive::open(&drive.path)?;
+    let mut new: Vec<ops::Lesson> = vec![];
+    for (m, folder) in by_hand {
+        if on.is_there(&m.to)? && !on.is_there(&m.from)? {
+            new.push((m.to, folder));
+        }
+    }
+    ops::Sorting::open(ops)?.learn(&drive.uuid, &new)?;
+    Ok(new.len())
 }
 
 /// Shared with the thread that looks through the files.
@@ -1136,10 +1174,12 @@ impl Win {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let groups: Vec<Vec<Move>> = {
-            let ones = self.ones.borrow();
-            let on = ones.iter().filter(|o| o.on && o.can);
-            on.map(|o| o.moves.clone()).collect()
+        let (groups, by_hand) = {
+            let (ones, d) = (self.ones.borrow(), self.draft.borrow());
+            let on: Vec<_> = ones.iter().filter(|o| o.on && o.can).collect();
+            let groups: Vec<Vec<Move>> = on.iter().map(|o| o.moves.clone()).collect();
+            let by_hand = on.iter().filter_map(|o| lesson(o, &d));
+            (groups, by_hand.collect::<Vec<_>>())
         };
         let n: usize = groups.iter().map(Vec::len).sum();
         if n == 0 {
@@ -1158,7 +1198,9 @@ impl Win {
             let work = gio::spawn_blocking(move || {
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
                 let (stop, seen) = (&going.stop, &going.seen);
-                ops?.tidy(&drive.uuid, &drive.path, &groups, stop, seen)
+                let mut ops = ops?;
+                let t = ops.tidy(&drive.uuid, &drive.path, &groups, stop, seen)?;
+                Ok((t, learn(&ops, &drive, by_hand)))
             });
             let done = work.await;
             w.turn();
@@ -1171,7 +1213,7 @@ impl Win {
             app.reload_all();
             let base = w.known.borrow().base.clone();
             let (text, left, group) = match done {
-                Ok(Ok(t)) => {
+                Ok(Ok((t, learned))) => {
                     let mut text = format!("Moved {}.", files(t.moved));
                     match t.left.len() {
                         0 => {}
@@ -1183,6 +1225,20 @@ impl Win {
                     }
                     if let Some(p) = &t.problem {
                         text += &format!(" It could not go on: {p}.");
+                    }
+                    match learned {
+                        Ok(0) => {}
+                        Ok(n) => {
+                            let what = match n {
+                                1 => "The document you sorted by hand is an example".into(),
+                                n => format!("The {n} documents you sorted by hand are examples"),
+                            };
+                            text += &format!(
+                                "\n{what} from now on. See “What sorting has learned from you” \
+                                 in the menu."
+                            );
+                        }
+                        Err(e) => text += &format!("\nYour choice was not remembered: {e}."),
                     }
                     let line = |(p, why): (PathBuf, String)| {
                         let p = p.strip_prefix(&base).unwrap_or(&p);

@@ -2,7 +2,7 @@
 //!
 //! The work is done by a program of its own, `classify`, in the same box as the one that reads
 //! documents: no network, no file but the two of the model, no other program. It is told what the
-//! folders are for, then the text of one file at a time. All it can answer is the number of a
+//! folders are for, with texts of files the user put there, and then the text of one file at a time. All it can answer is the number of a
 //! folder and a score. Whatever a text talks it into, there are no other words to say it with.
 //!
 //! This knows nothing of files on the drive, and nothing here can move one: the app asks, and the
@@ -30,6 +30,11 @@ pub const TABLE: &str = "/model.safetensors";
 /// Bytes of the text of one file.
 pub const MOST_TEXT: usize = 4000;
 pub const MOST_FOLDERS: usize = 1000;
+/// Of all folders together.
+pub const MOST_EXAMPLES: usize = 10_000;
+/// The closest examples of a folder that count. With fewer, each still counts as one of so many:
+/// a single one would mislead as often as it helps.
+pub const CLOSEST: usize = 3;
 /// Instead of the number of a folder: none of them.
 pub const NONE: u32 = u32::MAX;
 /// How alike a text and a folder have to be, from 0 to 1. Below it the helper answers `NONE`.
@@ -102,17 +107,19 @@ fn parcel(text: &str) -> impl Iterator<Item = u8> + '_ {
 /// In the helper, before anything else: opens the two files of the model, and then gives up all
 /// rights but to read the first of them, to compute and to answer.
 #[doc(hidden)]
-pub fn lock_in() -> Result<(File, Vec<u8>), Box<dyn std::error::Error>> {
+pub fn lock_in() -> Result<(&'static File, Vec<u8>), Box<dyn std::error::Error>> {
     worker::close_from(3)?;
     // The table comes first, so it is the one that stays open.
-    let files = (File::open(TABLE)?, fs::read(TOKENIZER)?);
+    // Never closed: the lock forbids that as well.
+    let table = Box::leak(Box::new(File::open(TABLE)?));
+    let tokenizer = fs::read(TOKENIZER)?;
     rustix::process::nice(19)?;
     worker::lock(&worker::Limits {
         memory: 1 << 30,
         seconds: 3600,
         kept: 1,
     })?;
-    Ok(files)
+    Ok((table, tokenizer))
 }
 
 /// The helper at work. It ends when this is dropped.
@@ -128,11 +135,13 @@ pub fn beside() -> Option<PathBuf> {
 }
 
 impl Helper {
-    /// `folders` says for each what belongs in it; `model` is the folder with its files. Blocks.
+    /// `folders` says for each what belongs in it, `examples` are texts of files with the number
+    /// of the folder they belong in; `model` is the folder with its files. Blocks.
     pub fn start(
         program: &Path,
         model: &Path,
         folders: &[String],
+        examples: &[(usize, String)],
         stop: &dyn Fn() -> bool,
     ) -> Result<Helper, Trouble> {
         let no = |e: String| Trouble::NoSandbox(e);
@@ -168,6 +177,12 @@ impl Helper {
         let folders = &folders[..folders.len().min(MOST_FOLDERS)];
         let mut all = (folders.len() as u32).to_le_bytes().to_vec();
         all.extend(folders.iter().flat_map(|f| parcel(f)));
+        let examples = &examples[..examples.len().min(MOST_EXAMPLES)];
+        all.extend((examples.len() as u32).to_le_bytes());
+        for (folder, text) in examples {
+            all.extend((*folder as u32).to_le_bytes());
+            all.extend(parcel(text));
+        }
         match h.exchange(&all, START, stop)? {
             [b'M'] => Ok(h),
             [b'D'] => Err(Trouble::Model),

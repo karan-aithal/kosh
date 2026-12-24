@@ -2,7 +2,7 @@
 //!
 //! The model is a table with 256 numbers for each piece of a word. The mean of the rows for a text
 //! says what it is about, and the angle between two of them how alike they are.
-use classify::{lock_in, ALIKE, MOST_FOLDERS, MOST_TEXT, NONE};
+use classify::{lock_in, ALIKE, CLOSEST, MOST_EXAMPLES, MOST_FOLDERS, MOST_TEXT, NONE};
 use std::{
     error::Error,
     fs::File,
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     ExitCode::from(u8::from(serve(table, &tokenizer).is_err()))
 }
 
-fn serve(table: File, tokenizer: &[u8]) -> Res<()> {
+fn serve(table: &'static File, tokenizer: &[u8]) -> Res<()> {
     let (mut from, mut to) = (io::stdin().lock(), io::stdout().lock());
     let mut say = |what: &[u8]| to.write_all(what).and_then(|()| to.flush());
     say(b"R")?;
@@ -43,9 +43,25 @@ fn serve(table: File, tokenizer: &[u8]) -> Res<()> {
     }
     let folders = (0..n).map(|_| text(&mut from));
     let folders = folders.collect::<io::Result<Vec<_>>>()?;
+    let n = number(&mut from)? as usize;
+    if n > MOST_EXAMPLES {
+        return Err("too many".into());
+    }
+    let examples = (0..n).map(|_| Ok((number(&mut from)? as usize, text(&mut from)?)));
+    let examples = examples.collect::<io::Result<Vec<_>>>()?;
     let ready = Model::new(table, tokenizer).and_then(|m| {
-        let of = folders.iter().map(|f| m.meaning(f));
-        Ok((of.collect::<Res<Vec<_>>>()?, m))
+        let of = folders.iter().map(|f| {
+            Ok(Folder {
+                about: m.meaning(f)?,
+                examples: vec![],
+            })
+        });
+        let mut all = of.collect::<Res<Vec<_>>>()?;
+        for (i, text) in &examples {
+            let folder = all.get_mut(*i).ok_or("no such folder")?;
+            folder.examples.push(m.meaning(text)?);
+        }
+        Ok((all, m))
     });
     let Ok((folders, model)) = ready else {
         return Ok(say(b"D")?);
@@ -75,11 +91,30 @@ fn text(from: &mut impl Read) -> io::Result<String> {
     String::from_utf8(text).map_err(io::Error::other)
 }
 
+struct Folder {
+    about: Vec<f32>,
+    examples: Vec<Vec<f32>>,
+}
+
+/// From -1 to 1.
+fn alike(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+impl Folder {
+    /// By what is said about it, or by what lies in it: whichever fits better.
+    fn fits(&self, text: &[f32]) -> f32 {
+        let mut all: Vec<_> = self.examples.iter().map(|e| alike(text, e)).collect();
+        all.sort_by(|a, b| b.total_cmp(a));
+        let close: f32 = all.iter().take(CLOSEST).sum();
+        alike(text, &self.about).max(close / CLOSEST as f32)
+    }
+}
+
 /// The folder that is most like it, and how far it is ahead of the next one.
-fn nearest(text: &[f32], folders: &[Vec<f32>]) -> (u32, f32) {
-    let alike = |f: &Vec<f32>| text.iter().zip(f).map(|(a, b)| a * b).sum::<f32>();
+fn nearest(text: &[f32], folders: &[Folder]) -> (u32, f32) {
     let (mut best, mut next, mut at) = (ALIKE, f32::NEG_INFINITY, NONE);
-    for (i, s) in folders.iter().map(alike).enumerate() {
+    for (i, s) in folders.iter().map(|f| f.fits(text)).enumerate() {
         if s >= best {
             (next, best, at) = (if at == NONE { next } else { best }, s, i as u32);
         } else {
@@ -95,14 +130,14 @@ fn nearest(text: &[f32], folders: &[Vec<f32>]) -> (u32, f32) {
 
 struct Model {
     words: Tokenizer,
-    table: File,
+    table: &'static File,
     /// Where the rows begin.
     start: u64,
     wide: usize,
 }
 
 impl Model {
-    fn new(table: File, tokenizer: &[u8]) -> Res<Model> {
+    fn new(table: &'static File, tokenizer: &[u8]) -> Res<Model> {
         let mut words = Tokenizer::from_bytes(tokenizer)?;
         words.with_padding(None);
         words.with_truncation(Some(TruncationParams {

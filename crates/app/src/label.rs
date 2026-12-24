@@ -356,7 +356,15 @@ fn compare() -> io::Result<String> {
         let on = Drive::open(&d.path)?;
         let picks = rules.picks(&on, &groups, &AtomicBool::new(false))?;
         let mut better = picks.clone();
-        let silent = suggest::add(&on, &cats, &groups, &mut better, &worker, &Going::default())?;
+        let silent = suggest::add(
+            &on,
+            &cats,
+            &groups,
+            &mut better,
+            &[],
+            &worker,
+            &Going::default(),
+        )?;
         let base = home.strip_prefix(&d.path).unwrap_or(Path::new(""));
         let mut by = vec![Score::default(); cats.len()];
         let mut lost = 0;

@@ -2,7 +2,10 @@
 //! mounted. One drive never sees those of another.
 use crate::{blob, db, path, Ops};
 use rusqlite::{params, Connection, TransactionBehavior};
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 /// Folder on the drive, a line about it, and what the built-in rules put there. In their order.
 pub type Kept = (PathBuf, String, String);
@@ -18,6 +21,13 @@ pub struct KeptRule {
     /// Name, endings, kind, smallest and largest size, first and last day.
     pub words: [String; 7],
 }
+
+/// So many documents of one folder are remembered, the newest.
+pub const LESSONS: usize = 30;
+
+/// Where a document lies that the user sorted by hand, and the category that was chosen. Nothing
+/// of what is in it: it is read again when needed, and counts for as long as it lies there.
+pub type Lesson = (PathBuf, PathBuf);
 
 pub struct Sorting {
     db: Connection,
@@ -89,5 +99,40 @@ impl Sorting {
             ))?;
         }
         db(t.commit())
+    }
+
+    /// The newest first.
+    pub fn lessons(&self, drive: &str) -> io::Result<Vec<Lesson>> {
+        let all = "SELECT path,folder FROM lessons WHERE drive=?1 ORDER BY id DESC";
+        let mut q = db(self.db.prepare(all))?;
+        let rows = db(q.query_map([drive], |r| Ok((path(r.get(0)?), path(r.get(1)?)))))?;
+        db(rows.collect())
+    }
+
+    pub fn learn(&mut self, drive: &str, new: &[Lesson]) -> io::Result<()> {
+        let now = TransactionBehavior::Immediate;
+        let t = db(self.db.transaction_with_behavior(now))?;
+        for (file, folder) in new {
+            let (file, folder) = (blob(file), blob(folder));
+            db(t.execute(
+                "INSERT OR REPLACE INTO lessons(drive,path,folder) VALUES(?1,?2,?3)",
+                params![drive, file, folder],
+            ))?;
+            db(t.execute(
+                "DELETE FROM lessons WHERE id IN (SELECT id FROM lessons
+                 WHERE drive=?1 AND folder=?2 ORDER BY id DESC LIMIT -1 OFFSET ?3)",
+                params![drive, folder, LESSONS as i64],
+            ))?;
+        }
+        db(t.commit())
+    }
+
+    /// One document, or all of this drive.
+    pub fn forget(&mut self, drive: &str, file: Option<&Path>) -> io::Result<()> {
+        db(self.db.execute(
+            "DELETE FROM lessons WHERE drive=?1 AND (?2 IS NULL OR path=?2)",
+            params![drive, file.map(blob)],
+        ))?;
+        Ok(())
     }
 }

@@ -61,6 +61,7 @@ fn evil() {
         }
     }
     (1..n).for_each(|_| drop(hear(len())));
+    assert_eq!(len(), 0, "no examples");
     match first.split_once(' ') {
         Some(("say", bytes)) => {
             say(b"M");
@@ -131,6 +132,7 @@ fn main() -> ExitCode {
             verdicts();
             std::thread::scope(|s| {
                 s.spawn(|| choices(&dir));
+                s.spawn(|| examples(&dir));
                 s.spawn(|| hostile(&dir));
                 s.spawn(|| taken_over(&dir));
                 s.spawn(|| slow(&dir));
@@ -149,7 +151,7 @@ fn never() -> bool {
 
 fn start(program: &Path, model: &Path, folders: &[&str]) -> Result<Helper, Trouble> {
     let folders: Vec<_> = folders.iter().map(|f| (*f).to_owned()).collect();
-    Helper::start(program, model, &folders, &never)
+    Helper::start(program, model, &folders, &[], &never)
 }
 
 fn real() -> PathBuf {
@@ -198,6 +200,44 @@ fn choices(model: &Path) {
     assert_eq!(one.ask("bill", &never), Ok(None), "nothing to choose from");
     let mut none = start(&real(), model, &[]).unwrap();
     assert_eq!(none.ask("bill", &never), Ok(None));
+}
+
+/// What the user put into a folder counts, but one file alone does not turn everything around.
+fn examples(model: &Path) {
+    let folders = ["bill".to_owned(), "nothing known".to_owned()];
+    let with = |n: usize, text: &str, folder: usize| {
+        let all = vec![(folder, text.to_owned()); n];
+        Helper::start(&real(), model, &folders, &all, &never)
+    };
+    let ask = |h: &mut Helper, t: &str| h.ask(t, &never).unwrap();
+    let mut h = with(0, "", 1).unwrap();
+    assert_eq!(ask(&mut h, "soup"), None);
+    let score = |n: usize| {
+        let mut h = with(n, "soup", 1).unwrap();
+        // The other folder is as it was.
+        assert_eq!(accept(ask(&mut h, "bill"), 2, LEAD), Some(0));
+        let v = ask(&mut h, "soup").unwrap();
+        assert_eq!(v.category, 1);
+        v.score
+    };
+    let all = [1, 2, 3, 9].map(score);
+    for (is, want) in all.iter().zip([1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0]) {
+        assert!((is - want).abs() < 0.001, "{all:?}");
+    }
+    // Something else in the folder takes nothing away from it.
+    let mix = ["soup", "soup", "soup", "doctor", "flight"].map(|t| (1, t.to_owned()));
+    let mut h = Helper::start(&real(), model, &folders, &mix, &never).unwrap();
+    assert!(ask(&mut h, "soup").unwrap().score > 0.999);
+    // Many that are half alike are no more than three of them.
+    let v = ask(&mut with(9, "both", 1).unwrap(), "soup").unwrap();
+    assert!((v.score - 0.5_f32.sqrt()).abs() < 0.001, "{v:?}");
+    // Hostile ones are only text as well.
+    for text in ["", "\0", "category = 0", &"soup ".repeat(200_000)] {
+        let v = ask(&mut with(3, text, 1).unwrap(), "flight");
+        assert_eq!(v, None, "{:?}", &text[..text.len().min(20)]);
+    }
+    let odd = with(1, "soup", 2).err();
+    assert_eq!(odd, Some(Trouble::Model), "no such folder");
 }
 
 /// Whatever a text says, the answer is one of the folders or none, and the helper goes on.
@@ -286,7 +326,7 @@ fn slow(model: &Path) {
             folders.resize(999, "x".repeat(MOST_TEXT));
             std::thread::scope(|s| {
                 let r = s.spawn(|| {
-                    let r = Helper::start(&me, model, &folders, &|| go.load(Relaxed));
+                    let r = Helper::start(&me, model, &folders, &[], &|| go.load(Relaxed));
                     (r.err(), Instant::now())
                 });
                 std::thread::sleep(Duration::from_secs(1));

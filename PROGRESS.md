@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07 and P4-09 to P4-11 are done.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 4, started 2026-12-24 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. **Next task:** P4-08, the labelled sample, which needs the owner. P4-01 to P4-07 and P4-09 to P4-11 and P4-13 are done.
 
 | Task | State |
 |---|---|
@@ -59,6 +59,7 @@
 | P4-09 | first choice made, see "Sorting: engine and model (P4-09)" at the end. It is only final when it has been measured on the owner's sample |
 | P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
 | P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
+| P4-13 | done, see "Sorting: learning from corrections (P4-13)" at the end. Files that already lie in a folder do not serve as examples yet |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -807,3 +808,19 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Seen from outside with the real model: one thread, no rights, no traffic on its network, open are two pipes, `/dev/null` and the model. 577 MB of memory at most.
 - Tried in the window in a sandbox with 58 demo files, without internet: suggestions, moving 24 ticked files, without a model, with a damaged one, the report.
 - Not tested: real files of the owner, PDF and Office files on this way (only text files), other drives than ext4, very many documents, a screen reader. The three tests of `listing` that need more inotify instances still fail on this computer.
+
+## Sorting: learning from corrections (P4-13)
+
+2026-12-25. **The GitHub check of c5a5bc1 failed**: `classify/tests/helper.rs`, damaged model. In the unoptimised build Rust asks the system about a file before closing it, and the lock ends the program for that. The program people get was not affected. Now the helper never closes that file, and the lock forbids closing again. From now on all suites are run here in both builds before an upload.
+
+- A lesson is a document that the user sent to a folder with M and that has arrived there. Kept are the drive, where the file is now, and the folder (table `lessons`, step 6 of the database), nothing of its text. The text is read again by the worker for each run. So a lesson counts for as long as the file lies there: after undoing, moving it away or deleting it, it says nothing.
+- Accepting a suggestion of the model is no lesson: else it would learn from itself.
+- The helper gets the texts as examples of a folder. A folder fits as well as what is said about it, or as the mean of its three closest examples, whichever is more. With fewer than three the mean is still over three: on the 92 made-up files one example counted in full lowered what is right from 96% to 90%, this way it stayed at 96%.
+- What it brings, on the same files, for a folder without any description: with 0 or 1 example none of its files are found, with 3 55%, with 5 77%, with 7 83%; right are 92 to 95% of all suggestions. Where folders have good descriptions it changes nothing that could be measured.
+- 30 lessons for each folder, the newest. ponytail: each costs a start of the worker per run; to be kept in a cache if that is felt.
+- Window "What sorting has learned from you" in the menu: each lesson, whether it counts at the moment and why not, forget one, forget all (asks once more).
+- Every question to the database names the drive. The label report leaves lessons out, so that it measures the model alone.
+- Not built: examples from the files that lie in a folder already, as the plan has it. They were not checked by anybody, so first the owner's labels should show whether they are needed.
+- Tests: `ops/tests/store.rs`, `classify/tests/helper.rs`. Six protections switched off one at a time; four were noticed at once, two after the tests were sharpened.
+- Tried in the window in a sandbox: teaching with three recipes, after which the other recipes were suggested; undo, forgetting one and all.
+- Not tested: two real drives side by side in the window (only in the database test), hundreds of lessons, a screen reader, an upgrade of a real database (only of made-up ones).
