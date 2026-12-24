@@ -26,8 +26,9 @@ use std::{
 use zeroize::Zeroizing;
 
 pub enum Event {
-    /// The number is given again when the question is over.
-    Ask(u64, Question, Reply),
+    /// The number is given again when the question is over. Then which `ssh` asks: there is one for
+    /// each server on the way, and they can ask the same.
+    Ask(u64, u32, Question, Reply),
     /// Answered, or nobody waits for the answer any more.
     Over(u64),
     /// Signed in. The socket others join through.
@@ -289,10 +290,10 @@ fn run(
         });
         if on[2] {
             if let Ok((s, _)) = listener.accept() {
-                if let Ok((question, reply)) = hear(&s) {
+                if let Ok((from, question, reply)) = hear(&s) {
                     next += 1;
                     asking.push((next, s));
-                    tell(Event::Ask(next, question, reply));
+                    tell(Event::Ask(next, from, question, reply));
                 }
             }
         }
@@ -334,14 +335,17 @@ fn read_some(from: &mut impl Read, said: &mut Vec<u8>) -> io::Result<bool> {
     Ok(true)
 }
 
-fn hear(s: &UnixStream) -> io::Result<(Question, Reply)> {
+fn hear(s: &UnixStream) -> io::Result<(u32, Question, Reply)> {
     s.set_nonblocking(false)?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut all = vec![];
     s.take(64 << 10).read_to_end(&mut all)?;
     let all = String::from_utf8_lossy(&all);
-    let (hint, text) = all.split_once('\n').ok_or(io::ErrorKind::InvalidData)?;
-    Ok((Question::read(hint, text), Reply(s.try_clone()?)))
+    let mut parts = all.splitn(3, '\n');
+    let mut part = || parts.next().ok_or(io::ErrorKind::InvalidData);
+    let (from, hint, text) = (part()?, part()?, part()?);
+    let from = from.parse().map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok((from, Question::read(hint, text), Reply(s.try_clone()?)))
 }
 
 fn last(said: &str) -> String {

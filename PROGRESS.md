@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-05 (saved answers). P3-09, P3-10 and P3-13 are done. Then P3-11, P3-12, P3-14.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 3, started 2026-12-24 at the owner's wish while the gates of phases 1 and 2 are still open. **Next task:** P3-11, then P3-12 and P3-14. P3-05, P3-09, P3-10 and P3-13 are done.
 
 | Task | State |
 |---|---|
@@ -43,7 +43,7 @@
 | P2-12 | done, see "Lists of names (P2-12)" at the end |
 | P3-01 | done: `crates/remote/tests/connect.rs` starts its own servers, one of them behind a jump host, one reached with 150 ms of delay each way |
 | P3-02 | done, see "Servers (P3-02)" at the end |
-| P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13 (done), saved answers are P3-05 |
+| P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05, both done |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
 | P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
 | P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; permissions and moving are not |
@@ -565,10 +565,22 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 
 ## Connecting again by itself (P3-13)
 - After a lost connection it is tried again after 1, 2, 5, 15 and 30 seconds, then it is up to the user ("Reconnect"). Only while a tab in sight shows that server or a copy waits for it; a hidden tab is tried when it comes to the front. A connection that lasts less than a minute counts as one more failed try, so that a bad line cannot go on for ever. Rules in `servers.rs`.
-- **Never without the user:** after a refused sign-in or a changed or unknown key, and when `ssh` asks anything (password, passphrase, new key). No window comes up by itself, it could catch what is typed elsewhere. A message says that the server needs the user, and "Reconnect" asks. So with a password, or a locked key without an agent, there is one try and then the button.
+- **Never without the user:** after a refused sign-in or a changed or unknown key, and when `ssh` asks anything (password, passphrase, new key). No window comes up by itself, it could catch what is typed elsewhere. A message says that the server needs the user, and "Reconnect" asks. So with a password, or a locked key without an agent, there is one try and then the button, unless the answer is in the keyring (P3-05).
 - The rows stay, dimmed, under "Not connected. Showing files from 14:02". What changes files is switched off there. When connected again the folder is read again, the selection stays.
 - Copies and moves that the lost connection cut off go on by themselves (`Queue::go_on`), however it was connected again. Not: other failures, and deleting, because what is there may have changed since it was confirmed. After a restart of the app nothing runs until "Resume", as before.
 - `kex_exchange_identification` errors now count as "didn't answer": they come before any sign-in, for example from a server that is just starting.
 - Known limits: a line that dies silently is noticed after about 45 seconds. A server that is away for longer than about a minute needs the button. Transfers waiting for one server also keep the tries for another one going.
 - Tests, in the sandbox: `what_goes_on_by_itself` in `crates/ops/tests/far.rs`. In the window, against a real `sshd`: 1.5 GB cut off, the server away for some seconds, finished by itself in the same half file and identical; hidden tab; a key with a passphrase; giving up; the times of the tries against a stand-in that counts them.
 - Not tested: a real network going away, sleep and waking up, a password server, a changed key while trying again, two servers lost at once, a connection that keeps breaking.
+
+## Saved answers (P3-05)
+- The windows for a passphrase and for a password have "Remember in the system's keyring", never ticked beforehand unless a saved answer was just refused. Rules in `crates/app/src/keep.rs`. Without a keyring there is no tick, and the question comes each time. Nothing is ever put into a file of ours.
+- It is saved when the sign-in has succeeded, not before. A saved answer is tried once for each `ssh`; if the question comes again it was wrong, and the user is asked. A new answer without the tick then removes the old one.
+- **Never saved or filled in:** questions written by a server (also "Password:" of servers that ask by `keyboard-interactive`), host keys, unknown questions, and passwords for a server on the way. A password belongs to user, host and port, as `ssh -G` gives them, and the question has to name the same.
+- The helper `askpass` now also says which `ssh` asks. With a jump server there are two, and with the same key both ask the same. Before, the second looked like a refused answer.
+- When connecting again by itself a locked keyring stays locked: no window of the system comes up either.
+- "Forget saved passwords" is in the window about a server. The passphrase of a key is shared by all servers that use the key. "Passwords and Keys" of the system shows them too, with "(file manager)" in the name.
+- New dependency for `app`: `libsecret` 0.9.0 (MIT, by the GNOME project), and the system library `libsecret-1-0`, which a package has to depend on. To build: `libsecret-1-dev`.
+- Known limits: other programs of the same user can read an unlocked keyring, that is how it works. With `HostKeyAlias` in the settings a password is not offered for saving. If a wrong passphrase is typed three times and `ssh` then gets in with a password, the wrong one is saved, and asked about the next time. Removing a server does not remove what was saved for it. With another `HOME` than that of the system "Forget" does not find the passphrases of keys named with `~`.
+- Tests: `kept_and_forgotten`, only with `FM_TEST_KEYRING` and a keyring made for it (in CI); **never run it with the keyring of a person**. In the window, in a sandbox with its own keyring and bus, against a real `sshd`: remembered, used after a cut and after a restart, changed passphrase, mistyped, forgotten, not ticked, through another server. The passphrase was not found in any file or command line there.
+- Not tested: a saved password against a real password server (only its parts), a locked keyring and the window to unlock it, a desktop without a keyring in the window, KDE, memory dumps.

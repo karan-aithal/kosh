@@ -144,7 +144,7 @@ fn next(rx: &Receiver<Event>) -> Event {
 #[track_caller]
 fn asked(rx: &Receiver<Event>) -> (Question, Reply) {
     match next(rx) {
-        Event::Ask(_, q, r) => (q, r),
+        Event::Ask(_, _, q, r) => (q, r),
         Event::Ended(e) => panic!("{e:?}"),
         _ => panic!("no question"),
     }
@@ -153,7 +153,7 @@ fn asked(rx: &Receiver<Event>) -> (Question, Reply) {
 fn ready(rx: &Receiver<Event>) -> PathBuf {
     match next(rx) {
         Event::Ready(p) => p,
-        Event::Ask(_, q, _) => panic!("{q:?}"),
+        Event::Ask(_, _, q, _) => panic!("{q:?}"),
         Event::Ended(e) => panic!("{e:?}"),
         Event::Over(_) => unreachable!(),
     }
@@ -162,7 +162,7 @@ fn ready(rx: &Receiver<Event>) -> PathBuf {
 fn ended(rx: &Receiver<Event>) -> End {
     match next(rx) {
         Event::Ended(e) => e,
-        Event::Ask(_, q, _) => panic!("{q:?}"),
+        Event::Ask(_, _, q, _) => panic!("{q:?}"),
         _ => panic!("connected"),
     }
 }

@@ -1,6 +1,10 @@
 //! Servers: those named in the user's SSH settings, and those added here. The SSH settings
 //! themselves are never written.
-use crate::{data_dir, look, props, session, App};
+use crate::{
+    data_dir,
+    keep::{self, Found, What},
+    look, props, session, App,
+};
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 use remote::{Address, Connection, End, Event, Failure, Question, Reply, Settings};
@@ -12,6 +16,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Server {
@@ -140,8 +145,8 @@ struct Link {
     state: RefCell<State>,
     /// Dropping it ends the connection.
     connection: RefCell<Option<Connection>>,
-    /// To see that an answer was not accepted.
-    asked: RefCell<Vec<Question>>,
+    /// To see that an answer was not accepted: the same `ssh` asks the same again.
+    asked: RefCell<Vec<(u32, Question)>>,
     dialogs: RefCell<Vec<(u64, gtk::MessageDialog)>>,
     /// Where to go when connected. Nowhere if nobody asked for this connection.
     then: RefCell<Option<Goal>>,
@@ -150,6 +155,10 @@ struct Link {
     ready: Cell<Option<Instant>>,
     /// Time for the next try, but no tab in sight needs it.
     due: Cell<bool>,
+    /// Where the keyring was asked, and whether its answer was used. `None` if there is none.
+    looked: RefCell<Vec<(u32, What, Option<bool>)>>,
+    /// To keep, or to forget, once it is known to be right.
+    to_keep: RefCell<Vec<(What, Option<Zeroizing<String>>)>>,
     /// Questions nobody is shown. Closed only when `ssh` is gone, see `ask`.
     unasked: RefCell<Vec<Reply>>,
 }
@@ -278,6 +287,8 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
         tries: Cell::new(tries),
         ready: Cell::default(),
         due: Cell::default(),
+        looked: RefCell::default(),
+        to_keep: RefCell::default(),
         unasked: RefCell::default(),
     });
     let helper = std::env::current_exe()
@@ -300,7 +311,39 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
             };
             let name = &link.address;
             match e {
-                Event::Ask(_, _, reply) if link.alone() => {
+                Event::Ask(n, from, q, reply) => {
+                    let what = keep::what(name, &q).await;
+                    let known = |w: &What| {
+                        let looked = link.looked.borrow();
+                        looked
+                            .iter()
+                            .find(|l| l.0 == from && l.1 == *w)
+                            .map(|l| l.2)
+                    };
+                    let mut had = what.as_ref().and_then(known);
+                    // Once only: the same question again means that the answer was wrong.
+                    if let (Some(w), None) = (&what, had) {
+                        let found = w.find(!link.alone()).await;
+                        let used = match &found {
+                            Found::NoKeyring => None,
+                            Found::Nothing => Some(false),
+                            Found::Text(_) => Some(true),
+                        };
+                        link.looked.borrow_mut().push((from, w.clone(), used));
+                        had = Some(used);
+                        if let Found::Text(t) = found {
+                            link.asked.borrow_mut().push((from, q));
+                            let _ = reply.answer(&t); // if it fails, `ssh` is gone
+                            continue;
+                        }
+                    }
+                    if !app.links.get(name).is_some_and(|l| Rc::ptr_eq(&l, &link)) {
+                        return; // ended meanwhile
+                    }
+                    if !link.alone() {
+                        ask(&app, &link, (n, from), q, reply, what.zip(had.flatten()));
+                        continue;
+                    }
                     // A window that comes up by itself could catch what is typed elsewhere.
                     link.unasked.borrow_mut().push(reply);
                     link.connection.take();
@@ -309,7 +352,6 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
                     link.state.replace(State::Over(why));
                     changed(&app);
                 }
-                Event::Ask(n, q, reply) => ask(&app, &link, n, q, reply),
                 Event::Over(n) => {
                     let mut all = link.dialogs.borrow_mut();
                     if let Some(i) = all.iter().position(|d| d.0 == n) {
@@ -319,6 +361,18 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
                     }
                 }
                 Event::Ready(socket) => {
+                    for (what, text) in link.to_keep.take() {
+                        let app = app.clone();
+                        glib::spawn_future_local(async move {
+                            let r = match &text {
+                                Some(t) => what.keep(t).await,
+                                None => what.forget().await,
+                            };
+                            if let Err(e) = r {
+                                app.say(&format!("The keyring could not be changed: {e}"));
+                            }
+                        });
+                    }
                     let open = gio::spawn_blocking(move || remote::Sftp::open(&socket)).await;
                     if !app.links.get(name).is_some_and(|l| Rc::ptr_eq(&l, &link)) {
                         return; // ended meanwhile
@@ -430,9 +484,24 @@ fn arrive(app: &Rc<App>, link: &Link, home: &Path) {
 
 /// Shows what `ssh` or the server asks. "Cancel" ends the connection: `ssh` would take a
 /// missing answer for an empty one, and try to sign in with it.
-fn ask(app: &Rc<App>, link: &Rc<Link>, n: u64, q: Question, reply: Reply) {
-    let again = link.asked.borrow().contains(&q);
-    link.asked.borrow_mut().push(q.clone());
+///
+/// `keep` is there if the answer may be kept, and says whether the kept one was just refused.
+fn ask(
+    app: &Rc<App>,
+    link: &Rc<Link>,
+    (n, from): (u64, u32),
+    q: Question,
+    reply: Reply,
+    keep: Option<(What, bool)>,
+) {
+    let times = link
+        .asked
+        .borrow()
+        .iter()
+        .filter(|a| a.0 == from && a.1 == q)
+        .count();
+    let had = keep.as_ref().is_some_and(|k| k.1);
+    link.asked.borrow_mut().push((from, q.clone()));
     let name = link.address.to_string();
     let (title, mut text, button) = match &q {
         Question::HostKey { host, .. } => (
@@ -458,8 +527,13 @@ fn ask(app: &Rc<App>, link: &Rc<Link>, n: u64, q: Question, reply: Reply) {
             "Answer",
         ),
     };
-    if again && !button.is_empty() {
-        text = format!("That wasn't accepted. Try again.\n{text}");
+    if times > 0 && !button.is_empty() {
+        let what = if had && times == 1 {
+            "The saved answer"
+        } else {
+            "That"
+        };
+        text = format!("{what} wasn't accepted. Try again.\n{text}");
     }
     // The server chooses the length.
     let text: String = text.trim().chars().take(1000).collect();
@@ -507,6 +581,13 @@ fn ask(app: &Rc<App>, link: &Rc<Link>, n: u64, q: Question, reply: Reply) {
         }
     }
     let (a, l) = (Rc::downgrade(app), Rc::downgrade(link));
+    let tick = keep.map(|(what, _)| {
+        let t = gtk::CheckButton::with_label("Remember in the system's keyring");
+        let ticked = |k: &(What, _)| k.0 == what && Option::is_some(&k.1);
+        t.set_active(had || link.to_keep.borrow().iter().any(ticked));
+        add(t.upcast_ref());
+        (what, t)
+    });
     let (reply, e) = (Cell::new(Some(reply)), entry.clone());
     d.connect_response(move |d, r| {
         let (Some(app), Some(link)) = (a.upgrade(), l.upgrade()) else {
@@ -515,6 +596,14 @@ fn ask(app: &Rc<App>, link: &Rc<Link>, n: u64, q: Question, reply: Reply) {
         link.dialogs.borrow_mut().retain(|o| o.0 != n);
         if r == gtk::ResponseType::Accept {
             let text = e.as_ref().map_or("yes".into(), |e| e.text());
+            if let Some((what, t)) = &tick {
+                let mut all = link.to_keep.borrow_mut();
+                all.retain(|k| k.0 != *what);
+                let kept = t.is_active().then(|| Zeroizing::new(text.to_string()));
+                if kept.is_some() || had {
+                    all.push((what.clone(), kept));
+                }
+            }
             // If it fails, `ssh` is gone, and that is reported by itself.
             let _ = reply.take().map(|r| r.answer(&text));
             if let Some(e) = &e {
@@ -565,10 +654,16 @@ pub fn open(app: &Rc<App>, address: &Address) {
         .build();
     let note = props::text("");
     let button = gtk::Button::builder().halign(gtk::Align::End).build();
+    let forget = gtk::Button::builder()
+        .label("Forget saved passwords")
+        .halign(gtk::Align::End)
+        .visible(false)
+        .build();
     for w in [
         head.upcast_ref::<gtk::Widget>(),
         grid.upcast_ref(),
         note.upcast_ref(),
+        forget.upcast_ref(),
         button.upcast_ref(),
     ] {
         page.append(w);
@@ -620,6 +715,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
     win.present();
     button.grab_focus();
     let address = address.clone();
+    let app = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         let asked = gio::spawn_blocking(move || {
             let mut s = remote::settings(&address, None)?;
@@ -631,14 +727,36 @@ pub fn open(app: &Rc<App>, address: &Address) {
             });
             io::Result::Ok(s)
         });
+        let mut kept = vec![];
         let rows = match asked.await {
-            Ok(Ok(s)) => rows(s),
+            Ok(Ok(s)) => {
+                kept = keep::all(&s);
+                rows(s)
+            }
             Ok(Err(e)) => vec![("SSH settings", format!("Can't be used: {e}"))],
             Err(_) => vec![("SSH settings", "Can't be read".into())],
         };
         for (y, (label, value)) in (0..).zip(rows) {
             props::row(&grid, y, label, &props::text(&value));
         }
+        for w in &kept {
+            if w.is_kept().await {
+                forget.set_visible(true);
+            }
+        }
+        forget.connect_clicked(move |b| {
+            let (kept, b, app) = (kept.clone(), b.clone(), app.clone());
+            glib::spawn_future_local(async move {
+                let mut said = "Forgotten. You will be asked again".to_owned();
+                for w in kept {
+                    if let Err(e) = w.forget().await {
+                        said = format!("The keyring could not be changed: {e}");
+                    }
+                }
+                b.set_visible(false);
+                app.upgrade().iter().for_each(|a| a.say(&said));
+            });
+        });
     });
 }
 

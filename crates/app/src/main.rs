@@ -4,6 +4,7 @@ mod address;
 mod find;
 mod goto;
 mod history;
+mod keep;
 mod keys;
 mod lines;
 mod look;

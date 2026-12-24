@@ -13,6 +13,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # v4_6 is the newest API Ubuntu 22.04 has. Raising it breaks the target.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_6"] }
 futures-channel = "0.3"
+# The system's keyring. Ubuntu 22.04 has 0.20.
+libsecret = { version = "0.9", features = ["v0_20"] }
+zeroize = "1"
 # Keeps comments and unknown keys when the settings are saved.
 toml_edit = "0.25"
 [lints]

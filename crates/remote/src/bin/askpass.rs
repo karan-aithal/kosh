@@ -25,7 +25,9 @@ fn ask() -> io::Result<bool> {
     };
     let mut s = UnixStream::connect(socket)?;
     let hint = std::env::var_os("SSH_ASKPASS_PROMPT").unwrap_or_default();
-    s.write_all(&[hint.as_bytes(), b"\n", question.as_bytes()].concat())?;
+    let from = std::os::unix::process::parent_id().to_string();
+    let all = [from.as_bytes(), hint.as_bytes(), question.as_bytes()];
+    s.write_all(&all.join(&b'\n'))?;
     s.shutdown(Shutdown::Write)?;
     // Large enough from the start: a buffer that grows leaves copies behind.
     let mut answer = Zeroizing::new([0u8; 4096]);
