@@ -331,13 +331,9 @@ fn rows(all: &[Entry]) -> Listing {
 impl Sftp {
     /// Joins the connection behind this socket. May take a while.
     pub fn open(socket: &Path) -> io::Result<Sftp> {
-        // Only ever through the socket: by itself `ssh` would make a new connection if that one
-        // has gone, and ask again.
         let ssh = |socket: &Path| {
             let mut c = Command::new("ssh");
-            c.args(["-F", "none", "-o", "ControlMaster=no"]);
-            c.args(["-o", "BatchMode=yes", "-o", "ProxyCommand=false"]);
-            c.args(["-T", "-S"]).arg(socket).env("LC_ALL", "C");
+            c.args(crate::joining(socket)).arg("-T").env("LC_ALL", "C");
             c
         };
         let (one, other) = (socket.to_owned(), socket.to_owned());

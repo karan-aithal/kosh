@@ -1,6 +1,10 @@
 //! Writes the command that takes a shell to a folder. Names are hostile: every letter must stay
 //! part of the name.
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+};
 
 /// None if this shell has no safe way to write that name.
 pub fn command(shell: &str, folder: &Path) -> Option<Vec<u8>> {
@@ -13,6 +17,18 @@ pub fn command(shell: &str, folder: &Path) -> Option<Vec<u8>> {
     // Goes to the end of the line and empties it, or a half written command would run as well.
     // The space keeps it out of the history where that is set up.
     Some([b"\x05\x15 cd -- ", word.as_slice(), b"\r"].concat())
+}
+
+/// What a server's shell is given to start in a folder. It is written so that `sh`, `csh` and
+/// `fish` all understand it. None if the name can't be written that way: a line end in it could
+/// start a command of its own in some of them.
+pub fn start_in(folder: &Path) -> Option<OsString> {
+    if !folder.is_absolute() || !plain(folder.as_os_str()) {
+        return None;
+    }
+    let name = quoted(folder.as_os_str());
+    let all = [b"cd ", name.as_slice(), b"; exec \"$SHELL\" -l"].concat();
+    Some(OsString::from_vec(all))
 }
 
 /// Nothing in it acts as a key.
@@ -65,5 +81,9 @@ mod tests {
         );
         assert_eq!(of("fish", b"/a\nb"), None);
         assert_eq!(of("tcsh", b"/a"), None);
+        let far = start_in(Path::new("/it's; x")).unwrap();
+        assert_eq!(far, "cd '/it'\\''s; x'; exec \"$SHELL\" -l");
+        assert_eq!(start_in(Path::new("/a\nb")), None);
+        assert_eq!(start_in(Path::new("-a")), None);
     }
 }

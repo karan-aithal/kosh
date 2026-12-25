@@ -645,6 +645,69 @@ fn folders_of_a_server() {
     remote::set_open(&web, None);
 }
 
+/// A second sign-in would ask for the passphrase again.
+#[test]
+fn a_terminal_uses_the_connection() {
+    let d = Dir::new("terminal");
+    let s = Server::new(
+        &d,
+        "host",
+        &format!("{KEYS_ONLY}\nSetEnv HISTFILE=/dev/null"),
+    );
+    let (c, rx) = start(&format!("web:{}", s.1), &d.config(""));
+    asked(&rx).1.answer("yes").unwrap();
+    asked(&rx).1.answer("test phrase").unwrap();
+    let socket = ready(&rx);
+    let folder = d.at("it's $(touch bad); \\ `x`");
+    fs::create_dir(&folder).unwrap();
+    let open = |run| {
+        let (tx, said) = channel();
+        let start = term::Start {
+            shell: "ssh".into(),
+            args: remote::terminal(&socket, run),
+            far: Some("web".into()),
+            folder: "/".into(),
+            home: "/".into(),
+            cols: 100,
+            rows: 24,
+            colours: term::Palette::default(),
+        };
+        let shell = term::Shell::open(start, move |s| drop(tx.send(s))).unwrap();
+        (shell, said)
+    };
+    let until = |(shell, said): &(term::Shell, Receiver<term::Said>), what: &str| loop {
+        match said.recv_timeout(Duration::from_secs(20)).expect(what) {
+            term::Said::Screen(s) => {
+                let runs = s.rows.iter().flatten().map(|r| r.text.as_str());
+                if runs.collect::<String>().contains(what) {
+                    return;
+                }
+                shell.send(term::Do::Next);
+            }
+            term::Said::Lost if what == "lost" => return,
+            term::Said::Lost => panic!("lost, not {what}"),
+            term::Said::Ended(why) => panic!("ended, not {what}: {why:?}"),
+        }
+    };
+    let line = |t: &(term::Shell, _), text: &str| {
+        t.0.send(term::Do::Type(text.into()));
+        t.0.send(term::Do::Key(term::Key::Enter, term::Mods::default()));
+    };
+    let one = open(term::start_in(&folder));
+    line(&one, "touch here; stty size; echo $((40+2))ok");
+    until(&one, "42ok");
+    assert!(folder.join("here").exists());
+    assert!(!folder.join("bad").exists() && !d.at("bad").exists());
+    let two = open(None);
+    line(&two, "echo $((40+3))ok");
+    until(&two, "43ok");
+    // No question came for them.
+    assert!(rx.try_recv().map_or(true, |e| matches!(e, Event::Over(_))));
+    drop(c);
+    until(&one, "lost");
+    until(&two, "lost");
+}
+
 #[test]
 fn a_server_without_sftp() {
     let d = Dir::new("nosftp");

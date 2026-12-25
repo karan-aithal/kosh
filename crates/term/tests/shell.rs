@@ -30,15 +30,20 @@ fn palette() -> Palette {
 
 impl Window {
     fn new(shell: &str, folder: &str) -> Self {
-        let (to, said) = channel();
-        let start = Start {
+        Self::with(Start {
             shell: shell.into(),
+            args: vec![],
+            far: None,
             folder: folder.into(),
             home: "/".into(),
             cols: 80,
             rows: 24,
             colours: palette(),
-        };
+        })
+    }
+
+    fn with(start: Start) -> Self {
+        let (to, said) = channel();
         let shell = Shell::open(start, move |s| drop(to.send(s))).unwrap();
         Self {
             shell,
@@ -168,6 +173,7 @@ fn a_shell_starts_in_the_folder_and_ends() {
         match w.said.recv_timeout(LONG).unwrap() {
             Said::Ended(why) => break why,
             Said::Screen(_) => w.shell.send(Do::Next),
+            Said::Lost => panic!("no server here"),
         }
     };
     assert_eq!(end, None);
@@ -189,6 +195,7 @@ fn a_shell_that_is_not_there_ends() {
         match w.said.recv_timeout(LONG).unwrap() {
             Said::Ended(_) => break,
             Said::Screen(_) => w.shell.send(Do::Next),
+            Said::Lost => panic!("no server here"),
         }
         assert!(start.elapsed() < LONG);
     }
@@ -469,4 +476,40 @@ fn text_cannot_say_where_the_shell_is() {
     w.wait("the end", |s| s.contains("done"));
     let real = std::fs::canonicalize("/usr/bin").unwrap();
     w.wait_folder(&real);
+}
+
+#[test]
+fn the_last_words_stay_when_a_server_is_lost() {
+    for (code, stays) in [(255, true), (1, false)] {
+        let mut w = Window::with(Start {
+            shell: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("echo last words; exit {code}").into()],
+            far: Some("me@web".into()),
+            folder: "/".into(),
+            home: "/".into(),
+            cols: 80,
+            rows: 24,
+            colours: palette(),
+        });
+        let mut lost = false;
+        let ended = loop {
+            match w.said.recv_timeout(LONG).expect("no end") {
+                Said::Screen(s) => {
+                    w.screen = s;
+                    w.shell.send(Do::Next);
+                }
+                Said::Lost => lost = true,
+                Said::Ended(why) => break why.is_none(),
+            }
+            if lost && w.text().contains("last words") {
+                break false;
+            }
+        };
+        assert_eq!((lost, ended), (stays, !stays));
+        if stays {
+            // Typing does nothing, and nothing is left to ask about.
+            w.line("x");
+            assert_eq!(w.busy(), None);
+        }
+    }
 }

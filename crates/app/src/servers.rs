@@ -10,6 +10,7 @@ use gtk::{gio, glib, prelude::*};
 use remote::{Address, Connection, End, Event, Failure, Question, Reply, Settings};
 use std::{
     cell::{Cell, RefCell},
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -145,6 +146,8 @@ struct Link {
     state: RefCell<State>,
     /// Dropping it ends the connection.
     connection: RefCell<Option<Connection>>,
+    /// Others join it through this.
+    socket: RefCell<PathBuf>,
     /// To see that an answer was not accepted: the same `ssh` asks the same again.
     asked: RefCell<Vec<(u32, Question)>>,
     dialogs: RefCell<Vec<(u64, gtk::MessageDialog)>>,
@@ -194,6 +197,21 @@ pub struct Links {
 impl Links {
     fn get(&self, a: &Address) -> Option<Rc<Link>> {
         self.all.borrow().iter().find(|l| l.address == *a).cloned()
+    }
+
+    /// What `ssh` needs for a terminal in this folder of a server. None if it isn't connected.
+    pub fn terminal(&self, address: &Address, folder: &Path) -> Option<Vec<OsString>> {
+        let link = self.get(address)?;
+        let State::Ready(home) = &*link.state.borrow() else {
+            return None;
+        };
+        // In the user's own folder it is a plain sign-in, which every server understands.
+        let run = match remote::split(home).is_some_and(|h| h.1 == folder) {
+            true => None,
+            false => term::start_in(folder),
+        };
+        let socket = link.socket.borrow();
+        Some(remote::terminal(&socket, run))
     }
 
     /// For the sidebar.
@@ -281,6 +299,7 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
         address: address.clone(),
         state: RefCell::new(State::Connecting),
         connection: RefCell::default(),
+        socket: RefCell::default(),
         asked: RefCell::default(),
         dialogs: RefCell::default(),
         then: RefCell::new(then),
@@ -361,6 +380,7 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
                     }
                 }
                 Event::Ready(socket) => {
+                    link.socket.replace(socket.clone());
                     for (what, text) in link.to_keep.take() {
                         let app = app.clone();
                         glib::spawn_future_local(async move {

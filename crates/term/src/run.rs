@@ -84,6 +84,9 @@ struct Terminal {
     master: OwnedFd,
     child: Child,
     shell: String,
+    far: Option<String>,
+    /// The shell has ended, and only its words are left.
+    over: bool,
     colours: crate::Palette,
     title: String,
     focused: bool,
@@ -118,6 +121,8 @@ pub fn run(
         master,
         child,
         shell: shell.to_string_lossy().chars().take(15).collect(),
+        far: start.far,
+        over: false,
         colours: start.colours,
         title: String::new(),
         focused: false,
@@ -142,10 +147,10 @@ pub fn run(
                 tv_nsec: left.subsec_nanos() as _,
             }
         });
-        let mut fds = vec![
-            PollFd::new(wake, PollFlags::IN),
-            PollFd::new(&end, PollFlags::IN),
-        ];
+        let mut fds = vec![PollFd::new(wake, PollFlags::IN)];
+        if !t.over {
+            fds.push(PollFd::new(&end, PollFlags::IN));
+        }
         if !gone {
             fds.push(PollFd::new(&t.master, wanted));
         }
@@ -153,7 +158,7 @@ pub fn run(
             Ok(_) | Err(Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
-        let ended = !fds[1].revents().is_empty();
+        let ended = fds.get(1).is_some_and(|f| !f.revents().is_empty());
         let master = fds.get(2).map_or(PollFlags::empty(), |f| f.revents());
         drop(fds);
         let _ = rustix::io::read(wake, &mut [0; 8]);
@@ -200,8 +205,13 @@ pub fn run(
             t.changed |= read > 0;
             // Its last words were read, unless there are very many.
             if ended && read < TURN {
-                t.child.wait()?;
-                return Ok(());
+                // That is how `ssh` says that it was not the shell that ended.
+                if t.child.wait()?.code() != Some(255) || t.far.is_none() {
+                    return Ok(());
+                }
+                (t.over, gone, t.changed) = (true, true, true);
+                t.out.clear();
+                said(Said::Lost);
             }
         }
         if master.contains(PollFlags::OUT) {
@@ -234,7 +244,8 @@ fn begin(start: &Start, size: Size) -> io::Result<(OwnedFd, Child)> {
         // `setsid` makes the terminal the shell's own, then becomes the shell.
         let mut c = Command::new("/usr/bin/setsid");
         c.args([OsStr::new("--ctty"), OsStr::new("--")]);
-        c.arg(&start.shell).current_dir(folder).env("PWD", folder);
+        c.arg(&start.shell).args(&start.args);
+        c.current_dir(folder).env("PWD", folder);
         c.env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor");
         // They tell of the terminal this program was started from.
@@ -267,6 +278,9 @@ fn begin(start: &Start, size: Size) -> io::Result<(OwnedFd, Child)> {
 
 impl Terminal {
     fn send(&mut self, bytes: &[u8]) {
+        if self.over {
+            return;
+        }
         self.out.extend(bytes);
         self.write();
     }
@@ -391,6 +405,12 @@ impl Terminal {
 
     /// The name of the program in front, unless that is the shell itself.
     fn busy(&self) -> Option<String> {
+        if self.over {
+            return None;
+        }
+        if let Some(server) = &self.far {
+            return Some(format!("ssh {server}"));
+        }
         let front = termios::tcgetpgrp(&self.master).ok()?;
         let id = front.as_raw_nonzero().get();
         let name = std::fs::read(format!("/proc/{id}/comm")).ok()?;
@@ -401,6 +421,11 @@ impl Terminal {
 
     /// Types only if the shell itself waits for a command.
     fn go(&mut self, folder: &Path) -> Result<(), String> {
+        if let Some(server) = &self.far {
+            return Err(format!(
+                "It can't be seen from here whether the shell on {server} waits for a command"
+            ));
+        }
         if let Some(name) = self.busy() {
             return Err(format!("“{name}” is running in the terminal"));
         }
@@ -427,6 +452,9 @@ impl Terminal {
 
     /// Where the shell is, if that folder still exists.
     fn folder(&self) -> Option<PathBuf> {
+        if self.far.is_some() {
+            return None;
+        }
         let link = format!("/proc/{}/cwd", self.child.id());
         let folder = std::fs::read_link(&link).ok()?;
         // Of a deleted folder the system tells a name that is not there, or another one.

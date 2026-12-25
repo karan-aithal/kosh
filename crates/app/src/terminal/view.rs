@@ -29,6 +29,8 @@ mod imp {
         /// The picture was not drawn yet, so the terminal waits with the next.
         pub fresh: Cell<bool>,
         pub grid: Cell<(u16, u16)>,
+        /// The shell is on a server.
+        pub far: Cell<bool>,
         /// Width and height of a letter.
         pub cell: Cell<(f32, f32)>,
         /// Where the letters stand, from the top of the line.
@@ -126,6 +128,14 @@ impl View {
         *i.on_menu.borrow_mut() = Some(Box::new(on_menu));
         crate::look::spoken(&v, "Terminal");
         v
+    }
+
+    pub fn is_far(&self) -> bool {
+        self.imp().far.get()
+    }
+
+    pub fn set_far(&self, far: bool) {
+        self.imp().far.set(far);
     }
 
     pub fn bar(&self) -> &gtk::Adjustment {

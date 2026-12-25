@@ -9,11 +9,13 @@ mod keys;
 mod run;
 mod screen;
 
+pub use go::start_in;
 pub use keys::{Button, Key, Mods, Mouse, Move};
 pub use screen::{Colour, Cursor, Palette, Run, Screen, Shape};
 
 use rustix::{event, fd::OwnedFd};
 use std::{
+    ffi::OsString,
     path::PathBuf,
     sync::{mpsc, Arc},
 };
@@ -71,6 +73,8 @@ pub struct At {
 
 pub enum Said {
     Screen(Screen),
+    /// `ssh` has lost the server. What is on the screen can still be read; nothing else comes.
+    Lost,
     /// The shell has ended, with a reason if it never started.
     Ended(Option<String>),
 }
@@ -78,6 +82,9 @@ pub enum Said {
 pub struct Start {
     /// The full path of the shell.
     pub shell: PathBuf,
+    pub args: Vec<OsString>,
+    /// The server, if the shell is an `ssh` to one. What runs there can't be seen from here.
+    pub far: Option<String>,
     pub folder: PathBuf,
     /// Used if `folder` cannot be opened.
     pub home: PathBuf,

@@ -10,6 +10,7 @@ use rustix::{
     },
 };
 use std::{
+    ffi::OsString,
     fs, io,
     io::{Read, Write},
     net::Shutdown,
@@ -168,6 +169,23 @@ const ALWAYS: &[&str] = &[
     "ServerAliveCountMax=3",
 ];
 
+/// For an `ssh` that joins the connection behind this socket. Only ever through the socket: by
+/// itself it would make a new connection if that one has gone, and ask again.
+pub fn joining(socket: &Path) -> Vec<OsString> {
+    let words = "-F none -o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false -S";
+    let words = words.split(' ').map(OsString::from);
+    words.chain([socket.into()]).collect()
+}
+
+/// The same for a terminal. `run` is a command for the shell there, in place of a plain sign-in.
+pub fn terminal(socket: &Path, run: Option<OsString>) -> Vec<OsString> {
+    // The language as Ubuntu's own settings send it, and no keys that `ssh` takes for itself:
+    // a pasted text could hold them.
+    let more = "-tt -e none -o SendEnv=LANG -o SendEnv=LC_* -- server";
+    let more = more.split(' ').map(OsString::from);
+    joining(socket).into_iter().chain(more).chain(run).collect()
+}
+
 /// `ssh` and all it started. Gone when dropped.
 struct Running {
     child: Child,
@@ -230,7 +248,7 @@ fn run(
     }
     let key = if strict { "yes" } else { "ask" };
     c.args(["-o", &format!("StrictHostKeyChecking={key}"), "-o"]);
-    let mut path = std::ffi::OsString::from("ControlPath=");
+    let mut path = OsString::from("ControlPath=");
     path.push(&socket);
     c.arg(path).args(["-T", "-N"]).args(to.args());
     c.env("LC_ALL", "C")

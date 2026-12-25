@@ -168,8 +168,12 @@ fn new_set(app: &Rc<App>, pane: &Pane) -> Rc<Set> {
         views: RefCell::default(),
     });
     let (s, p) = (Rc::downgrade(&set), Rc::downgrade(&pane.0));
+    let a = Rc::downgrade(app);
     follow.connect_toggled(move |b| {
-        if let (Some(s), Some(p)) = (s.upgrade(), p.upgrade()) {
+        if let (Some(a), Some(s), Some(p)) = (a.upgrade(), s.upgrade(), p.upgrade()) {
+            if b.is_active() && s.view().is_some_and(|v| v.is_far()) {
+                a.say("The folder of a shell on a server can't be seen from here");
+            }
             s.follow.set(b.is_active());
             s.last.take();
             files_follow(&s, &Pane(p));
@@ -197,12 +201,12 @@ fn go_to(app: &Rc<App>, pane: &Pane) {
         // A new one starts there.
         return add(app, pane);
     };
-    if pane.is_remote() {
-        return app.say("This terminal is on this computer, the folder is on a server");
-    }
     set.shown.set(true);
     app.terminals.follow(pane);
     let Some(view) = set.view() else { return };
+    if pane.is_remote() && !view.is_far() {
+        return app.say("This terminal is on this computer, the folder is on a server");
+    }
     let (app, folder) = (app.clone(), pane.path());
     glib::spawn_future_local(async move {
         if let Err(why) = view.go(folder).await {
@@ -244,20 +248,31 @@ fn shell() -> PathBuf {
 
 /// Starts a shell in the folder of this tab.
 fn add(app: &Rc<App>, pane: &Pane) {
-    if pane.is_remote() {
-        return app.say("A terminal on a server isn't built yet");
+    let (mut run, mut args, mut folder, mut far) = (shell(), vec![], pane.path(), None);
+    if let Some((server, there)) = remote::split(&folder) {
+        let Some(join) = app.links.terminal(&server, &there) else {
+            return app.say(&format!("Connect to {server} first"));
+        };
+        (run, args, folder) = ("ssh".into(), join, glib::home_dir());
+        far = Some(server.to_string());
     }
+    let name = far.clone().unwrap_or_else(|| {
+        let name = run.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    });
+    let is_far = far.is_some();
     app.terminals.leaving.set(false);
     let t = &app.terminals;
     let set = t.of(pane).unwrap_or_else(|| new_set(app, pane));
     let (to, mut said) = futures_channel::mpsc::unbounded();
-    let folder = pane.path();
     let weak = Rc::downgrade(app);
     let begin = {
         let weak = weak.clone();
         move |cols, rows, colours| {
             let start = Start {
-                shell: shell(),
+                shell: run,
+                args,
+                far,
                 folder,
                 home: glib::home_dir(),
                 cols,
@@ -313,15 +328,14 @@ fn add(app: &Rc<App>, pane: &Pane) {
     };
     let view = View::new(begin, on_type, on_key, on_menu);
     this.set(Some(&view));
+    view.set_far(is_far);
 
     let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let bar = gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(view.bar()));
     page.append(&view);
     page.append(&bar);
-    let name = shell();
-    let name = name.file_name().unwrap_or_default().to_string_lossy();
     let title = gtk::Label::builder()
-        .label(&*name)
+        .label(&name)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .width_chars(10)
         .max_width_chars(28)
@@ -330,7 +344,10 @@ fn add(app: &Rc<App>, pane: &Pane) {
     label.add_css_class("tab-label");
     let x = look::button("fm-x-symbolic", "Close this terminal", "");
     x.set_valign(gtk::Align::Center);
-    label.append(&look::icon("fm-terminal-symbolic"));
+    label.append(&look::icon(match is_far {
+        true => "fm-server-symbolic",
+        false => "fm-terminal-symbolic",
+    }));
     label.append(&title);
     label.append(&x);
     let (a, v) = (weak.clone(), view.downgrade());
@@ -361,9 +378,10 @@ fn add(app: &Rc<App>, pane: &Pane) {
     }
     view.add_controller(focus);
 
-    let (v, usual, begun) = (view.downgrade(), name.into_owned(), Instant::now());
+    let (v, usual, begun) = (view.downgrade(), name, Instant::now());
     let (s, p) = (Rc::downgrade(&set), Rc::downgrade(&pane.0));
     glib::spawn_future_local(async move {
+        let mut ended = false;
         while let Some(what) = said.next().await {
             let (Some(a), Some(v)) = (weak.upgrade(), v.upgrade()) else {
                 return;
@@ -374,7 +392,7 @@ fn add(app: &Rc<App>, pane: &Pane) {
                         "" => &usual,
                         _ => &screen.title,
                     };
-                    if title.text() != *now {
+                    if !ended && title.text() != *now {
                         title.set_text(now);
                         title.set_tooltip_text(Some(now));
                     }
@@ -382,6 +400,14 @@ fn add(app: &Rc<App>, pane: &Pane) {
                     if let (Some(s), Some(p)) = (s.upgrade(), p.upgrade()) {
                         files_follow(&s, &Pane(p));
                     }
+                }
+                Said::Lost => {
+                    title.set_text(&format!("{usual} (ended)"));
+                    title.set_tooltip_text(None);
+                    a.say(&format!(
+                        "The terminal on {usual} has ended. What it shows can still be read"
+                    ));
+                    ended = true;
                 }
                 Said::Ended(why) => {
                     if let Some(why) = why {

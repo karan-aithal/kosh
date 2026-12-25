@@ -4,7 +4,7 @@ mod hosts;
 mod place;
 mod question;
 mod sftp;
-pub use connect::{connect, Connection, End, Event, Failure, Reply};
+pub use connect::{connect, joining, terminal, Connection, End, Event, Failure, Reply};
 pub use hosts::{from_config, settings, user_config, Address, Settings};
 pub use place::{above, at, on, shown, split, typed};
 pub use question::Question;
