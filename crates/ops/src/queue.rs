@@ -5,10 +5,14 @@
 //! the row names the item. Both go through one write-ahead log, in order, so after
 //! a crash the journal tells whether a `running` item really finished.
 use crate::part::lost;
-use crate::{blob, db, open_parent, path, present, wait_while_paused, Ops, Policy, Report};
+use crate::{
+    archive, blob, db, open_parent, path, present, wait_while_paused, Limits, Ops, Policy, Report,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
+    ffi::{OsStr, OsString},
     io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -28,8 +32,12 @@ pub enum Kind {
     Restore,
     /// Items in the trash are deleted for good.
     Purge,
+    /// Each archive into a new folder in `dst`.
+    Extract,
+    /// Several items of the folder `dst` into one new file there, which is the only item.
+    Compress,
 }
-const KINDS: [(Kind, &str); 7] = [
+const KINDS: [(Kind, &str); 9] = [
     (Kind::Copy, "copy"),
     (Kind::Move, "move"),
     (Kind::Trash, "trash"),
@@ -37,6 +45,8 @@ const KINDS: [(Kind, &str); 7] = [
     (Kind::Link, "link"),
     (Kind::Restore, "restore"),
     (Kind::Purge, "purge"),
+    (Kind::Extract, "extract"),
+    (Kind::Compress, "compress"),
 ];
 const POLICIES: [(Policy, &str); 4] = [
     (Policy::Skip, "skip"),
@@ -108,6 +118,8 @@ struct Job {
     id: i64,
     kind: Kind,
     dst: PathBuf,
+    /// Only for archives.
+    how: Vec<Vec<u8>>,
     total: i64,
     finished: i64,
 }
@@ -134,12 +146,47 @@ impl Queue {
         })
     }
 
+    /// Takes these names out of the archives, or everything if there are none.
+    pub fn extract(
+        &mut self,
+        archives: &[PathBuf],
+        dst: &Path,
+        limits: &Limits,
+        wanted: &[Vec<u8>],
+    ) -> io::Result<()> {
+        let items: Vec<_> = archives
+            .iter()
+            .map(|a| (a.clone(), Policy::KeepBoth))
+            .collect();
+        let how = archive::write_how(limits, wanted);
+        self.add_with(Kind::Extract, dst, &items, Some(&how))
+    }
+
+    /// Packs these items of the folder `dir` into a new file there.
+    pub fn compress(&mut self, dir: &Path, names: &[OsString], archive: &OsStr) -> io::Result<()> {
+        let how: Vec<_> = names.iter().map(|n| n.as_bytes().to_vec()).collect();
+        let item = (dir.join(archive), Policy::KeepBoth);
+        self.add_with(Kind::Compress, dir, &[item], Some(&how))
+    }
+
     /// `dst` matters only for copy, move and link.
     pub fn add(&mut self, kind: Kind, dst: &Path, items: &[(PathBuf, Policy)]) -> io::Result<()> {
+        self.add_with(kind, dst, items, None)
+    }
+
+    fn add_with(
+        &mut self,
+        kind: Kind,
+        dst: &Path,
+        items: &[(PathBuf, Policy)],
+        how: Option<&[Vec<u8>]>,
+    ) -> io::Result<()> {
+        // No name has this byte in it.
+        let how = how.map(|h| h.join(&0));
         let t = db(self.db.transaction())?;
         db(t.execute(
-            "INSERT INTO jobs(kind,dst,state,owner) VALUES(?1,?2,'queued',?3)",
-            params![text(&KINDS, &kind), blob(dst), self.me],
+            "INSERT INTO jobs(kind,dst,state,owner,how) VALUES(?1,?2,'queued',?3,?4)",
+            params![text(&KINDS, &kind), blob(dst), self.me, how],
         ))?;
         let job = t.last_insert_rowid();
         {
@@ -234,14 +281,18 @@ impl Queue {
         let row = db(self
             .db
             .query_row(
-                "SELECT id,kind,dst FROM jobs WHERE state='queued' AND owner=?1 ORDER BY id LIMIT 1",
+                "SELECT id,kind,dst,how FROM jobs WHERE state='queued' AND owner=?1 ORDER BY id LIMIT 1",
                 [self.me],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?)),
+                |r| {
+                    let how: Option<Vec<u8>> = r.get(3)?;
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?, how))
+                },
             )
             .optional())?;
-        let Some((id, kind, dst)) = row else {
+        let Some((id, kind, dst, how)) = row else {
             return Ok(None);
         };
+        let how = how.map_or(vec![], |h| h.split(|b| *b == 0).map(Vec::from).collect());
         let (kind, dst) = (parse(&KINDS, &kind)?, path(dst));
         self.reconcile(id, kind, &dst)?;
         let (total, finished) = db(self.db.query_row(
@@ -253,6 +304,7 @@ impl Queue {
             id,
             kind,
             dst,
+            how,
             total,
             finished,
         }))
@@ -288,7 +340,7 @@ impl Queue {
                     .is_some_and(|(d, n)| present(&d, &n))
             };
             match kind {
-                Kind::Copy | Kind::Link => false,
+                Kind::Copy | Kind::Link | Kind::Extract | Kind::Compress => false,
                 Kind::Move => gone && arrived(),
                 Kind::Trash | Kind::Delete | Kind::Restore | Kind::Purge => gone,
             }
@@ -408,6 +460,15 @@ pub fn run(
                 Kind::Link => ops.link(&it.src, &job.dst).map(|_| (true, vec![])),
                 Kind::Restore => ops.restore(&it.src, stop).map(moved),
                 Kind::Purge => ops.purge(&it.src).map(|()| (true, vec![])),
+                Kind::Extract => archive::read_how(&job.how)
+                    .and_then(|(l, wanted)| ops.extract(&it.src, &job.dst, l, &wanted, stop))
+                    .map(moved),
+                Kind::Compress => {
+                    let names = job.how.iter().cloned().map(OsString::from_vec);
+                    let names: Vec<_> = names.collect();
+                    let archive = it.src.file_name().unwrap_or_default();
+                    ops.compress(&job.dst, &names, archive, stop).map(moved)
+                }
             };
             ops.job = None;
             let state = match r {

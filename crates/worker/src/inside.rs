@@ -6,8 +6,10 @@ use seccompiler::{
     SeccompFilter, SeccompRule,
 };
 use std::{
+    cell::Cell,
     collections::BTreeMap,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
+    rc::Rc,
 };
 
 /// Bytes of memory. A document that unpacks to more ends the worker, not the computer.
@@ -21,10 +23,36 @@ pub type Answer = Result<(Vec<u8>, bool), String>;
 /// Gives up all rights, reads the file that is the input, at most `most` bytes of it, and answers.
 /// Returns the exit code.
 pub fn serve(most: u64, job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
+    behind_lock(super::MOST_TIME.as_secs(), |out| {
+        let mut file = vec![];
+        io::stdin()
+            .lock()
+            .take(most.min(super::MOST_INPUT))
+            .read_to_end(&mut file)?;
+        reply(out, job(file))
+    })
+}
+
+/// As `serve`, but the input stays where it is, however long it is, and the job says itself what
+/// goes back. `seconds`: of computing.
+pub fn serve_open(seconds: u64, job: impl FnOnce(Input, &mut dyn Write) -> io::Result<()>) -> u8 {
+    // Later it can't be asked any more.
+    let Ok(facts) = rustix::fs::fstat(io::stdin()) else {
+        return 3;
+    };
+    let input = Input {
+        at: 0,
+        len: facts.st_size as u64,
+        furthest: Rc::default(),
+    };
+    behind_lock(seconds, |out| job(input, out))
+}
+
+fn behind_lock(seconds: u64, job: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> u8 {
     // Without a word: then the other side knows that nothing was read.
     let limits = Limits {
         memory: MOST_MEMORY,
-        seconds: super::MOST_TIME.as_secs(),
+        seconds,
         kept: 0,
     };
     if lock(&limits).is_err() {
@@ -33,29 +61,68 @@ pub fn serve(most: u64, job: impl FnOnce(Vec<u8>) -> Answer) -> u8 {
     // The usual message about a panic asks for the number of the thread, which the filter forbids.
     // Without it a job can catch a panic and go on.
     std::panic::set_hook(Box::new(|_| {}));
-    let run = || -> io::Result<()> {
-        let mut out = io::stdout().lock();
-        out.write_all(b"R")?;
-        out.flush()?;
-        let mut file = vec![];
-        io::stdin()
-            .lock()
-            .take(most.min(super::MOST_INPUT))
-            .read_to_end(&mut file)?;
-        let (kind, answer) = match job(file) {
-            Ok((answer, cut)) => (u8::from(cut), answer),
-            Err(why) => {
-                let end = why.floor_char_boundary(MOST_REASON as usize);
-                (2, why.as_bytes()[..end].to_vec())
-            }
+    let mut out = io::stdout().lock();
+    let run = out.write_all(b"R").and_then(|()| out.flush());
+    u8::from(run.and_then(|()| job(&mut out)).is_err())
+}
+
+/// The only answer of a job, or its last.
+pub fn reply(out: &mut dyn Write, answer: Answer) -> io::Result<()> {
+    match answer {
+        Ok((answer, cut)) => frame(out, u8::from(cut), &[&answer]),
+        Err(why) => {
+            let end = why.floor_char_boundary(MOST_REASON as usize);
+            frame(out, 2, &[&why.as_bytes()[..end]])
+        }
+    }
+}
+
+/// A kind, a length, and so many bytes.
+pub fn frame(out: &mut dyn Write, kind: u8, parts: &[&[u8]]) -> io::Result<()> {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let len = u32::try_from(len).map_err(io::Error::other)?;
+    let mut head = [kind, 0, 0, 0, 0];
+    head[1..].copy_from_slice(&len.to_le_bytes());
+    out.write_all(&head)?;
+    for p in parts {
+        out.write_all(p)?;
+    }
+    out.flush()
+}
+
+/// The file that is the input, to be read from any place.
+pub struct Input {
+    at: u64,
+    len: u64,
+    furthest: Rc<Cell<u64>>,
+}
+
+impl Input {
+    /// How far into the file anything was read, also after it was given away.
+    pub fn furthest(&self) -> Rc<Cell<u64>> {
+        self.furthest.clone()
+    }
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = rustix::io::pread(io::stdin(), buf, self.at)?;
+        self.at += n as u64;
+        self.furthest.set(self.furthest.get().max(self.at));
+        Ok(n)
+    }
+}
+
+impl Seek for Input {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+            SeekFrom::Current(n) => self.at.checked_add_signed(n),
         };
-        let len = u32::try_from(answer.len()).map_err(io::Error::other)?;
-        out.write_all(&[kind])?;
-        out.write_all(&len.to_le_bytes())?;
-        out.write_all(&answer)?;
-        out.flush()
-    };
-    u8::from(run().is_err())
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
 }
 
 /// What a program in its box may use.
@@ -107,16 +174,17 @@ pub fn lock(limits: &Limits) -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     rustix::thread::set_no_new_privs(true)?;
-    apply_filter(&filter(limits.kept > 0)?)?;
+    apply_filter(&filter()?)?;
     Ok(())
 }
 
 /// The calls that reading, computing and answering need. Any other ends the program at once.
-/// `files`: also reading from the middle of a file that stays open. Closing it is forbidden.
-fn filter(files: bool) -> Result<BpfProgram, seccompiler::BackendError> {
+/// Closing a file is not among them.
+fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
     let free = [
         libc::SYS_read,
         libc::SYS_readv,
+        libc::SYS_pread64,
         libc::SYS_write,
         libc::SYS_writev,
         libc::SYS_brk,
@@ -134,9 +202,6 @@ fn filter(files: bool) -> Result<BpfProgram, seccompiler::BackendError> {
         libc::SYS_exit_group,
     ];
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = free.map(|c| (c, vec![])).into();
-    if files {
-        rules.insert(libc::SYS_pread64, vec![]);
-    }
     // Memory yes, but none that can be run as a program.
     for call in [libc::SYS_mmap, libc::SYS_mprotect] {
         let exec = SeccompCmpOp::MaskedEq(libc::PROT_EXEC as u64);

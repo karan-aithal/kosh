@@ -19,7 +19,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bubblewrap openssh-client openssh-server build-essential pkg-config curl git ca-certificates \
-            libgtk-4-dev libadwaita-1-dev libsecret-1-dev gnome-keyring dbus procps xvfb xauth adwaita-icon-theme fonts-dejavu-core
+            libgtk-4-dev libadwaita-1-dev libsecret-1-dev gnome-keyring dbus procps zip unzip p7zip-full zstd xz-utils bzip2 xvfb xauth adwaita-icon-theme fonts-dejavu-core
       - uses: actions/checkout@v4    # P0-08: replace the tag by its commit
         with:
           persist-credentials: false

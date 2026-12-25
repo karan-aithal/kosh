@@ -6,8 +6,9 @@
 //! (`inside`). What it answers is not trusted either.
 //!
 //! The box and the lock are also used by the helper that suggests folders, see `classify`.
+pub mod archive;
 mod inside;
-pub use inside::{close_from, lock, serve, Answer, Limits};
+pub use inside::{close_from, frame, lock, reply, serve, serve_open, Answer, Input, Limits};
 
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
@@ -19,7 +20,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -259,69 +260,125 @@ pub fn ask(
     time: Duration,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, bool), Trouble> {
-    let no = |why: String| Trouble::NoSandbox(why);
-    // Pipes and devices could keep it waiting, and are no documents.
-    let m = file
-        .metadata()
-        .map_err(|e| Trouble::Refused(e.to_string()))?;
-    if !m.is_file() {
-        return Err(Trouble::Refused("is not a regular file".into()));
+    let mut talk = Talk::start(worker, files, job, file, Some(time), cancel)?;
+    let (kind, answer) = talk.next(most.max(inside::MOST_REASON))?;
+    let len = answer.len() as u32;
+    match kind {
+        0 | 1 if len <= most => Ok((answer, kind == 1)),
+        2 if len <= inside::MOST_REASON => Err(refused(answer)),
+        _ => Err(Trouble::Nonsense),
     }
-    let end = Instant::now() + time;
-    let mut child = boxed(worker, files, job)?
-        .stdin(file)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| no(format!("bubblewrap could not be started: {e}")))?;
-    let mut out = child.stdout.take().ok_or_else(|| no("no pipe".into()))?;
-    let _ended = Ended(child);
+}
 
-    let mut got: Vec<u8> = vec![];
-    let mut part = vec![0; 64 << 10];
-    loop {
-        if cancel() {
-            return Err(Trouble::Stopped);
+fn refused(why: Vec<u8>) -> Trouble {
+    String::from_utf8(why).map_or(Trouble::Nonsense, Trouble::Refused)
+}
+
+/// What comes back from the worker, one frame after the other.
+struct Talk<'a> {
+    out: ChildStdout,
+    _ended: Ended,
+    end: Option<Instant>,
+    cancel: &'a dyn Fn() -> bool,
+    got: Vec<u8>,
+    /// So much of it is done with.
+    done: usize,
+    part: Vec<u8>,
+}
+
+impl<'a> Talk<'a> {
+    fn start(
+        worker: &Path,
+        files: &[(&Path, &str)],
+        job: &[String],
+        file: File,
+        time: Option<Duration>,
+        cancel: &'a dyn Fn() -> bool,
+    ) -> Result<Talk<'a>, Trouble> {
+        let no = |why: String| Trouble::NoSandbox(why);
+        // Pipes and devices could keep it waiting, and are no documents.
+        let m = file
+            .metadata()
+            .map_err(|e| Trouble::Refused(e.to_string()))?;
+        if !m.is_file() {
+            return Err(Trouble::Refused("is not a regular file".into()));
         }
-        if Instant::now() >= end {
-            return Err(Trouble::TooSlow);
-        }
-        // "R" once it is locked in, then the kind of answer, its length, and the answer.
-        if let [_, kind, a, b, c, d, rest @ ..] = got.as_slice() {
-            let len = u32::from_le_bytes([*a, *b, *c, *d]);
-            // Before room is made for it.
-            if len > most.max(inside::MOST_REASON) {
-                return Err(Trouble::Nonsense);
-            }
-            if let Some(answer) = rest.get(..len as usize) {
-                return match (kind, String::from_utf8(answer.to_vec())) {
-                    (0 | 1, _) if len <= most => Ok((answer.to_vec(), *kind == 1)),
-                    (2, Ok(why)) if len <= inside::MOST_REASON => Err(Trouble::Refused(why)),
-                    _ => Err(Trouble::Nonsense),
-                };
-            }
-        }
-        // Short waits, so that a cancel is noticed.
-        let wait = Timespec {
-            tv_sec: 0,
-            tv_nsec: 20_000_000,
+        let end = time.map(|t| Instant::now() + t);
+        let mut child = boxed(worker, files, job)?
+            .stdin(file)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| no(format!("bubblewrap could not be started: {e}")))?;
+        let out = child.stdout.take().ok_or_else(|| no("no pipe".into()))?;
+        let mut talk = Talk {
+            out,
+            _ended: Ended(child),
+            end,
+            cancel,
+            got: vec![],
+            done: 0,
+            part: vec![0; 128 << 10],
         };
-        match poll(&mut [PollFd::new(&out, PollFlags::IN)], Some(&wait)) {
-            Ok(0) | Err(Errno::INTR) => continue,
-            Ok(_) => {}
-            Err(e) => return Err(no(e.to_string())),
+        // "R" once it is locked in.
+        match talk.more() {
+            Err(Trouble::Crashed) => return Err(no("it did not start".into())),
+            r => r?,
         }
-        let n = out.read(&mut part).map_err(|_| Trouble::Crashed)?;
-        if n == 0 {
-            return Err(match got.first() {
-                None => no("it did not start".into()),
-                Some(_) => Trouble::Crashed,
-            });
-        }
-        got.extend_from_slice(&part[..n]);
-        if got[0] != b'R' {
+        if talk.got[0] != b'R' {
             return Err(Trouble::Nonsense);
         }
+        talk.done = 1;
+        Ok(talk)
+    }
+
+    /// The kind of a frame, its length, and so many bytes: never more than `most`.
+    fn next(&mut self, most: u32) -> Result<(u8, Vec<u8>), Trouble> {
+        loop {
+            if let [kind, a, b, c, d, rest @ ..] = &self.got[self.done..] {
+                let len = u32::from_le_bytes([*a, *b, *c, *d]);
+                // Before room is made for it.
+                if len > most {
+                    return Err(Trouble::Nonsense);
+                }
+                if let Some(all) = rest.get(..len as usize) {
+                    let all = (*kind, all.to_vec());
+                    self.done += 5 + len as usize;
+                    return Ok(all);
+                }
+            }
+            self.more()?;
+        }
+    }
+
+    fn more(&mut self) -> Result<(), Trouble> {
+        loop {
+            if (self.cancel)() {
+                return Err(Trouble::Stopped);
+            }
+            if self.end.is_some_and(|end| Instant::now() >= end) {
+                return Err(Trouble::TooSlow);
+            }
+            // Short waits, so that a cancel is noticed.
+            let wait = Timespec {
+                tv_sec: 0,
+                tv_nsec: 20_000_000,
+            };
+            match poll(&mut [PollFd::new(&self.out, PollFlags::IN)], Some(&wait)) {
+                Ok(0) | Err(Errno::INTR) => continue,
+                Ok(_) => break,
+                Err(e) => return Err(Trouble::NoSandbox(e.to_string())),
+            }
+        }
+        let n = self.out.read(&mut self.part);
+        let n = n.map_err(|_| Trouble::Crashed)?;
+        if n == 0 {
+            return Err(Trouble::Crashed);
+        }
+        self.got.drain(..self.done);
+        self.done = 0;
+        self.got.extend_from_slice(&self.part[..n]);
+        Ok(())
     }
 }
 

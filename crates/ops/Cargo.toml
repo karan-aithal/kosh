@@ -11,6 +11,10 @@ remote = { path = "../remote" }
 rustix.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
 jiff = "1"
+# Unpacks archives in its sandbox. Only making them is done here: nothing foreign is read for that.
+worker = { path = "../worker" }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+tar = { version = "=0.4.46", default-features = false }
 [dev-dependencies]
 rusqlite = { version = "0.44", features = ["bundled"] }
 [lints]

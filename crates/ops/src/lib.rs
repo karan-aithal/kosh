@@ -35,6 +35,7 @@ use std::{
     },
 };
 
+mod archive;
 mod edit;
 mod far;
 mod folders;
@@ -45,6 +46,7 @@ mod sorting;
 mod store;
 mod tidy;
 mod trash;
+pub use archive::Limits;
 pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
@@ -79,7 +81,7 @@ pub struct Report {
 pub struct Past {
     /// For `undo_group` and `redo_group`.
     pub group: i64,
-    /// copy, move, trash, delete, mkdir, new file, link, restore, sort.
+    /// copy, move, trash, delete, mkdir, new file, link, restore, sort, extract, compress.
     pub kind: String,
     /// Unix time; `None` for entries from before this was kept.
     pub at: Option<i64>,
@@ -114,6 +116,8 @@ pub struct Ops {
     /// The drive that sorted files are being put back on.
     drive: Option<tidy::Known>,
     trouble: Vec<String>,
+    /// Unpacks archives. `None`: the one beside this program.
+    worker: Option<PathBuf>,
     /// Shared while we run. Whoever gets it exclusively is alone and may repair.
     _lock: Option<File>,
 }
@@ -974,6 +978,7 @@ impl Ops {
             bytes: Arc::default(),
             drive: None,
             trouble: Vec::new(),
+            worker: None,
             _lock: None,
         })
     }
@@ -1074,7 +1079,14 @@ impl Ops {
             let next = match state.as_str() {
                 "undoing" => "done",
                 "redoing" => "undone",
-                _ if !clean && matches!(kind.as_str(), "copy" | "move" | "upload") => "litter",
+                _ if !clean
+                    && matches!(
+                        kind.as_str(),
+                        "copy" | "move" | "upload" | "extract" | "compress"
+                    ) =>
+                {
+                    "litter"
+                }
                 _ => "aborted",
             };
             db(self
@@ -1681,7 +1693,7 @@ impl Ops {
             let (bdir, bname) = open_parent(&b)?;
             let mut back = None;
             match kind.as_str() {
-                "copy" | "new file" | "link" | "restore" => {
+                "copy" | "new file" | "link" | "restore" | "extract" | "compress" => {
                     let abs = std::path::absolute(&b)?;
                     back = Some(trash::trash_at(&self.cfg, &bdir, &bname, &abs)?);
                 }

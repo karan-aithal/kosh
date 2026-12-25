@@ -56,6 +56,8 @@ enum Body {
     Document(Box<Reader>, Piece, bool),
     /// Names, and whether each is a folder; how many there are, and whether there are even more.
     Folder(Vec<(Vec<u8>, bool)>, usize, bool),
+    /// The same of an archive, and the size of all its files when unpacked.
+    Archive(Vec<(Vec<u8>, bool)>, usize, bool, u64),
     Not(String),
 }
 
@@ -126,6 +128,11 @@ fn look_at(i: &Item, how: How, stop: &AtomicBool) -> Seen {
     }
     if let Body::Pages(_, count) = &body {
         rows.insert(1, ("Pages", crate::find::number((*count).into())));
+    }
+    if let Body::Archive(.., more, size) = &body {
+        let than = if *more { "More than " } else { "" };
+        let size = glib::format_size(*size);
+        rows.insert(1, ("Unpacked", format!("{than}{size}")));
     }
     if let Body::Text(r, _) = &body {
         if r.encoding != encoding_rs::UTF_8 {
@@ -219,8 +226,25 @@ fn texture(p: worker::Picture) -> gdk::Texture {
     gdk::MemoryTexture::new(w as i32, h as i32, kind, &points, w as usize * 4).upcast()
 }
 
+/// Names of what is in an archive. Nothing is unpacked but the lists.
+fn archive(name: &str, file: fs::File, stop: &AtomicBool) -> Body {
+    let worker = worker::beside().unwrap_or_default();
+    let read = worker::archive::list(&worker, file, 5, &|| stop.load(Relaxed));
+    let (all, more) = match read {
+        Ok(read) => read,
+        Err(worker::Trouble::Stopped) => return Body::Not(String::new()),
+        Err(worker::Trouble::NoSandbox(why)) => return no_sandbox(&why),
+        Err(why) => return Body::Not(format!("“{name}” {why}")),
+    };
+    let size = all.iter().fold(0u64, |n, e| n.saturating_add(e.size));
+    let all = crate::archives::tidy(all);
+    let first = all.iter().take(MOST_ROWS);
+    let first = first.map(|e| (e.name.clone(), e.is_dir)).collect();
+    Body::Archive(first, all.len(), more, size)
+}
+
 /// Only ordinary files.
-fn open(path: &Path) -> io::Result<fs::File> {
+pub fn open(path: &Path) -> io::Result<fs::File> {
     // Never waits, as opening a pipe would that was put there in this moment.
     let wait_not = rustix::fs::OFlags::NONBLOCK.bits() as i32;
     let file = fs::OpenOptions::new()
@@ -260,6 +284,9 @@ fn file(path: &Path, name: &str, how: How, stop: &AtomicBool) -> io::Result<Body
             // Perhaps its text can be read, or what reads that knows better what is wrong.
             Err(_) => file = open(path)?,
         }
+    }
+    if crate::archives::is_archive(path) {
+        return Ok(archive(name, file, stop));
     }
     if search::is_document(path) {
         let worker = worker::beside().unwrap_or_default();
@@ -656,7 +683,10 @@ impl Preview {
             Body::Not(why) => return self.say(why),
             Body::Pages(first, count) => return self.fill_pages(i, &first, count as usize),
             Body::Picture(shot) => return self.fill_picture(&shot),
-            Body::Folder(names, count, more) => return self.fill_folder(&names, count, more),
+            Body::Archive(_, 0, ..) => return self.say("This archive is empty".into()),
+            Body::Folder(names, count, more) | Body::Archive(names, count, more, _) => {
+                return self.fill_folder(&names, count, more);
+            }
             Body::Text(r, p) => (r, p, None),
             Body::Document(r, p, cut) => (r, p, Some(cut)),
         };

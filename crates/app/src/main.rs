@@ -1,6 +1,7 @@
 //! GTK4 front end. All file logic lives in the `listing` and `ops` crates.
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
+mod archives;
 mod edits;
 mod find;
 mod goto;
@@ -398,7 +399,9 @@ impl App {
         // A folder that only holds what a search found: nothing that changes files.
         let holder = !any && !pane.aimed().is_empty();
         let menu = gio::Menu::new();
-        let groups: [&[&str]; 5] = [
+        let here = any && !pane.is_remote();
+        let packed = here && pane.selected().iter().all(|p| archives::is_archive(p));
+        let groups: [&[&str]; 6] = [
             if holder {
                 &["open", "open-tab", "reveal"]
             } else if any && pane.has_results() {
@@ -430,6 +433,13 @@ impl App {
                     "hidden",
                 ]
             },
+            if packed {
+                &["extract", "extract-some"]
+            } else if here {
+                &["compress"]
+            } else {
+                &[]
+            },
             if any { &["trash", "delete"] } else { &[] },
             &["properties"],
         ];
@@ -458,9 +468,14 @@ impl App {
         let (x, y) = moved.unwrap_or((x, y));
         pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         // Later, because the chosen action runs after the menu has closed.
-        pop.connect_closed(|p| {
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.unparent());
+        let pane = pane.clone();
+        pop.connect_closed(move |p| {
+            let (p, pane) = (p.clone(), pane.clone());
+            glib::idle_add_local_once(move || {
+                p.unparent();
+                // GTK would leave the keys with the tab.
+                pane.focus_list();
+            });
         });
         pop.popup();
     }
@@ -1422,15 +1437,20 @@ impl App {
         {
             return self.say("Changing files of a server isn't built yet");
         }
+        self.tell_added(items.len());
+        self.with_queue(move |q| q.add(kind, &dst, &items));
+    }
+
+    /// Only if it has to wait.
+    fn tell_added(self: &Rc<Self>, n: usize) {
         if self.running.get() {
             let how = if self.pause.load(Ordering::Relaxed) {
                 "the queue is paused"
             } else {
                 "it runs after the current job"
             };
-            self.say(&format!("Added {} item(s); {how}", items.len()));
+            self.say(&format!("Added {n} item(s); {how}"));
         }
-        self.with_queue(move |q| q.add(kind, &dst, &items));
     }
 
     /// Shows the queue buttons that make sense now. Returns what is left over.
@@ -1633,6 +1653,8 @@ impl App {
                     Kind::Delete | Kind::Purge => "Deleting",
                     Kind::Link => "Linking",
                     Kind::Restore => "Restoring",
+                    Kind::Extract => "Extracting",
+                    Kind::Compress => "Compressing into",
                 };
                 let name = src.file_name().unwrap_or_default().to_string_lossy();
                 let c = &self.card;
@@ -1666,9 +1688,15 @@ impl App {
                     Kind::Delete | Kind::Purge => "deleted permanently",
                     Kind::Link => "linked",
                     Kind::Restore => "restored",
+                    Kind::Extract => "extracted",
+                    Kind::Compress => "made",
+                };
+                let noun = match kind {
+                    Kind::Extract | Kind::Compress => "archive(s)",
+                    _ => "item(s)",
                 };
                 let mut m = format!(
-                    "{}{done} item(s) {what}",
+                    "{}{done} {noun} {what}",
                     if cancelled { "Cancelled: " } else { "" }
                 );
                 for (n, what) in [(skipped, "skipped"), (failed, "failed")] {
@@ -1682,6 +1710,9 @@ impl App {
                 }
                 self.say(&m);
                 self.reload_all();
+                if kind == Kind::Extract && done > 0 && !notes.is_empty() {
+                    archives::tell_left(self, &notes);
+                }
                 if !no_trash.is_empty() {
                     self.ask_delete(
                         &self.win,

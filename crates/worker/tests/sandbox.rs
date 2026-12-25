@@ -91,6 +91,15 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == "probe") {
         return probe(&args[1..]).into();
     }
+    if args.first().is_some_and(|a| a == "unpack") {
+        // Started by `archive::unpack`. The wanted name is the number of an answer.
+        let all = (0..PLAYED.len()).map(|i| (i, i.to_string()));
+        let wanted = worker::archive::Wanted::read(&args[1]).unwrap();
+        let mut which = all.filter(|(_, n)| wanted.has(n.as_bytes()));
+        let which = which.next().unwrap().0;
+        std::io::Write::write_all(&mut std::io::stdout(), &PLAYED[which].1.concat()).unwrap();
+        return ExitCode::SUCCESS;
+    }
     let me = std::env::current_exe().unwrap();
     let dir = std::env::temp_dir().join(format!("worker-test-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -102,7 +111,42 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+const FILE: &[u8] = b"F\x0e\0\0\0\xff\xff\xff\xff\0\0\0\0\0\0\0\0\0n";
+const BYTES: &[u8] = b"B\x02\0\0\0hi";
+const WHOLE: &[u8] = b"E\0\0\0\0";
+const END: &[u8] = b"\0\0\0\0\0";
+type Played = (Result<(), Trouble>, &'static [&'static [u8]]);
+/// What a worker that was taken over may say instead of unpacking, and what comes of it.
+#[rustfmt::skip]
+const PLAYED: [Played; 11] = [
+    (Ok(()), &[b"R", FILE, BYTES, WHOLE, END]),
+    (Err(Trouble::Crashed), &[b"R", FILE, BYTES]),
+    (Err(Trouble::Stopped), &[b"R", FILE, b"B\x04\0\0\0stop", BYTES, END]),
+    // In the wrong order.
+    (Err(Trouble::Nonsense), &[b"R", BYTES]),
+    (Err(Trouble::Nonsense), &[b"R", FILE, FILE]),
+    (Err(Trouble::Nonsense), &[b"R", FILE, END]),
+    (Err(Trouble::Nonsense), &[b"R", FILE, b"\x02\x01\0\0\0x"]),
+    // Too long, too short, a reason and a time that do not exist.
+    (Err(Trouble::Nonsense), &[b"R", FILE, b"B\x01\0\x01\0"]),
+    (Err(Trouble::Nonsense), &[b"R", b"F\x02\0\0\0ab"]),
+    (Err(Trouble::Nonsense), &[b"R", b"S\x02\0\0\0\x63n"]),
+    (Err(Trouble::Nonsense), &[b"R", b"F\x0e\0\0\0\0\0\0\0\x09\0\0\0\0\0\0\0\0n"]),
+];
+
+fn unpacking(me: &Path, hello: &Path) {
+    use worker::archive::{unpack, Piece, Wanted};
+    for (i, (want, _)) in PLAYED.iter().enumerate() {
+        let wanted = Wanted::new([i.to_string().into_bytes()]);
+        let mut each = |p: Piece| p != Piece::Bytes(b"stop");
+        let file = File::open(hello).unwrap();
+        let got = unpack(me, file, &wanted, &|| false, &mut each);
+        assert_eq!(&got, want, "{i}");
+    }
+}
+
 fn tests(me: &Path, hello: &Path, dir: &Path) {
+    unpacking(me, hello);
     let go = AtomicBool::new(false);
     let second = Duration::from_secs(5);
     let stop = || go.load(Relaxed);

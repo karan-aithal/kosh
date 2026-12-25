@@ -1,4 +1,5 @@
 //! Reads one file, given as its input, inside a sandbox. See the library beside it.
+mod archives;
 mod documents;
 mod facts;
 mod pages;
@@ -19,6 +20,24 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             worker::serve(most, facts::facts).into()
+        }
+        ["list", most, seconds] => {
+            let (Ok(most), Ok(seconds)) = (most.parse(), seconds.parse()) else {
+                return ExitCode::from(2);
+            };
+            worker::serve_open(worker::MOST_TIME.as_secs(), |file, out| {
+                worker::reply(out, archives::list(file, most, seconds))
+            })
+            .into()
+        }
+        ["unpack", wanted] => {
+            let Some(wanted) = worker::archive::Wanted::read(wanted) else {
+                return ExitCode::from(2);
+            };
+            worker::serve_open(worker::archive::MOST_SECONDS, |file, out| {
+                archives::unpack(file, wanted, out)
+            })
+            .into()
         }
         ["page", which, side] => {
             let (Ok(which), Ok(side)) = (which.parse(), side.parse()) else {

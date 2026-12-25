@@ -10,8 +10,8 @@ use std::{
 };
 
 /// Step n brings version n to n + 1. Never change a step that was published: add one.
-const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 6] =
-    [first, second, third, fourth, fifth, sixth];
+const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 7] =
+    [first, second, third, fourth, fifth, sixth, seventh];
 
 /// How each part of the program gets its own handle.
 #[derive(Clone)]
@@ -122,6 +122,11 @@ fn sixth(c: &Connection) -> rusqlite::Result<()> {
            id INTEGER PRIMARY KEY, drive TEXT NOT NULL, path BLOB NOT NULL, folder BLOB NOT NULL,
            UNIQUE(drive, path));",
     )
+}
+
+/// What an archive is to be made of, or what to take out of it, see `archive.rs`.
+fn seventh(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch("ALTER TABLE jobs ADD COLUMN how BLOB;")
 }
 
 fn version(c: &Connection) -> io::Result<usize> {

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-06, archives. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-07, audio and video details. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -65,6 +65,7 @@
 | P5-03 | done, see "Preview: pictures (P5-03)" at the end; HEIC, AVIF and camera raw only as the desktop's small copy |
 | P5-04 | done, see "Preview: PDF pages (P5-04)" at the end; files over 50 MB have no preview |
 | P5-05 | the text is there, through the worker of P2-09, marked as text only; spreadsheets have no table |
+| P5-06 | done, see "Archives (P5-06)" at the end; no passwords, no RAR, not on servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -908,3 +909,22 @@ The goal is the first page in 300 ms. A first look, not the measuring of the end
 Tests in `worker/tests/documents.rs`: letters, blank, page that is not there, sizes that are none or enormous, 60 damaged files. Tried in a sandboxed window with demo files, light and dark: 30 pages, scans, 400 pages of three sizes, a password, nonsense, the text and back. Scrolling through a quarter of the 400 pages took memory from 259 to 310 MB, 244 MB after closing the panel.
 
 Not tested: real PDF files of the owner, forms, Asian letters without a font in the file (they will be missing), high contrast, Orca, Wayland, scaled screens.
+
+## Archives (P5-06)
+
+Lists, extracts and makes archives. `worker/src/archives.rs` reads them inside the sandbox of P2-08 and sends names and bytes, `worker/src/archive.rs` checks what comes, `ops/src/archive.rs` writes the files. The main program never reads an archive itself.
+
+- Read: ZIP (JAR too), 7z, and TAR as it is or with gzip, xz, bzip2 or zstd. Made: ZIP, and TAR without compression; the ending of the typed name decides.
+- "Extract here" (Shift+Ctrl+E), "Choose what to extract…" with a filter and the limits, "Compress…". They are in the menu of the right mouse button and in the command palette. The preview lists what is in an archive.
+- It is a job in the queue like copying: into a hidden folder first, then under its name in one step. Never replaces anything, a second time makes a "(copy)". Undo moves the new folder or archive to the trash. The database has version 7 for it.
+- Left out and named in a window: links, devices, pipes, paths from the root or with "..", a name that is there twice (the first stays), files with a wrong checksum or a password, names the drive can't store. The bits setuid, setgid and sticky are dropped.
+- Limits: 100,000 entries, 10 GB, 90% of the free space, 100 times the size of the archive beyond the first 100 MB. All but that of the free space can be changed for one extraction. Archives inside archives stay closed.
+- Links are kept as links when an archive is made. A ZIP file can't hold names that are not valid text; the message says to choose TAR.
+- New libraries: `tar`, `sevenz-rust2`, `lzma-rust2`, `ruzstd`, `flate2`, `bzip2`, all Rust. `block-buffer` and `libbz2-rs-sys` are held back in `Cargo.lock`, the newer ones were younger than 14 days. `deny.toml` allows the licence `bzip2-1.0.6`.
+- An older bug is gone: after the menu of the right mouse button was closed, the keys went to the tab instead of the list.
+
+Tests, all in a sandbox with demo files: `worker/tests/archives.rs` (every kind, chosen files, ways out of the folder, a link and then writing through it, bombs, limits, 4 GB in a tiny file, files on top of each other, wrong checksums, passwords, cancel, 96 damaged archives, and `unzip` and `tar` reading what was made) and 11 answers of a hostile worker in `worker/tests/sandbox.rs`. Tried in a sandboxed window: list, choose, extract, compress, undo, a locked archive.
+
+Not there: passwords, RAR, a single file packed with gzip, archives on servers (copy them here first), dates of folders.
+
+Not tested: drives with FAT, exFAT or NTFS, a nearly full drive, a computer that goes off while extracting, archives of more than a few hundred MB, ZIP files with Deflate64, archives of the owner, Orca, high contrast, Wayland. Speed was not measured.
