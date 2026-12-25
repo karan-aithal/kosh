@@ -144,3 +144,7 @@ list { background: @page; color: @ink; }
 .preview picture.clear { background: #8E8E93; }
 .preview .sheet { background: #FFFFFF; border: 1px solid @line; }
 .preview .sheet.bad { background: #C9C9CE; }
+
+.terminals { border-top: 1px solid @line; background: @page; }
+terminal { font-family: monospace; font-size: 0.98em; color: @ink; background: @page; }
+.terminals scrollbar { background: none; border: none; }

@@ -32,6 +32,7 @@ mod sidebar;
 mod sides;
 mod sorting;
 mod suggest;
+mod terminal;
 mod thumbs;
 mod trash;
 
@@ -127,6 +128,7 @@ struct App {
     links: servers::Links,
     edits: edits::Edits,
     editors: editor::Open,
+    terminals: terminal::Terminals,
     /// The file keys attached to each open list, so a changed key reaches all of them.
     file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
@@ -300,6 +302,7 @@ impl App {
         self.side.select(&path);
         self.show_star(&p);
         self.show_preview();
+        self.terminals.follow(&p);
         // Only a new one: setting it again would cut off a message being read out.
         let title = p.0.tab.text();
         if self.win.title().as_ref() != Some(&title) {
@@ -333,8 +336,18 @@ impl App {
         self.sync();
     }
 
-    /// F6: the keys act on the other pane from now on.
+    /// F6: from pane to pane, then into the terminal if there is one, and round again.
     fn other_pane(self: &Rc<Self>) {
+        if self.terminals.typing.get() {
+            if self.is_dual() && self.at.replace(0) != 0 {
+                self.sync();
+            }
+            return self.with_pane(|p| p.focus_list());
+        }
+        let last = !self.is_dual() || self.at.get() == 1;
+        if last && terminal::focus(self) {
+            return;
+        }
         if !self.is_dual() {
             return self.say("Press F3 to open a second pane first");
         }
@@ -520,10 +533,8 @@ impl App {
     /// F3: show or hide the second pane. Its tabs can be reopened with Ctrl+Shift+T.
     fn toggle_dual(self: &Rc<Self>) {
         if self.is_dual() {
-            while self.is_dual() {
-                self.close_page(1, Some(0));
-            }
-            return;
+            let all = self.halves[1].panes.borrow().clone();
+            return self.close_tabs(1, all);
         }
         let start = self.current().map_or_else(glib::home_dir, |p| p.path());
         self.add_tab(1, &start, true);
@@ -739,13 +750,33 @@ impl App {
         }
     }
 
+    /// Asks first if a program runs in a terminal of the tab.
+    fn close_page(self: &Rc<Self>, half: usize, page: Option<u32>) {
+        let pane = page.and_then(|i| self.halves[half].panes.borrow().get(i as usize).cloned());
+        self.close_tabs(half, pane.into_iter().collect());
+    }
+
+    fn close_tabs(self: &Rc<Self>, half: usize, panes: Vec<Pane>) {
+        if !panes.iter().any(|p| self.terminals.has(p)) {
+            return panes.iter().for_each(|p| self.drop_page(half, p));
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            if terminal::may_close_tabs(&app, &panes).await {
+                panes.iter().for_each(|p| app.drop_page(half, p));
+            }
+        });
+    }
+
     /// The last tab on the left stays; closing the last on the right closes that pane.
-    fn close_page(&self, half: usize, page: Option<u32>) {
+    fn drop_page(&self, half: usize, pane: &Pane) {
         let h = &self.halves[half];
+        let page = h.book.page_num(&pane.0.root);
         let Some(i) = page.filter(|_| half == 1 || h.panes.borrow().len() > 1) else {
             return;
         };
         let pane = h.panes.borrow_mut().remove(i as usize);
+        self.terminals.forget(&pane);
         self.closed.borrow_mut().push(pane.path());
         h.book.remove_page(Some(i));
         pane.close();
@@ -831,7 +862,15 @@ impl App {
             .filter(|(_, a)| !a.on_files)
         {
             let key = Some(keys.get(i)).filter(|k| !k.is_empty());
+            // In a terminal the program gets all others, or Ctrl+W would close the tab instead
+            // of deleting a word.
+            let key = key.filter(|k| !self.terminals.typing.get() || keys::above_terminal(k));
             app.set_accels_for_action(&format!("win.{}", act.id), key.as_slice());
+        }
+        for i in 0..9 {
+            let key = format!("<Alt>{}", i + 1);
+            let key = (!self.terminals.typing.get()).then_some(key.as_str());
+            app.set_accels_for_action(&format!("win.tab({i})"), key.as_slice());
         }
     }
 
@@ -1935,6 +1974,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         links: Default::default(),
         edits: edits::Edits::new(sender),
         editors: Default::default(),
+        terminals: terminal::Terminals::new(),
         file_keys: RefCell::default(),
     });
     search::keep_lists(glib::user_cache_dir().join("filemanager-dev/names"));
@@ -1998,8 +2038,26 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         }
     });
     watch_drives(&state);
-    let files = gtk::Paned::builder()
+    let lower = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Vertical)
         .start_child(&over)
+        .end_child(&state.terminals.root)
+        .resize_end_child(false)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .build();
+    // The first time it gets a third, later what the user gave it.
+    let third = Cell::new(false);
+    state.terminals.root.connect_visible_notify({
+        let lower = lower.downgrade();
+        move |t| {
+            if let (true, false, Some(l)) = (t.is_visible(), third.replace(true), lower.upgrade()) {
+                l.set_position(l.height() * 2 / 3);
+            }
+        }
+    });
+    let files = gtk::Paned::builder()
+        .start_child(&lower)
         .end_child(&panel.root)
         .resize_end_child(false)
         .shrink_start_child(false)
@@ -2014,7 +2072,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         .build();
     win.set_child(Some(&split));
 
-    add_actions(app, &state);
+    add_actions(&state);
     state.apply_keys();
 
     let mut before = match &arg {
@@ -2056,10 +2114,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         let a = state.clone();
         win.connect_close_request(move |_| {
             let _ = session::write(&session_file(), &a.session());
-            match editor::may_close(&a) {
-                glib::Propagation::Proceed => edits::may_close(&a),
-                wait => wait,
-            }
+            [terminal::may_close, editor::may_close, edits::may_close]
+                .iter()
+                .find_map(|ask| Some(ask(&a)).filter(|p| p.is_stop()))
+                .unwrap_or(glib::Propagation::Proceed)
         });
     }
     let a = state.clone();
@@ -2142,6 +2200,11 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
         "win.preview",
     );
     header.pack_end(&preview);
+    header.pack_end(&look::button(
+        "fm-terminal-symbolic",
+        "Show or hide the terminal of this tab",
+        "win.terminal-panel",
+    ));
     header.pack_end(&look::menu_button("fm-menu-symbolic", "Menu", &menu));
     header.pack_end(&look::button(
         "fm-command-symbolic",
@@ -2222,7 +2285,7 @@ fn watch_drives(state: &Rc<App>) {
     }
 }
 
-fn add_actions(app: &gtk::Application, state: &Rc<App>) {
+fn add_actions(state: &Rc<App>) {
     // Window-wide keys. File keys live on each list (see attach_shortcuts).
     // Every action exists here, so that menus can use it too.
     for act in keys::ACTIONS {
@@ -2265,9 +2328,6 @@ fn add_actions(app: &gtk::Application, state: &Rc<App>) {
         }
     });
     state.win.add_action(&action);
-    for i in 0..9 {
-        app.set_accels_for_action(&format!("win.tab({i})"), &[&format!("<Alt>{}", i + 1)]);
-    }
 }
 
 /// Measures speed and memory, prints them and closes the window.

@@ -1,0 +1,12 @@
+[package]
+name = "term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+[dependencies]
+# Understands what programs write to a terminal, and runs a shell behind one.
+alacritty_terminal = { version = "0.26", default-features = false }
+rustix = { workspace = true, features = ["termios", "pty"] }
+[lints]
+workspace = true

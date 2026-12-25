@@ -100,7 +100,7 @@ pub const ACTIONS: &[Action] = &[
     act("open-tab", "Open in new tab", "<Control>Return", true, App::open_in_tabs),
     act("reveal", "Show in its folder", "<Control><Alt>Return", true, |a| a.with_pane(|p| p.show_in_folder())),
     act("open-with", "Open with…", "<Shift><Control>o", true, crate::open::open_with),
-    act("terminal", "Open a terminal here", "<Shift><Control>j", true, crate::open::terminal),
+    act("terminal", "Open the terminal program here", "<Shift><Control>j", true, crate::open::terminal),
     act("properties", "Properties", "<Alt>Return", true, crate::props::open),
     act("quick-view", "Look into the selected file", "space", true, crate::preview::quick),
     act("edit", "Edit the text of a small file", "F4", true, crate::editor::open),
@@ -140,6 +140,7 @@ pub const ACTIONS: &[Action] = &[
     act("send-move", "Move to the other pane", "F8", false, |a| a.send_to_other(true)),
     act("sidebar", "Show or hide the sidebar", "F9", false, |a| a.side_box.set_visible(!a.side_box.is_visible())),
     act("preview", "Show or hide the preview", "<Alt>p", false, |a| a.toggle_preview()),
+    act("terminal-panel", "Show or hide the terminal of this tab", "<Control>j", false, crate::terminal::toggle),
     act("palette", "Find a command", "<Shift><Control>p", false, open_palette),
     act("settings", "Settings", "<Control>comma", false, crate::prefs::open),
     act("keys", "Keyboard shortcuts", "F1", false, open),
@@ -153,6 +154,9 @@ const FIXED: &[(&str, &str)] = &[
     ("Tab 1 to 9", "Alt+1 to Alt+9"),
     ("Filter by typing", "Any letter"),
     ("Close the filter", "Escape"),
+    ("Copy or paste in the terminal", "Ctrl+Shift+C or V"),
+    ("Hide the terminal while typing in it", "Ctrl+Shift+J"),
+    ("Older lines of the terminal", "Shift+Page Up"),
 ];
 
 /// The key of each action, in the order of `ACTIONS`. Empty means none.
@@ -229,6 +233,14 @@ impl Keys {
         }
         self.0[i] = key;
     }
+}
+
+/// Keys that the window keeps while a terminal is typed into: F-keys, and Ctrl+Shift with a key.
+pub fn above_terminal(key: &str) -> bool {
+    let both = Mods::CONTROL_MASK | Mods::SHIFT_MASK;
+    gtk::accelerator_parse(key).is_some_and(|(key, mods)| {
+        (Key::F1.into_glib()..=Key::F35.into_glib()).contains(&key.into_glib()) || mods == both
+    })
 }
 
 /// Why this key would break typing or moving around, if it would.

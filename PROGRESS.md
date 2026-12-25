@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-09, the terminal. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-11, "Go to this folder in shell" and "follow shell". Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -68,6 +68,9 @@
 | P5-06 | done, see "Archives (P5-06)" at the end; no passwords, no RAR, not on servers |
 | P5-07 | done, see "Preview: music and videos (P5-07)" at the end; pictures of videos need `ffmpeg` |
 | P5-08 | done, see "Small text edits (P5-08)" at the end; up to 1 MB, not on servers |
+| P5-09 | done, see "Terminal (P5-09, P5-10)" at the end |
+| P5-10 | done, same place |
+| P5-13 | copy, the question before pasting lines and the cleaning of pastes are done; searching the older lines is not |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -963,3 +966,20 @@ Tests: `ops/tests/saving.rs`, in the sandbox, with 1,500 saves against a program
 Not there: colours, line numbers and searching in the window, saving a copy under another name, files of servers (opening them in a program uploads on save).
 
 Not tested: drives that can't exchange names (FAT, some NTFS), a drive without a trash, a crash while saving, access lists, Orca, high contrast, Wayland. Unsaved text is lost if the program crashes.
+
+## Terminal (P5-09, P5-10)
+
+Ctrl+J or the button in the header shows a terminal below the files, in the folder of the tab. Each tab has its own, one or more, and they go on while hidden or while another tab is shown.
+
+- New crate `term`, without GTK. One thread owns a terminal: the shell, the screen, 10,000 older lines. The window sends orders and gets finished pictures (runs of letters that look alike), at most one for each that was drawn, so a program that writes a lot never holds up the window. `alacritty_terminal` 0.26.0 (Apache-2.0, 2026-04-06) understands what programs write. Its own way of running a shell is not used: it learns of the end of the shell through a signal that GLib takes over and switches off when any other program that GLib started ends. Here the kernel tells it (`pidfd`), and `setsid --ctty` gives the shell its terminal, without `unsafe`.
+- `app/src/terminal/view.rs` draws and passes keys, input methods and the mouse on. `app/src/terminal.rs` is the panel.
+- What programs write is not trusted (`term/src/filter.rs`): of commands with text only titles and colours pass, up to 1 KB. Reading and filling the clipboard and hidden links are dropped. Titles are cut to 120 letters, without invisible ones.
+- Pastes lose all control characters but tab and line end, and are marked as a paste for programs that know that. Text with a line end is shown and asked about first.
+- Keys: in the terminal only F-keys that the window uses and Ctrl+Shift with a key belong to the window. Ctrl+Shift+C and V copy and paste, Ctrl+Shift+J hides, F6 goes to the files and back, Shift+Page Up shows older lines. Shift with the mouse marks text also in programs that use the mouse.
+- Closing a terminal, a tab, the second pane or the window asks if a program still runs in front (looked up as the foreground process group). Programs put into the background with `&` are not asked about and end as well.
+
+Tests: `term/tests/shell.rs`, ten with real shells, among them 3 MB of garbage, a flood stopped with Ctrl+C, and that closing ends the program; four for keys, mouse and the filter. Tried in a sandboxed window: `vim`, `htop`, `less`, wide letters, the emoji, marking, pasting, several terminals and tabs, all closing questions, light and dark. `vttest` 2.7, menus 1, 2 and 8 at 80 x 24: right, but for the pages for 132 columns, a width programs can't choose here. A `cat` of 100 MB went through while the list of files still reacted; the exact measurement belongs to the gate.
+
+Not there: terminals on servers (P5-12), searching older lines (P5-13), Ctrl+click (P5-14), double-sized letters, blinking, pictures, a choice of font and size. Ctrl with a letter needs a keyboard layout with Latin letters. A screen reader hears only "Terminal": GTK 4.6 has no way to read its text out.
+
+Not tested: input methods (Chinese, Japanese), touch pads, high contrast, Wayland, other shells than `bash` and `dash`, menus 3 to 7 of `vttest`.
