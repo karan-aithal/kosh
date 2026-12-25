@@ -147,8 +147,13 @@ impl Window {
     }
 }
 
+/// One that has ended stays in the list until its parent, or the first process, takes note. In a
+/// container nobody may ever do that.
 fn alive(pid: &str) -> bool {
-    Path::new("/proc").join(pid).exists()
+    let stat = std::fs::read(Path::new("/proc").join(pid).join("stat")).unwrap_or_default();
+    let stat = String::from_utf8_lossy(&stat);
+    let state = stat.rsplit(") ").next().and_then(|s| s.chars().next());
+    state.is_some_and(|s| s != 'Z' && s != 'X')
 }
 
 #[test]
