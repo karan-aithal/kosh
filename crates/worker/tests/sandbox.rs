@@ -109,7 +109,7 @@ fn tests(me: &Path, hello: &Path, dir: &Path) {
     let run = |mode: &str, what: &[&str], time| {
         let mut job = vec!["probe".to_owned(), mode.to_owned()];
         job.extend(what.iter().map(|w| (*w).to_owned()));
-        ask(me, &job, File::open(hello).unwrap(), 4999, time, &stop)
+        ask(me, &[], &job, File::open(hello).unwrap(), 4999, time, &stop)
     };
     let locked = |what: &str| run("locked", &[what], second);
 

@@ -141,3 +141,4 @@ list { background: @page; color: @ink; }
 .preview .about button { min-height: 24px; padding: 1px 10px; margin: 4px 0; }
 .preview .dim-label { color: @dim; opacity: 1; }
 .preview > .content:first-child { margin-top: 10px; }
+.preview picture.clear { background: #8E8E93; }

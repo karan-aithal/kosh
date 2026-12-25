@@ -1,6 +1,6 @@
 //! Small pictures of files, only from the desktop's own cache (`~/.cache/thumbnails`).
-//! The files themselves are never opened here: decoding strangers' pictures has to wait for the
-//! sandboxed worker of phase 2. Until then a file no other program made a picture of has none.
+//! The files themselves are never opened here: strangers' pictures are for the sandboxed worker, as
+//! in the preview. A file no other program made a picture of has none.
 use futures_util::StreamExt;
 use gtk::{gdk, gdk_pixbuf::prelude::*, gdk_pixbuf::PixbufLoader, gio, glib};
 use std::{
@@ -36,6 +36,12 @@ pub async fn load(
         got(i, t);
     }
     let _ = work.await;
+}
+
+/// The one of a single file. Blocks.
+pub fn one(path: &Path, mtime: i64) -> Option<gdk::Texture> {
+    let root = glib::user_cache_dir().join("thumbnails");
+    find(&root, path, mtime, MOST_PIXELS as i32)
 }
 
 fn find(root: &Path, path: &Path, mtime: i64, px: i32) -> Option<gdk::Texture> {

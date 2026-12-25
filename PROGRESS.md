@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-03, pictures in the worker. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-04, PDF pages in the worker. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -62,6 +62,7 @@
 | P4-13 | done, see "Sorting: learning from corrections (P4-13)" at the end. Files that already lie in a folder do not serve as examples yet |
 | P4-14 | done, see "Sorting: Ollama (P4-14)" at the end. Not yet tried with a real Ollama |
 | P5-01, 02 | done, see "Preview: panel, quick view, text (P5-01, P5-02)" at the end; files on servers have no preview yet |
+| P5-03 | done, see "Preview: pictures (P5-03)" at the end; HEIC, AVIF and camera raw only as the desktop's small copy |
 | P5-05 | the text is there, through the worker of P2-09, marked as text only; spreadsheets have no table |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -866,7 +867,7 @@ Not tested: the owner's own drives, a real Ollama, real files. Formats other tha
 - UTF-8, UTF-16 (with or without a mark), otherwise Windows-1252, which is a guess; what is not UTF-8 is named under "Encoding". `encoding_rs` was in the program already, through the search.
 - Colours are our own small reader, for files under 1 MB. It can be fooled, then a colour is wrong. The usual libraries work with patterns that a hostile file can make slow. Words are also bold and comments slanted. A line full of quotes without a partner took 2,000 times too long at first; the debug run of the test found it.
 - Control characters and those that turn the direction are shown as `[U+202E]`. Never markup.
-- Only ordinary files are opened, and never in a way that waits: no pipe, no device. PDF and Office files go to the worker in its sandbox, as in the search. Pictures are not opened at all yet.
+- Only ordinary files are opened, and never in a way that waits: no pipe, no device. PDF and Office files go to the worker in its sandbox, as in the search. Pictures came later, see below.
 - A file that changed is read again, or, if one has scrolled down in it, "Read again" is offered. That needs the list to notice, so live updates or F5.
 - The keys of the file list now come before GTK's own, or Space would never arrive.
 
@@ -875,3 +876,19 @@ Tried in a sandboxed window with demo files, light and dark: code, UTF-16, Latin
 Also a PDF, the grid and the columns, and two panes: these pushed the panel out of a window 1,200 pixels wide, so the row of buttons above a list now scrolls when there is no room.
 
 Not tested: the sandbox missing, high contrast, Orca, Wayland, network drives, memory after many files (for the gate).
+
+## Preview: pictures (P5-03)
+
+`worker/src/pictures.rs` unpacks, `worker::picture` asks and checks the answer, `preview.rs` draws it. The main program never decodes a picture from a user's file; it gets plain points, whose number has to match the size.
+
+- PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM with `image`, SVG and SVGZ with `resvg`. All Rust, no threads, inside the sandbox of P2-08. A file is a picture by its ending or by how it starts.
+- The worker makes it small: 800 points at the longest side for the panel, 2,000 for the quick view. Small pictures stay small, drawings are drawn as large as needed. Photos are turned as the camera noted.
+- Limits: 50 MB of file, 600 MB unpacked, 1 GB of memory in all, 20 seconds. Beyond that a message.
+- SVG: links to other files or addresses are never followed, and there is nothing in the box to find. For letters one font of the system goes in, for reading only, so all letters look like that one, and scripts it does not have are missing.
+- Animations show their first picture and say so. Whether it moves is only guessed from marks near the front.
+- HEIC, AVIF, camera raw and others: only the small copy the desktop has in its cache, marked as such, else a message. Reading them needs large C libraries in the box; to be decided by the owner.
+- `resvg` 0.48.1 of August, not the newest, and five packages held back in `Cargo.lock`, because the newer ones were younger than 14 days: `kurbo`, `pxfm`, `siphasher`, `zune-core`, `zune-jpeg`. `cargo deny` passes.
+
+Tests (`worker/tests/pictures.rs`): every kind, turning, SVG with links to files and addresses, sizes that are a lie, nested and self-multiplying SVG, 96 damaged files. Tried in a sandboxed window with demo files, light and dark: the kinds above, 100 megapixels, see-through, damaged, no ending, unknown kind with and without the desktop's copy, and without bubblewrap, where only the message appears. 234 changes between 40 pictures: memory went from 243 to 250 MB, 244 MB after closing the panel, no worker left behind.
+
+Not tested: real photos of cameras and phones, colour profiles, CMYK, high contrast, Orca, Wayland, scaled screens. The grid still shows only the desktop's own small copies.

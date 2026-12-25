@@ -1,11 +1,11 @@
 //! What is in the selected file: a panel at the right, and a window of its own with Space.
 //! Text is read here, a piece at a time. PDF and Office files are turned into text by the worker
-//! in its sandbox, never here, and pictures are not opened at all.
+//! in its sandbox, never here, and so are pictures unpacked.
 mod colour;
 mod text;
 
-use crate::{look, props, App};
-use gtk::{gio, glib, pango, prelude::*};
+use crate::{look, props, thumbs, App};
+use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -47,6 +47,7 @@ pub enum Aim {
 }
 
 enum Body {
+    Picture(Shot),
     Text(Box<Reader>, Piece),
     /// The text of a document, and whether some is missing.
     Document(Box<Reader>, Piece, bool),
@@ -55,13 +56,24 @@ enum Body {
     Not(String),
 }
 
+struct Shot {
+    look: gdk::Texture,
+    /// Width and height in the file.
+    full: Option<(u32, u32)>,
+    /// One can see through parts of it.
+    clear: bool,
+    /// What is missing.
+    note: &'static str,
+}
+
 struct Seen {
     rows: Vec<(&'static str, String)>,
     body: Body,
 }
 
 /// Reads what is to be shown. Blocks.
-fn look_at(i: &Item, stop: &AtomicBool) -> Seen {
+/// Pictures come with no side longer than `side`.
+fn look_at(i: &Item, side: u16, stop: &AtomicBool) -> Seen {
     let name = i.path.file_name().unwrap_or_default();
     let mut rows = vec![];
     let known = i.mtime > 0;
@@ -96,8 +108,12 @@ fn look_at(i: &Item, stop: &AtomicBool) -> Seen {
         (_, Some(m)) if m.is_dir() => folder(&i.path).unwrap_or_else(no),
         // Opening one of these could set something off, or never end.
         (_, Some(m)) if !m.is_file() => Body::Not("This is not an ordinary file".into()),
-        _ => file(&i.path, &name.to_string_lossy(), stop).unwrap_or_else(no),
+        _ => file(&i.path, &name.to_string_lossy(), side, stop).unwrap_or_else(no),
     };
+    if let Body::Picture(Shot { full, .. }) = &body {
+        let full = full.map(|(w, h)| ("Dimensions", format!("{w} × {h}")));
+        rows.splice(1..1, full);
+    }
     if let Body::Text(r, _) = &body {
         if r.encoding != encoding_rs::UTF_8 {
             rows.push(("Encoding", r.encoding.name().into()));
@@ -131,7 +147,59 @@ fn folder(path: &Path) -> io::Result<Body> {
     Ok(Body::Folder(all, count, more))
 }
 
-fn file(path: &Path, name: &str, stop: &AtomicBool) -> io::Result<Body> {
+/// By its name, or by how it starts.
+fn is_picture(path: &Path, file: &fs::File) -> bool {
+    use std::os::unix::{ffi::OsStrExt, fs::FileExt};
+    let name = path.file_name().unwrap_or_default().as_bytes();
+    let mut head = [0; 12];
+    let n = file.read_at(&mut head, 0).unwrap_or(0);
+    let starts = |s: &[u8]| head[..n].starts_with(s);
+    listing::kind(name, false).0 == "Image"
+        || starts(b"\x89PNG\r\n\x1a\n")
+        || starts(b"\xff\xd8\xff")
+        || starts(b"GIF8")
+        || starts(b"RIFF") && head[8..] == *b"WEBP"
+}
+
+fn picture(path: &Path, name: &str, file: fs::File, side: u16, stop: &AtomicBool) -> Body {
+    let mtime = file.metadata().map_or(0, |m| m.mtime());
+    let worker = worker::beside().unwrap_or_default();
+    match worker::picture(&worker, file, side, &|| stop.load(Relaxed)) {
+        Ok(p) => {
+            let clear = p.points.iter().skip(3).step_by(4).any(|a| *a < 255);
+            let (w, h) = p.size;
+            let kind = gdk::MemoryFormat::R8g8b8a8;
+            let points = glib::Bytes::from_owned(p.points);
+            // The worker's answer was checked: the points are as many as the size says.
+            let look = gdk::MemoryTexture::new(w as i32, h as i32, kind, &points, w as usize * 4);
+            Body::Picture(Shot {
+                look: look.upcast(),
+                full: Some(p.full),
+                clear,
+                note: match p.moving {
+                    true => "Only the first picture of an animation",
+                    false => "",
+                },
+            })
+        }
+        Err(worker::Trouble::Stopped) => Body::Not(String::new()),
+        Err(worker::Trouble::NoSandbox(why)) => Body::Not(format!(
+            "Preview unavailable: the safety sandbox isn't working ({why})"
+        )),
+        // Perhaps the desktop knows this kind.
+        Err(why) => match thumbs::one(path, mtime) {
+            Some(look) => Body::Picture(Shot {
+                look,
+                full: None,
+                clear: false,
+                note: "Only the small copy that the desktop keeps",
+            }),
+            None => Body::Not(format!("“{name}” {why}")),
+        },
+    }
+}
+
+fn file(path: &Path, name: &str, side: u16, stop: &AtomicBool) -> io::Result<Body> {
     // Never waits, as opening a pipe would that was put there in this moment.
     let wait_not = rustix::fs::OFlags::NONBLOCK.bits() as i32;
     let file = fs::OpenOptions::new()
@@ -141,6 +209,12 @@ fn file(path: &Path, name: &str, stop: &AtomicBool) -> io::Result<Body> {
     let m = file.metadata()?;
     if !m.is_file() {
         return Ok(Body::Not("This is not an ordinary file".into()));
+    }
+    if m.len() == 0 {
+        return Ok(Body::Not("This file is empty".into()));
+    }
+    if is_picture(path, &file) {
+        return Ok(picture(path, name, file, side, stop));
     }
     if search::is_document(path) {
         let worker = worker::beside().unwrap_or_default();
@@ -160,9 +234,6 @@ fn file(path: &Path, name: &str, stop: &AtomicBool) -> io::Result<Body> {
         let first = r.next()?;
         return Ok(Body::Document(Box::new(r), first, read.1));
     }
-    if m.len() == 0 {
-        return Ok(Body::Not("This file is empty".into()));
-    }
     let Some(mut r) = Reader::new(Box::new(file), m.len(), name)? else {
         return Ok(Body::Not("No preview for this kind of file yet".into()));
     };
@@ -179,6 +250,9 @@ pub struct Preview {
     /// Of the lines in the view.
     numbers: RefCell<Vec<u32>>,
     list: gtk::ListBox,
+    picture: gtk::Picture,
+    /// The longest side a picture may have here.
+    side: u16,
     icon: gtk::Image,
     note: gtk::Label,
     part: gtk::Label,
@@ -243,6 +317,21 @@ impl Preview {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
+        // In the middle: a small picture is not made larger.
+        let picture = gtk::Picture::builder()
+            .can_shrink(true)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .alternative_text("Picture in the file")
+            .build();
+        // Only so that a large picture does not ask for a large panel.
+        let frame = gtk::ScrolledWindow::builder()
+            .child(&picture)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .vexpand(true)
+            .css_classes(["frame-of-picture"])
+            .build();
         let icon = look::icon("fm-file-symbolic");
         icon.set_pixel_size(48);
         icon.set_halign(gtk::Align::Center);
@@ -272,6 +361,7 @@ impl Preview {
         stack.add_named(&empty, Some("note"));
         stack.add_named(&scroll, Some("text"));
         stack.add_named(&names, Some("folder"));
+        stack.add_named(&frame, Some("picture"));
         root.append(&stack);
         let about = column();
         about.add_css_class("about");
@@ -315,6 +405,8 @@ impl Preview {
             gutter,
             numbers: RefCell::default(),
             list,
+            picture,
+            side: if close.is_some() { 800 } else { 2000 },
             icon,
             note,
             part,
@@ -425,7 +517,10 @@ impl Preview {
                 }
             });
             let (i, stopped) = (item.clone(), stop.clone());
-            let seen = gio::spawn_blocking(move || look_at(&i, &stopped)).await;
+            let Some(side) = now().map(|p| p.side) else {
+                return;
+            };
+            let seen = gio::spawn_blocking(move || look_at(&i, side, &stopped)).await;
             // It is gone when it has run, and may only be taken away before.
             if glib::MainContext::default()
                 .find_source_by_id(&slow)
@@ -465,6 +560,7 @@ impl Preview {
     fn say(&self, text: String) {
         self.reader.take();
         self.empty_text();
+        self.picture.set_paintable(None::<&gdk::Texture>);
         self.part.set_visible(false);
         self.other.set_visible(false);
         self.note.set_text(&text);
@@ -491,15 +587,30 @@ impl Preview {
         self.at_end.set(false);
         let (reader, first, document) = match seen.body {
             Body::Not(why) => return self.say(why),
+            Body::Picture(shot) => return self.fill_picture(&shot),
             Body::Folder(names, count, more) => return self.fill_folder(&names, count, more),
             Body::Text(r, p) => (r, p, None),
             Body::Document(r, p, cut) => (r, p, Some(cut)),
         };
+        self.picture.set_paintable(None::<&gdk::Texture>);
         self.new_text(document.is_none(), &first);
         self.tell_part(&reader, document);
         *self.reader.borrow_mut() = Some(Arc::new(Mutex::new(*reader)));
         self.stack.set_visible_child_name("text");
         self.stay(false);
+    }
+
+    fn fill_picture(&self, shot: &Shot) {
+        self.say(String::new());
+        self.picture.set_paintable(Some(&shot.look));
+        // Black or white letters on nothing would not be seen on every page.
+        match shot.clear {
+            true => self.picture.add_css_class("clear"),
+            false => self.picture.remove_css_class("clear"),
+        }
+        self.part.set_text(shot.note);
+        self.part.set_visible(!shot.note.is_empty());
+        self.stack.set_visible_child_name("picture");
     }
 
     fn fill_folder(&self, names: &[(Vec<u8>, bool)], count: usize, more: bool) {

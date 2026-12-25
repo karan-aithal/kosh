@@ -29,6 +29,20 @@ pub const MOST_INPUT: u64 = 50_000_000;
 pub const TEXTS: u32 = 1;
 /// Bytes of an answer of `facts`.
 const MOST_FACTS: u32 = 8192;
+/// The name in the box of a font for the letters in drawings.
+#[doc(hidden)]
+pub const FONT: &str = "/font";
+/// The first of these that is there.
+const FONTS: [&str; 5] = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+];
+/// Bytes in front of the points of a picture.
+#[doc(hidden)]
+pub const HEAD: usize = 17;
 /// The longest a file may take.
 pub const MOST_TIME: Duration = Duration::from_secs(20);
 
@@ -84,7 +98,7 @@ pub fn text(
         return Err(Trouble::TooLarge);
     }
     let job = ["text".to_owned(), most.to_string()];
-    let (text, cut) = ask(worker, &job, file, most, MOST_TIME, cancel)?;
+    let (text, cut) = ask(worker, &[], &job, file, most, MOST_TIME, cancel)?;
     let text = String::from_utf8(text).map_err(|_| Trouble::Nonsense)?;
     Ok((text, cut))
 }
@@ -111,7 +125,7 @@ pub fn facts(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Facts, Trouble> {
     let job = ["facts".to_owned(), most.to_string()];
-    let (answer, _) = ask(worker, &job, file, MOST_FACTS, MOST_TIME, cancel)?;
+    let (answer, _) = ask(worker, &[], &job, file, MOST_FACTS, MOST_TIME, cancel)?;
     let answer = String::from_utf8(answer).map_err(|_| Trouble::Nonsense)?;
     let mut f = Facts::default();
     for line in answer.lines() {
@@ -128,6 +142,61 @@ pub fn facts(
         }
     }
     Ok(f)
+}
+
+/// A picture, made small enough by the worker.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Width and height in the file, and of this one.
+    pub full: (u32, u32),
+    pub size: (u32, u32),
+    /// There are more pictures in it, of an animation.
+    pub moving: bool,
+    /// Four bytes for each point: red, green, blue, and how solid it is.
+    pub points: Vec<u8>,
+}
+
+/// Unpacks a picture. No side of what comes back is longer than `side`.
+/// `file` has to be open for reading only. Blocks.
+pub fn picture(
+    worker: &Path,
+    file: File,
+    side: u16,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Picture, Trouble> {
+    if file.metadata().is_ok_and(|m| m.len() > MOST_INPUT) {
+        return Err(Trouble::TooLarge);
+    }
+    let job = ["picture".to_owned(), side.to_string()];
+    let most = u32::from(side).pow(2).saturating_mul(4);
+    let most = most.saturating_add(HEAD as u32);
+    let font = FONTS.iter().map(Path::new).find(|f| f.is_file());
+    let files: Vec<_> = font.into_iter().map(|f| (f, FONT)).collect();
+    let (mut points, _) = ask(worker, &files, &job, file, most, MOST_TIME, cancel)?;
+    let Some(head) = points.first_chunk::<HEAD>().copied() else {
+        return Err(Trouble::Nonsense);
+    };
+    points.drain(..HEAD);
+    let [fw, fh, w, h] = std::array::from_fn(|i| {
+        u32::from_le_bytes([
+            head[4 * i],
+            head[4 * i + 1],
+            head[4 * i + 2],
+            head[4 * i + 3],
+        ])
+    });
+    // Whoever draws it relies on this.
+    let fits = |n: u32| (1..=u32::from(side)).contains(&n);
+    let sane = fits(w) && fits(h) && points.len() as u64 == u64::from(w) * u64::from(h) * 4;
+    if !sane || fw == 0 || fh == 0 {
+        return Err(Trouble::Nonsense);
+    }
+    Ok(Picture {
+        full: (fw, fh),
+        size: (w, h),
+        moving: head[16] == 1,
+        points,
+    })
 }
 
 /// Where the program is when it was built or installed beside this one.
@@ -148,6 +217,7 @@ impl Drop for Ended {
 #[doc(hidden)]
 pub fn ask(
     worker: &Path,
+    files: &[(&Path, &str)],
     job: &[String],
     file: File,
     most: u32,
@@ -163,7 +233,7 @@ pub fn ask(
         return Err(Trouble::Refused("is not a regular file".into()));
     }
     let end = Instant::now() + time;
-    let mut child = boxed(worker, &[], job)?
+    let mut child = boxed(worker, files, job)?
         .stdin(file)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

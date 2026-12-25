@@ -1,6 +1,7 @@
 //! Reads one file, given as its input, inside a sandbox. See the library beside it.
 mod documents;
 mod facts;
+mod pictures;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -17,6 +18,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             worker::serve(most, facts::facts).into()
+        }
+        ["picture", side] => {
+            let Ok(side) = side.parse() else {
+                return ExitCode::from(2);
+            };
+            // One of the system's own, and the last file it can open.
+            let font = std::fs::read(worker::FONT).ok();
+            worker::serve(worker::MOST_INPUT, |file| {
+                pictures::picture(file, side, font)
+            })
+            .into()
         }
         _ => {
             eprintln!("The file manager starts this program by itself.");

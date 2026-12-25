@@ -12,7 +12,7 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("Document", "fm-file-text-symbolic", "doc docx odt rtf epub pages tex"),
     ("File", "fm-file-symbolic", ""),
     ("Font", "fm-type-symbolic", "ttf otf woff woff2"),
-    ("Image", "fm-image-symbolic", "jpg jpeg png gif webp svg bmp tif tiff heic heif avif ico raw cr2 nef arw dng psd xcf"),
+    ("Image", "fm-image-symbolic", "jpg jpeg png gif webp svg svgz ppm pgm pbm bmp tif tiff heic heif avif ico raw cr2 nef arw dng psd xcf"),
     ("PDF", "fm-file-text-symbolic", "pdf"),
     ("Plain text", "fm-file-text-symbolic", "txt md markdown rst log diff patch"),
     ("Presentation", "fm-presentation-symbolic", "ppt pptx odp key"),
