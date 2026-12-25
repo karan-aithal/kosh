@@ -1,5 +1,5 @@
 //! The thread of one terminal.
-use crate::{filter, screen, At, Button, Do, Key, Mods, Mouse, Move, Said, Start};
+use crate::{filter, go, screen, At, Button, Do, Key, Mods, Mouse, Move, Said, Start};
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
@@ -21,7 +21,8 @@ use std::{
     collections::VecDeque,
     ffi::OsStr,
     io,
-    path::Path,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::mpsc,
@@ -208,7 +209,8 @@ pub fn run(
         }
         if t.changed && t.ready && parser.sync_bytes_count() == 0 {
             (t.changed, t.ready) = (false, false);
-            let now = screen::take(&t.term, &t.colours, t.focused, &t.title);
+            let mut now = screen::take(&t.term, &t.colours, t.focused, &t.title);
+            now.folder = t.folder();
             said(Said::Screen(now));
         }
     }
@@ -351,6 +353,7 @@ impl Terminal {
             }
             Do::Copy(tell) => tell(self.term.selection_to_string().unwrap_or_default()),
             Do::Busy(tell) => tell(self.busy()),
+            Do::Go(folder, tell) => tell(self.go(&folder)),
             Do::Next => self.ready = true,
         }
     }
@@ -394,6 +397,44 @@ impl Terminal {
         let name = String::from_utf8_lossy(&name).trim_end().to_owned();
         let own = id.unsigned_abs() == self.child.id();
         (!own || name != self.shell).then(|| filter::title(&name))
+    }
+
+    /// Types only if the shell itself waits for a command.
+    fn go(&mut self, folder: &Path) -> Result<(), String> {
+        if let Some(name) = self.busy() {
+            return Err(format!("“{name}” is running in the terminal"));
+        }
+        let front = termios::tcgetpgrp(&self.master).ok();
+        let own = front.is_some_and(|f| f.as_raw_nonzero().get().unsigned_abs() == self.child.id());
+        // At a prompt, shells take the keys one by one, show them themselves, and change what the
+        // terminal does with Enter: bash and fish leave it as it is, zsh swaps the line ends. While
+        // a script in the shell waits for a line, or for one key, one of these is missing.
+        // ponytail: `read -e` of bash looks just like a prompt.
+        let typing = termios::tcgetattr(&self.master).is_ok_and(|t| {
+            use termios::{InputModes as I, LocalModes as L};
+            !t.local_modes.intersects(L::ICANON | L::ECHO)
+                && (!t.input_modes.contains(I::ICRNL) || t.input_modes.contains(I::INLCR))
+        });
+        if !own || !typing || !self.out.is_empty() {
+            return Err("The shell in the terminal is busy".into());
+        }
+        let command = go::command(&self.shell, folder);
+        let command = command
+            .ok_or_else(|| format!("This folder's name can't be typed safely in {}", self.shell))?;
+        self.typed(&command);
+        Ok(())
+    }
+
+    /// Where the shell is, if that folder still exists.
+    fn folder(&self) -> Option<PathBuf> {
+        let link = format!("/proc/{}/cwd", self.child.id());
+        let folder = std::fs::read_link(&link).ok()?;
+        // Of a deleted folder the system tells a name that is not there, or another one.
+        let (a, b) = (
+            std::fs::metadata(&link).ok()?,
+            std::fs::metadata(&folder).ok()?,
+        );
+        ((a.dev(), a.ino()) == (b.dev(), b.ino())).then_some(folder)
     }
 
     /// Letters can have marks above them, without a limit. A file full of marks would fill the

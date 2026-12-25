@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-11, "Go to this folder in shell" and "follow shell". Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-12, a terminal on the server of the tab. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -70,6 +70,7 @@
 | P5-08 | done, see "Small text edits (P5-08)" at the end; up to 1 MB, not on servers |
 | P5-09 | done, see "Terminal (P5-09, P5-10)" at the end |
 | P5-10 | done, same place |
+| P5-11 | done, see "Terminal and files together (P5-11)" at the end |
 | P5-13 | copy, the question before pasting lines and the cleaning of pastes are done; searching the older lines is not |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -983,3 +984,18 @@ Tests: `term/tests/shell.rs`, ten with real shells, among them 3 MB of garbage, 
 Not there: terminals on servers (P5-12), searching older lines (P5-13), Ctrl+click (P5-14), double-sized letters, blinking, pictures, a choice of font and size. Ctrl with a letter needs a keyboard layout with Latin letters. A screen reader hears only "Terminal": GTK 4.6 has no way to read its text out.
 
 Not tested: input methods (Chinese, Japanese), touch pads, high contrast, Wayland, other shells than `bash` and `dash`, menus 3 to 7 of `vttest`.
+
+## Terminal and files together (P5-11)
+
+The arrow down in the terminal's bar, Ctrl+Shift+G or the menu takes the shell to the folder that is shown. The arrow up is a switch for each tab, off at first: while it is on, the files go where the shell goes.
+
+- Going types a `cd` command (`term/src/go.rs`), and only if the shell waits for one: no other program is in front, and the terminal is set the way `bash` and `zsh` set it at their prompt. Otherwise nothing is typed and the window says why. A half written command is cleared first and not run; Ctrl+Y brings it back in `bash`.
+- Names are quoted so that nothing in them runs. Those with control characters or broken letters are written in numbers, which `fish` does not know, so it is refused there. Shells other than `bash`, `zsh`, `ksh`, `mksh` and `fish` are refused.
+- Following asks the kernel where the shell is (`/proc/<pid>/cwd`), not OSC 7 as the plan says: it works without setting up the shell, and a file that is shown with `cat` can't move the window. OSC 7 stays dropped; for servers it is looked at again with P5-12.
+- The files move only when the shell does, so another folder can be looked at meanwhile. Following is not remembered after closing.
+
+Limits: `read -e` in a script of `bash`, and the command mode of vi keys, look the same as a prompt. A shell inside a shell counts as a running program and is refused, and following watches only the first one.
+
+Tests: three more in `term/tests/shell.rs`; the part for `zsh` runs only where `FM_ZSH` names one, so not on GitHub. Tried in a sandboxed window: both buttons and the key, no terminal yet, a hidden one, two in a tab, `sleep` and `read` running, a half written command, a linked folder, and a folder named with quotes, `$(…)` and Chinese letters.
+
+Not tested: `fish`, `ksh` and `mksh`; tabs of servers; vi keys; high contrast; Wayland.

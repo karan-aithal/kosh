@@ -4,6 +4,7 @@
 //! window sends it `Do`s and gets finished pictures, `Screen`, so it never waits for a program
 //! that writes a lot. What programs write is not trusted: see `filter`.
 mod filter;
+mod go;
 mod keys;
 mod run;
 mod screen;
@@ -54,6 +55,8 @@ pub enum Do {
     Copy(Tell<String>),
     /// The program that runs in the shell now. None if the shell waits for a command.
     Busy(Tell<Option<String>>),
+    /// Takes the shell to a folder. Answers why not, if it can't: nothing was typed then.
+    Go(PathBuf, Tell<Result<(), String>>),
     /// The last picture was drawn: send the next as soon as something changes.
     Next,
 }

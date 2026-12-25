@@ -141,6 +141,7 @@ pub const ACTIONS: &[Action] = &[
     act("sidebar", "Show or hide the sidebar", "F9", false, |a| a.side_box.set_visible(!a.side_box.is_visible())),
     act("preview", "Show or hide the preview", "<Alt>p", false, |a| a.toggle_preview()),
     act("terminal-panel", "Show or hide the terminal of this tab", "<Control>j", false, crate::terminal::toggle),
+    act("terminal-go", "Take the terminal to this folder", "<Shift><Control>g", false, crate::terminal::go),
     act("palette", "Find a command", "<Shift><Control>p", false, open_palette),
     act("settings", "Settings", "<Control>comma", false, crate::prefs::open),
     act("keys", "Keyboard shortcuts", "F1", false, open),

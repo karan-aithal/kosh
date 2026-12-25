@@ -20,6 +20,10 @@ struct Set {
     pane: gtk::Widget,
     book: gtk::Notebook,
     shown: Cell<bool>,
+    /// The files go where the shell goes.
+    follow: Cell<bool>,
+    /// Where the shell was when the files last followed it.
+    last: RefCell<Option<PathBuf>>,
     views: RefCell<Vec<View>>,
 }
 
@@ -126,6 +130,19 @@ fn new_set(app: &Rc<App>, pane: &Pane) -> Rc<Set> {
         "Hide the terminal. What runs in it goes on",
         "win.terminal-panel",
     );
+    let go = look::button(
+        "fm-arrow-down-symbolic",
+        "Take the terminal to this folder",
+        "",
+    );
+    let follow = gtk::ToggleButton::builder()
+        .icon_name("fm-arrow-up-symbolic")
+        .focus_on_click(false)
+        .css_classes(["flat"])
+        .build();
+    look::name(&follow, "Files follow the terminal to its folder");
+    ends.append(&go);
+    ends.append(&follow);
     ends.append(&plus);
     ends.append(&hide);
     book.set_action_widget(&ends, gtk::PackType::End);
@@ -135,15 +152,87 @@ fn new_set(app: &Rc<App>, pane: &Pane) -> Rc<Set> {
             add(&a, &Pane(p));
         }
     });
+    let (a, p) = (Rc::downgrade(app), Rc::downgrade(&pane.0));
+    go.connect_clicked(move |_| {
+        if let (Some(a), Some(p)) = (a.upgrade(), p.upgrade()) {
+            go_to(&a, &Pane(p));
+        }
+    });
     app.terminals.stack.add_child(&book);
     let set = Rc::new(Set {
         pane: pane.0.root.clone().upcast(),
         book,
         shown: Cell::new(true),
+        follow: Cell::default(),
+        last: RefCell::default(),
         views: RefCell::default(),
+    });
+    let (s, p) = (Rc::downgrade(&set), Rc::downgrade(&pane.0));
+    follow.connect_toggled(move |b| {
+        if let (Some(s), Some(p)) = (s.upgrade(), p.upgrade()) {
+            s.follow.set(b.is_active());
+            s.last.take();
+            files_follow(&s, &Pane(p));
+        }
+    });
+    let (s, p) = (Rc::downgrade(&set), Rc::downgrade(&pane.0));
+    set.book.connect_page_notify(move |_| {
+        if let (Some(s), Some(p)) = (s.upgrade(), p.upgrade()) {
+            files_follow(&s, &Pane(p));
+        }
     });
     app.terminals.sets.borrow_mut().push(set.clone());
     set
+}
+
+/// Takes the shell of this tab to the folder that is shown. Nothing is typed into a program.
+pub fn go(app: &Rc<App>) {
+    if let Some(p) = app.current() {
+        go_to(app, &p);
+    }
+}
+
+fn go_to(app: &Rc<App>, pane: &Pane) {
+    let Some(set) = app.terminals.of(pane) else {
+        // A new one starts there.
+        return add(app, pane);
+    };
+    if pane.is_remote() {
+        return app.say("This terminal is on this computer, the folder is on a server");
+    }
+    set.shown.set(true);
+    app.terminals.follow(pane);
+    let Some(view) = set.view() else { return };
+    let (app, folder) = (app.clone(), pane.path());
+    glib::spawn_future_local(async move {
+        if let Err(why) = view.go(folder).await {
+            app.say(&format!("{why}, so nothing was typed"));
+        }
+        view.grab_focus();
+    });
+}
+
+/// If the user wants that, shows the folder the shell has gone to.
+fn files_follow(set: &Set, pane: &Pane) {
+    if !set.follow.get() || !set.shown.get() {
+        return;
+    }
+    let Some(folder) = set.view().and_then(|v| v.folder()) else {
+        return;
+    };
+    // Only when the shell moves, or nobody could look at another folder meanwhile.
+    if set.last.replace(Some(folder.clone())).as_ref() == Some(&folder) {
+        return;
+    }
+    let (pane, shown) = (pane.clone(), pane.path());
+    glib::spawn_future_local(async move {
+        // The shell's folder has no links in it, that of the tab can have some.
+        let (to, seen) = (folder.clone(), shown.clone());
+        let same = gio::spawn_blocking(move || seen.canonicalize().is_ok_and(|s| s == to));
+        if !same.await.unwrap_or(false) && pane.path() == shown {
+            pane.navigate(folder);
+        }
+    });
 }
 
 /// The user's own shell.
@@ -273,19 +362,26 @@ fn add(app: &Rc<App>, pane: &Pane) {
     view.add_controller(focus);
 
     let (v, usual, begun) = (view.downgrade(), name.into_owned(), Instant::now());
+    let (s, p) = (Rc::downgrade(&set), Rc::downgrade(&pane.0));
     glib::spawn_future_local(async move {
-        while let Some(s) = said.next().await {
+        while let Some(what) = said.next().await {
             let (Some(a), Some(v)) = (weak.upgrade(), v.upgrade()) else {
                 return;
             };
-            match s {
-                Said::Screen(s) => {
-                    let now = if s.title.is_empty() { &usual } else { &s.title };
+            match what {
+                Said::Screen(screen) => {
+                    let now = match screen.title.as_str() {
+                        "" => &usual,
+                        _ => &screen.title,
+                    };
                     if title.text() != *now {
                         title.set_text(now);
                         title.set_tooltip_text(Some(now));
                     }
-                    v.show_screen(s);
+                    v.show_screen(screen);
+                    if let (Some(s), Some(p)) = (s.upgrade(), p.upgrade()) {
+                        files_follow(&s, &Pane(p));
+                    }
                 }
                 Said::Ended(why) => {
                     if let Some(why) = why {

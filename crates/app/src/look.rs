@@ -122,6 +122,7 @@ const HIGH: &str = "
 row:selected, .tiles > child:selected { box-shadow: inset 0 0 0 2px @accent; }
 notebook > header tab:checked { box-shadow: inset 0 0 0 1px @ink; }
 notebook.active > header tab:checked { box-shadow: inset 0 0 0 3px @accent; }
+.terminals button:checked { box-shadow: inset 0 0 0 2px @accent; }
 .kind { background: none; }
 .crumbs button.star.on image { color: @accent; }
 .sidebar row:hover, .tiles > child:hover, .files listview row:hover { box-shadow: inset 0 0 0 1px @ink; }";

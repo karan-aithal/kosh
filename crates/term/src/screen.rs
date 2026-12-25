@@ -6,6 +6,7 @@ use alacritty_terminal::{
     term::{cell::Flags, color::Colors, point_to_viewport, Term, TermMode},
     vte::ansi::{Color, CursorShape, NamedColor, Rgb},
 };
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Colour(pub u8, pub u8, pub u8);
@@ -65,6 +66,8 @@ pub struct Screen {
     /// How far above the end the view is, and how many lines there are above.
     pub above: usize,
     pub history: usize,
+    /// Where the shell is. From the system, not from what is written to the terminal.
+    pub folder: Option<PathBuf>,
 }
 
 impl Palette {
@@ -202,6 +205,7 @@ pub(crate) fn take<T: EventListener>(
         mouse: view.mode.intersects(TermMode::MOUSE_MODE),
         above,
         history: term.grid().history_size(),
+        folder: None,
     }
 }
 

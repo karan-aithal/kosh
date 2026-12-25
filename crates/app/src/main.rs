@@ -442,6 +442,7 @@ impl App {
                     "new-folder",
                     "new-file",
                     "terminal",
+                    "terminal-go",
                     "undo",
                     "redo",
                     "refresh",

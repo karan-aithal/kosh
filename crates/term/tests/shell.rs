@@ -102,6 +102,35 @@ impl Window {
         answer.recv_timeout(LONG).unwrap()
     }
 
+    fn go(&self, to: &Path) -> Result<(), String> {
+        let (tell, answer) = channel();
+        self.shell
+            .send(Do::Go(to.into(), Box::new(move |b| drop(tell.send(b)))));
+        answer.recv_timeout(LONG).unwrap()
+    }
+
+    /// Until the shell waits for a command.
+    fn go_soon(&self, to: &Path) {
+        let start = Instant::now();
+        while let Err(e) = self.go(to) {
+            assert!(start.elapsed() < LONG, "{e}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_folder(&mut self, want: &Path) {
+        let start = Instant::now();
+        while self.screen.folder.as_deref() != Some(want) {
+            let left = LONG.saturating_sub(start.elapsed());
+            assert!(
+                self.next(left),
+                "in {:?}\n{}",
+                self.screen.folder,
+                self.text()
+            );
+        }
+    }
+
     fn marked(&self) -> String {
         let (to, answer) = channel();
         self.shell
@@ -355,4 +384,84 @@ fn garbage_does_no_harm() {
         }
     }
     panic!("no answer. On the screen:\n{}", w.text());
+}
+
+/// With `FM_ZSH` also in that one.
+#[test]
+fn the_shell_goes_to_a_folder_only_when_it_waits() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let base = std::env::temp_dir().join(format!("term-go-{}", std::process::id()));
+    let shells = ["/bin/bash".to_owned()].into_iter();
+    for shell in shells.chain(std::env::var("FM_ZSH")) {
+        let mut w = Window::new(&shell, "/usr");
+        for name in [
+            &b"plain"[..],
+            b"it's \\ $(touch bad) `x` !! \"q\" *",
+            b"-n",
+            b"two\nlines\x1b[A\x03",
+            b"not text \xff",
+            "漢字 é".as_bytes(),
+        ] {
+            let to = base.join(OsStr::from_bytes(name));
+            std::fs::create_dir_all(&to).unwrap();
+            w.go_soon(&to);
+            w.wait_folder(&to);
+            assert!(std::fs::read_dir(&to).unwrap().next().is_none());
+        }
+        // A half written command does not run.
+        w.shell
+            .send(Do::Type(format!("cd {}/plain; ", base.display())));
+        w.go_soon(Path::new("/usr"));
+        w.wait_folder(Path::new("/usr"));
+        // What runs gets nothing.
+        w.line("cat");
+        w.wait_busy(Some("cat"));
+        assert!(w.go(Path::new("/")).unwrap_err().contains("cat"));
+        w.shell.send(Do::Key(
+            Key::Char('d'),
+            Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        ));
+        w.go_soon(Path::new("/usr/bin"));
+        w.wait_folder(Path::new("/usr/bin"));
+        // Neither does a script in the shell itself that asks for something.
+        let ask = if shell.contains("bash") {
+            "read -n1 x"
+        } else {
+            "read -k1 x"
+        };
+        for ask in ["read x", ask] {
+            w.line(&format!("echo as\\king; {ask}; echo go\\t=$x"));
+            w.wait("the question", |s| s.trim_end().ends_with("asking"));
+            for _ in 0..20 {
+                assert!(w.go(Path::new("/")).is_err());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            w.shell.send(Do::Type("y".into()));
+            w.shell.send(Do::Key(Key::Enter, Mods::default()));
+            w.wait("the answer", |s| s.contains("got=y"));
+            w.line("clear");
+            w.wait("an empty screen", |s| !s.contains("got="));
+        }
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn an_unknown_shell_gets_nothing() {
+    let w = Window::quiet();
+    for _ in 0..20 {
+        assert!(w.go(Path::new("/")).is_err());
+    }
+}
+
+#[test]
+fn text_cannot_say_where_the_shell_is() {
+    let mut w = Window::quiet();
+    w.line("printf '\\033]7;file:///etc\\007'; cd bin; echo do\\ne");
+    w.wait("the end", |s| s.contains("done"));
+    let real = std::fs::canonicalize("/usr/bin").unwrap();
+    w.wait_folder(&real);
 }

@@ -4,6 +4,7 @@ use gtk::{gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    path::PathBuf,
 };
 use term::{At, Button, Colour, Do, Key, Mods, Mouse, Move, Palette, Run, Screen, Shape, Shell};
 
@@ -380,6 +381,19 @@ impl View {
         let (to, answer) = futures_channel::oneshot::channel();
         self.tell(Do::Busy(Box::new(move |t| drop(to.send(t)))));
         answer.await.ok().flatten()
+    }
+
+    /// Takes the shell there, or tells why not.
+    pub async fn go(&self, folder: PathBuf) -> Result<(), String> {
+        let (to, answer) = futures_channel::oneshot::channel();
+        self.typed(Do::Go(folder, Box::new(move |r| drop(to.send(r)))));
+        let ended = |_| Err("The terminal has ended".into());
+        answer.await.unwrap_or_else(ended)
+    }
+
+    /// Where the shell is.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.imp().screen.borrow().folder.clone()
     }
 
     fn listen(&self) {
