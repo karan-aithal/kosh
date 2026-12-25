@@ -9,12 +9,14 @@ const FFMPEG: &str = "/usr/bin/ffmpeg";
 const INSIDE: &str = "/ffmpeg";
 const FILE: &str = "/in";
 /// Read-only, and the same on every computer with this system.
-const LIBRARIES: [&str; 5] = [
+const LIBRARIES: [&str; 6] = [
     "/usr/lib",
     "/usr/lib64",
     "/lib",
     "/lib64",
     "/etc/ld.so.cache",
+    // Only links: Debian and Ubuntu choose some libraries with them.
+    "/etc/alternatives",
 ];
 /// Large films in the newest kinds need more than a document.
 const MEMORY: u64 = 3 << 30;

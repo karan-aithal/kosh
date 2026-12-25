@@ -139,6 +139,8 @@ fn rate(read: &mut dyn FormatReader, track: &Track) -> Option<u64> {
     // They come in the order in which they are unpacked, so among the last some are missing.
     at.sort_by(f64::total_cmp);
     at.truncate(at.len().saturating_sub(8));
+    // Some programs move the very first a little.
+    let at = at.get(1..)?;
     let long = at.last()? - at.first()?;
     (at.len() > 1 && long > 0.0).then(|| ((at.len() - 1) as f64 / long * 1000.0) as u64)
 }

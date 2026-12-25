@@ -940,8 +940,8 @@ The panel and the quick view show length, dimensions, kinds of picture and sound
 - The picture is the last whole one before a tenth of the length, at most a minute in, because the first is often black. Videos that a telephone has turned are shown upright.
 - More endings count as music (aiff, aif, ape, wv, mka) and videos (ogv, 3gp, mts, m2ts, vob), also for sorting and filters.
 
-Tests in `worker/tests/media.rs`, which need `ffmpeg` to make their files: five kinds of video with two pictures each, points that are not square, tags and covers of MP3, FLAC and M4A, 72 damaged files, cancel. `worker/tests/sandbox.rs` tries its attacks against the wider lock too. Tried in a sandboxed window with demo files.
+Tests in `worker/tests/media.rs`, which need `ffmpeg` to make their files: five kinds of video with two pictures each, points that are not square, tags and covers of MP3, FLAC and M4A, 72 damaged files, cancel. They pass with `ffmpeg` 7.1 and with the 4.4 of Ubuntu 22.04, which needs `/etc/alternatives` in its box. `worker/tests/sandbox.rs` tries its attacks against the wider lock too. Tried in a sandboxed window with demo files.
 
 Not there: details of MPEG, FLV and WMV (only their picture), kinds of picture and sound in AVI, covers inside video files.
 
-Not tested: music and videos of the owner, films longer than 20 seconds or in 4K, H.265 and AV1 after the first try by hand, HDR (the colours will look pale), older `ffmpeg` than 7.1, a computer without `ffmpeg`, Orca, high contrast, Wayland. Speed was not measured.
+Not tested: music and videos of the owner, films longer than 20 seconds or in 4K, H.265 and AV1 after the first try by hand, HDR (the colours will look pale), a computer without `ffmpeg`, Orca, high contrast, Wayland. Speed was not measured.
