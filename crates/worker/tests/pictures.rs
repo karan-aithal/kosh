@@ -55,11 +55,7 @@ fn every_kind_is_unpacked_and_made_small() {
         let file = write(&two(200, 100), kind);
         for (side, size) in [(50, (50, 25)), (1000, (200, 100))] {
             let p = see(&file, side).unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));
-            assert_eq!(
-                (p.full, p.size, p.moving),
-                ((200, 100), size, false),
-                "{kind:?}"
-            );
+            assert_eq!((p.full, p.size, p.more), ((200, 100), size, 0), "{kind:?}");
             assert!(red(at(&p, 3, 3)) && blue(at(&p, size.0 - 3, 3)), "{kind:?}");
         }
     }

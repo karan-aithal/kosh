@@ -42,7 +42,7 @@ const FONTS: [&str; 5] = [
 ];
 /// Bytes in front of the points of a picture.
 #[doc(hidden)]
-pub const HEAD: usize = 17;
+pub const HEAD: usize = 20;
 /// The longest a file may take.
 pub const MOST_TIME: Duration = Duration::from_secs(20);
 
@@ -150,10 +150,18 @@ pub struct Picture {
     /// Width and height in the file, and of this one.
     pub full: (u32, u32),
     pub size: (u32, u32),
-    /// There are more pictures in it, of an animation.
-    pub moving: bool,
+    /// Not 0 if it is the first of an animation. Of a PDF file, how many pages it has.
+    pub more: u32,
     /// Four bytes for each point: red, green, blue, and how solid it is.
     pub points: Vec<u8>,
+}
+
+/// What `picture` and `page` read.
+#[doc(hidden)]
+pub fn answer(full: (u32, u32), size: (u32, u32), more: u32, points: &[u8]) -> Answer {
+    let head = [full.0, full.1, size.0, size.1, more];
+    let head = head.iter().flat_map(|n| n.to_le_bytes());
+    Ok((head.chain(points.iter().copied()).collect(), false))
 }
 
 /// Unpacks a picture. No side of what comes back is longer than `side`.
@@ -164,27 +172,54 @@ pub fn picture(
     side: u16,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Picture, Trouble> {
+    let font = FONTS.iter().map(Path::new).find(|f| f.is_file());
+    let files: Vec<_> = font.into_iter().map(|f| (f, FONT)).collect();
+    let job = ["picture".to_owned(), side.to_string()];
+    drawn(worker, &files, &job, file, side, cancel)
+}
+
+/// Draws one page of a PDF file, the first is 0. Also says how many there are.
+/// Otherwise like `picture`.
+pub fn page(
+    worker: &Path,
+    file: File,
+    which: u32,
+    side: u16,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Picture, u32), Trouble> {
+    let job = ["page".to_owned(), which.to_string(), side.to_string()];
+    let p = drawn(worker, &[], &job, file, side, cancel)?;
+    match p.more {
+        count if count > which => Ok((p, count)),
+        _ => Err(Trouble::Nonsense),
+    }
+}
+
+fn drawn(
+    worker: &Path,
+    files: &[(&Path, &str)],
+    job: &[String],
+    file: File,
+    side: u16,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Picture, Trouble> {
     if file.metadata().is_ok_and(|m| m.len() > MOST_INPUT) {
         return Err(Trouble::TooLarge);
     }
-    let job = ["picture".to_owned(), side.to_string()];
     let most = u32::from(side).pow(2).saturating_mul(4);
     let most = most.saturating_add(HEAD as u32);
-    let font = FONTS.iter().map(Path::new).find(|f| f.is_file());
-    let files: Vec<_> = font.into_iter().map(|f| (f, FONT)).collect();
-    let (mut points, _) = ask(worker, &files, &job, file, most, MOST_TIME, cancel)?;
-    let Some(head) = points.first_chunk::<HEAD>().copied() else {
+    let (mut points, _) = ask(worker, files, job, file, most, MOST_TIME, cancel)?;
+    let head = points.split_off(points.len().min(HEAD));
+    let head = std::mem::replace(&mut points, head);
+    let numbers: Vec<u32> = head
+        .as_chunks()
+        .0
+        .iter()
+        .map(|n| u32::from_le_bytes(*n))
+        .collect();
+    let [fw, fh, w, h, more] = numbers[..] else {
         return Err(Trouble::Nonsense);
     };
-    points.drain(..HEAD);
-    let [fw, fh, w, h] = std::array::from_fn(|i| {
-        u32::from_le_bytes([
-            head[4 * i],
-            head[4 * i + 1],
-            head[4 * i + 2],
-            head[4 * i + 3],
-        ])
-    });
     // Whoever draws it relies on this.
     let fits = |n: u32| (1..=u32::from(side)).contains(&n);
     let sane = fits(w) && fits(h) && points.len() as u64 == u64::from(w) * u64::from(h) * 4;
@@ -194,7 +229,7 @@ pub fn picture(
     Ok(Picture {
         full: (fw, fh),
         size: (w, h),
-        moving: head[16] == 1,
+        more,
         points,
     })
 }

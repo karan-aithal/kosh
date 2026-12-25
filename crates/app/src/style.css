@@ -142,3 +142,5 @@ list { background: @page; color: @ink; }
 .preview .dim-label { color: @dim; opacity: 1; }
 .preview > .content:first-child { margin-top: 10px; }
 .preview picture.clear { background: #8E8E93; }
+.preview .sheet { background: #FFFFFF; border: 1px solid @line; }
+.preview .sheet.bad { background: #C9C9CE; }

@@ -273,3 +273,50 @@ fn found_by_a_search() {
     );
     assert!(search::lines(&t.0.join("scan.pdf"), &q, 9, &go).is_err());
 }
+
+#[test]
+fn pages_are_drawn_or_refused() {
+    let t = Tmp::new("pages");
+    let path = t.0.join("a.pdf");
+    let see = |bytes: &[u8], which, side| {
+        fs::write(&path, bytes).unwrap();
+        let worker = PathBuf::from(env!("CARGO_BIN_EXE_worker"));
+        worker::page(&worker, File::open(&path).unwrap(), which, side, &|| false)
+    };
+    let good = pdf(&[Some("Hello"), Some(""), Some("third")]);
+    let dark = |p: &worker::Picture| p.points.chunks(4).filter(|p| p[0] < 100).count();
+    let (first, count) = see(&good, 0, 600).unwrap();
+    assert_eq!((first.full, first.size, count), ((300, 300), (600, 600), 3));
+    assert!(dark(&first) > 50, "letters, though the file brings no font");
+    assert_eq!(first.points[..4], [255; 4], "white paper");
+    assert_eq!(dark(&see(&good, 1, 600).unwrap().0), 0);
+    assert!(matches!(see(&good, 3, 600), Err(Trouble::Refused(_))));
+    assert!(see(b"%PDF-1.4 nothing", 0, 600).is_err());
+    assert!(see(b"", 0, 600).is_err());
+
+    // Sizes that are none, or enormous, or a line: never more than asked for.
+    for size in [
+        "0 0 0 0",
+        "0 0 1e30 1e30",
+        "0 0 999999 1",
+        "0 0 -5 1e-9",
+        "0 0 300 999999999",
+    ] {
+        let odd = String::from_utf8(pdf(&[Some("x")])).unwrap();
+        let odd = odd.replace("0 0 300 300", size);
+        if let Ok((p, _)) = see(odd.as_bytes(), 0, 100) {
+            assert!(p.size.0 <= 100 && p.size.1 <= 100, "{size}");
+        }
+    }
+    // Damage anywhere.
+    for i in 0..60_usize {
+        let mut bad = good.clone();
+        for at in (i * 7 % 41..bad.len()).step_by(41 + i * 20) {
+            bad[at] = bad[at].wrapping_mul(31).wrapping_add(i as u8 | 1);
+        }
+        match see(&bad, 0, 100) {
+            Ok(_) | Err(Trouble::Refused(_) | Trouble::Crashed) => {}
+            Err(e) => panic!("{i}: {e:?}"),
+        }
+    }
+}

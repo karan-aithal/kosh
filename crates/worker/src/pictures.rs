@@ -29,13 +29,12 @@ pub fn picture(file: Vec<u8>, side: u16, font: Option<Vec<u8>>) -> Answer {
     } else {
         draw(&file, side, font)?
     };
-    let mut out = vec![];
-    for n in [full.0, full.1, small.width(), small.height()] {
-        out.extend(n.to_le_bytes());
-    }
-    out.push(u8::from(moving(&file)));
-    out.extend(small.as_raw());
-    Ok((out, false))
+    worker::answer(
+        full,
+        small.dimensions(),
+        moving(&file).into(),
+        small.as_raw(),
+    )
 }
 
 type Two = ((u32, u32), RgbaImage);

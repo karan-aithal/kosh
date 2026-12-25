@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-04, PDF pages in the worker. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-06, archives. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -63,6 +63,7 @@
 | P4-14 | done, see "Sorting: Ollama (P4-14)" at the end. Not yet tried with a real Ollama |
 | P5-01, 02 | done, see "Preview: panel, quick view, text (P5-01, P5-02)" at the end; files on servers have no preview yet |
 | P5-03 | done, see "Preview: pictures (P5-03)" at the end; HEIC, AVIF and camera raw only as the desktop's small copy |
+| P5-04 | done, see "Preview: PDF pages (P5-04)" at the end; files over 50 MB have no preview |
 | P5-05 | the text is there, through the worker of P2-09, marked as text only; spreadsheets have no table |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -892,3 +893,18 @@ Not tested: the sandbox missing, high contrast, Orca, Wayland, network drives, m
 Tests (`worker/tests/pictures.rs`): every kind, turning, SVG with links to files and addresses, sizes that are a lie, nested and self-multiplying SVG, 96 damaged files. Tried in a sandboxed window with demo files, light and dark: the kinds above, 100 megapixels, see-through, damaged, no ending, unknown kind with and without the desktop's copy, and without bubblewrap, where only the message appears. 234 changes between 40 pictures: memory went from 243 to 250 MB, 244 MB after closing the panel, no worker left behind.
 
 Not tested: real photos of cameras and phones, colour profiles, CMYK, high contrast, Orca, Wayland, scaled screens. The grid still shows only the desktop's own small copies.
+
+## Preview: PDF pages (P5-04)
+
+`worker/src/pages.rs` draws one page with `hayro`, `worker::page` asks for it, `preview/pages.rs` shows the pages one below the other. Everything stays in the sandbox of P2-08, one start of the worker for each page.
+
+- Only pages that are seen or one screen away are drawn, one at a time, what is seen first. Those more than three screens away are forgotten. A page that is not there yet is taken to be as large as the first. At most 2,000 pages are offered.
+- "Show the text" changes to the text of before, which can be selected and is what a screen reader needs, and "Show the pages" back. If the first page can't be drawn, the text is tried, and its message shown if that fails too, as with a password.
+- Scripts, forms, links and attached files do nothing, the library only draws. It is all Rust, brings the 14 usual fonts (Foxit's, BSD licence) and starts no threads.
+- `hayro` 0.9.0 of November. `fearless_simd`, `pic-scale` and `rustc-hash` are held back in `Cargo.lock`, because the newer ones were younger than 14 days.
+
+The goal is the first page in 300 ms. A first look, not the measuring of the end: the worker took 9 ms for a page of text and 27 ms for a page with a picture of 6 megapixels, at the size of the panel, 37 and 62 ms at that of the quick view, without bubblewrap and the 80 ms of rest.
+
+Tests in `worker/tests/documents.rs`: letters, blank, page that is not there, sizes that are none or enormous, 60 damaged files. Tried in a sandboxed window with demo files, light and dark: 30 pages, scans, 400 pages of three sizes, a password, nonsense, the text and back. Scrolling through a quarter of the 400 pages took memory from 259 to 310 MB, 244 MB after closing the panel.
+
+Not tested: real PDF files of the owner, forms, Asian letters without a font in the file (they will be missing), high contrast, Orca, Wayland, scaled screens.

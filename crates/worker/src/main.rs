@@ -1,6 +1,7 @@
 //! Reads one file, given as its input, inside a sandbox. See the library beside it.
 mod documents;
 mod facts;
+mod pages;
 mod pictures;
 use std::process::ExitCode;
 
@@ -18,6 +19,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             worker::serve(most, facts::facts).into()
+        }
+        ["page", which, side] => {
+            let (Ok(which), Ok(side)) = (which.parse(), side.parse()) else {
+                return ExitCode::from(2);
+            };
+            worker::serve(worker::MOST_INPUT, |file| pages::page(file, which, side)).into()
         }
         ["picture", side] => {
             let Ok(side) = side.parse() else {

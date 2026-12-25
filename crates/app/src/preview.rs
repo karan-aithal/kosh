@@ -2,6 +2,7 @@
 //! Text is read here, a piece at a time. PDF and Office files are turned into text by the worker
 //! in its sandbox, never here, and so are pictures unpacked.
 mod colour;
+mod pages;
 mod text;
 
 use crate::{look, props, thumbs, App};
@@ -10,7 +11,7 @@ use std::{
     cell::{Cell, RefCell},
     fs,
     io::{self, Cursor},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -47,6 +48,8 @@ pub enum Aim {
 }
 
 enum Body {
+    /// The first page of a PDF file, and how many there are.
+    Pages(gdk::Texture, u32),
     Picture(Shot),
     Text(Box<Reader>, Piece),
     /// The text of a document, and whether some is missing.
@@ -72,8 +75,15 @@ struct Seen {
 }
 
 /// Reads what is to be shown. Blocks.
-/// Pictures come with no side longer than `side`.
-fn look_at(i: &Item, side: u16, stop: &AtomicBool) -> Seen {
+#[derive(Clone, Copy)]
+struct How {
+    /// Pictures come with no side longer than this.
+    side: u16,
+    /// The text of a PDF file, not its pages.
+    as_text: bool,
+}
+
+fn look_at(i: &Item, how: How, stop: &AtomicBool) -> Seen {
     let name = i.path.file_name().unwrap_or_default();
     let mut rows = vec![];
     let known = i.mtime > 0;
@@ -108,11 +118,14 @@ fn look_at(i: &Item, side: u16, stop: &AtomicBool) -> Seen {
         (_, Some(m)) if m.is_dir() => folder(&i.path).unwrap_or_else(no),
         // Opening one of these could set something off, or never end.
         (_, Some(m)) if !m.is_file() => Body::Not("This is not an ordinary file".into()),
-        _ => file(&i.path, &name.to_string_lossy(), side, stop).unwrap_or_else(no),
+        _ => file(&i.path, &name.to_string_lossy(), how, stop).unwrap_or_else(no),
     };
     if let Body::Picture(Shot { full, .. }) = &body {
         let full = full.map(|(w, h)| ("Dimensions", format!("{w} × {h}")));
         rows.splice(1..1, full);
+    }
+    if let Body::Pages(_, count) = &body {
+        rows.insert(1, ("Pages", crate::find::number((*count).into())));
     }
     if let Body::Text(r, _) = &body {
         if r.encoding != encoding_rs::UTF_8 {
@@ -149,7 +162,7 @@ fn folder(path: &Path) -> io::Result<Body> {
 
 /// By its name, or by how it starts.
 fn is_picture(path: &Path, file: &fs::File) -> bool {
-    use std::os::unix::{ffi::OsStrExt, fs::FileExt};
+    use std::os::unix::ffi::OsStrExt;
     let name = path.file_name().unwrap_or_default().as_bytes();
     let mut head = [0; 12];
     let n = file.read_at(&mut head, 0).unwrap_or(0);
@@ -167,25 +180,18 @@ fn picture(path: &Path, name: &str, file: fs::File, side: u16, stop: &AtomicBool
     match worker::picture(&worker, file, side, &|| stop.load(Relaxed)) {
         Ok(p) => {
             let clear = p.points.iter().skip(3).step_by(4).any(|a| *a < 255);
-            let (w, h) = p.size;
-            let kind = gdk::MemoryFormat::R8g8b8a8;
-            let points = glib::Bytes::from_owned(p.points);
-            // The worker's answer was checked: the points are as many as the size says.
-            let look = gdk::MemoryTexture::new(w as i32, h as i32, kind, &points, w as usize * 4);
             Body::Picture(Shot {
-                look: look.upcast(),
                 full: Some(p.full),
                 clear,
-                note: match p.moving {
+                note: match p.more > 0 {
                     true => "Only the first picture of an animation",
                     false => "",
                 },
+                look: texture(p),
             })
         }
         Err(worker::Trouble::Stopped) => Body::Not(String::new()),
-        Err(worker::Trouble::NoSandbox(why)) => Body::Not(format!(
-            "Preview unavailable: the safety sandbox isn't working ({why})"
-        )),
+        Err(worker::Trouble::NoSandbox(why)) => no_sandbox(&why),
         // Perhaps the desktop knows this kind.
         Err(why) => match thumbs::one(path, mtime) {
             Some(look) => Body::Picture(Shot {
@@ -199,22 +205,61 @@ fn picture(path: &Path, name: &str, file: fs::File, side: u16, stop: &AtomicBool
     }
 }
 
-fn file(path: &Path, name: &str, side: u16, stop: &AtomicBool) -> io::Result<Body> {
+fn no_sandbox(why: &str) -> Body {
+    Body::Not(format!(
+        "Preview unavailable: the safety sandbox isn't working ({why})"
+    ))
+}
+
+fn texture(p: worker::Picture) -> gdk::Texture {
+    let (w, h) = p.size;
+    let kind = gdk::MemoryFormat::R8g8b8a8;
+    let points = glib::Bytes::from_owned(p.points);
+    // The worker's answer was checked: the points are as many as the size says.
+    gdk::MemoryTexture::new(w as i32, h as i32, kind, &points, w as usize * 4).upcast()
+}
+
+/// Only ordinary files.
+fn open(path: &Path) -> io::Result<fs::File> {
     // Never waits, as opening a pipe would that was put there in this moment.
     let wait_not = rustix::fs::OFlags::NONBLOCK.bits() as i32;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(wait_not)
         .open(path)?;
-    let m = file.metadata()?;
-    if !m.is_file() {
-        return Ok(Body::Not("This is not an ordinary file".into()));
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("it is not an ordinary file")),
     }
+}
+
+/// By its name, or by how it starts.
+fn is_pdf(path: &Path, file: &fs::File) -> bool {
+    let mut head = [0; 5];
+    let named = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    named || file.read_exact_at(&mut head, 0).is_ok() && head == *b"%PDF-"
+}
+
+fn file(path: &Path, name: &str, how: How, stop: &AtomicBool) -> io::Result<Body> {
+    let mut file = open(path)?;
+    let m = file.metadata()?;
     if m.len() == 0 {
         return Ok(Body::Not("This file is empty".into()));
     }
     if is_picture(path, &file) {
-        return Ok(picture(path, name, file, side, stop));
+        return Ok(picture(path, name, file, how.side, stop));
+    }
+    if !how.as_text && is_pdf(path, &file) {
+        let worker = worker::beside().unwrap_or_default();
+        match worker::page(&worker, file, 0, how.side, &|| stop.load(Relaxed)) {
+            Ok((first, count)) => return Ok(Body::Pages(texture(first), count)),
+            Err(worker::Trouble::Stopped) => return Ok(Body::Not(String::new())),
+            Err(worker::Trouble::NoSandbox(why)) => return Ok(no_sandbox(&why)),
+            // Perhaps its text can be read, or what reads that knows better what is wrong.
+            Err(_) => file = open(path)?,
+        }
     }
     if search::is_document(path) {
         let worker = worker::beside().unwrap_or_default();
@@ -251,6 +296,11 @@ pub struct Preview {
     numbers: RefCell<Vec<u32>>,
     list: gtk::ListBox,
     picture: gtk::Picture,
+    pages: Rc<pages::Pages>,
+    /// The text of a PDF file is wanted, not its pages.
+    as_text: Cell<bool>,
+    /// It is one, so that the button changes between the two.
+    pdf: Cell<bool>,
     /// The longest side a picture may have here.
     side: u16,
     icon: gtk::Image,
@@ -362,6 +412,8 @@ impl Preview {
         stack.add_named(&scroll, Some("text"));
         stack.add_named(&names, Some("folder"));
         stack.add_named(&frame, Some("picture"));
+        let pages = pages::Pages::new();
+        stack.add_named(&pages.root, Some("pages"));
         root.append(&stack);
         let about = column();
         about.add_css_class("about");
@@ -406,6 +458,9 @@ impl Preview {
             numbers: RefCell::default(),
             list,
             picture,
+            pages,
+            as_text: Cell::default(),
+            pdf: Cell::default(),
             side: if close.is_some() { 800 } else { 2000 },
             icon,
             note,
@@ -453,6 +508,10 @@ impl Preview {
         let w = Rc::downgrade(self);
         self.other.connect_clicked(move |_| {
             if let Some(p) = w.upgrade() {
+                if p.pdf.get() {
+                    p.as_text.set(!p.as_text.get());
+                    return p.load(Duration::ZERO);
+                }
                 match p.at_end.get() {
                     true => p.load(Duration::ZERO),
                     false => p.show_end(),
@@ -470,7 +529,11 @@ impl Preview {
         };
         *self.aim.borrow_mut() = aim;
         // It has changed on the drive. Whoever is reading further down is not thrown back.
-        if same && self.scroll.vadjustment().value() > 0.0 {
+        if !same {
+            self.as_text.set(false);
+        }
+        let down = |s: &gtk::ScrolledWindow| s.vadjustment().value() > 0.0;
+        if same && (down(&self.scroll) || down(&self.pages.root)) {
             return self.fresh.set_visible(true);
         }
         self.load(REST);
@@ -517,10 +580,12 @@ impl Preview {
                 }
             });
             let (i, stopped) = (item.clone(), stop.clone());
-            let Some(side) = now().map(|p| p.side) else {
-                return;
-            };
-            let seen = gio::spawn_blocking(move || look_at(&i, side, &stopped)).await;
+            let how = now().map(|p| How {
+                side: p.side,
+                as_text: p.as_text.get(),
+            });
+            let Some(how) = how else { return };
+            let seen = gio::spawn_blocking(move || look_at(&i, how, &stopped)).await;
             // It is gone when it has run, and may only be taken away before.
             if glib::MainContext::default()
                 .find_source_by_id(&slow)
@@ -561,6 +626,7 @@ impl Preview {
         self.reader.take();
         self.empty_text();
         self.picture.set_paintable(None::<&gdk::Texture>);
+        self.pages.close();
         self.part.set_visible(false);
         self.other.set_visible(false);
         self.note.set_text(&text);
@@ -585,19 +651,50 @@ impl Preview {
         self.fresh.set_visible(false);
         self.heading(&organizer::visible(raw), kind, &seen.rows);
         self.at_end.set(false);
+        self.pdf.set(false);
         let (reader, first, document) = match seen.body {
             Body::Not(why) => return self.say(why),
+            Body::Pages(first, count) => return self.fill_pages(i, &first, count as usize),
             Body::Picture(shot) => return self.fill_picture(&shot),
             Body::Folder(names, count, more) => return self.fill_folder(&names, count, more),
             Body::Text(r, p) => (r, p, None),
             Body::Document(r, p, cut) => (r, p, Some(cut)),
         };
         self.picture.set_paintable(None::<&gdk::Texture>);
+        self.pages.close();
         self.new_text(document.is_none(), &first);
         self.tell_part(&reader, document);
+        if document.is_some() && self.as_text.get() {
+            self.pdf.set(true);
+            self.other.set_label("Show the pages");
+            self.other.set_visible(true);
+        }
         *self.reader.borrow_mut() = Some(Arc::new(Mutex::new(*reader)));
         self.stack.set_visible_child_name("text");
         self.stay(false);
+    }
+
+    fn fill_pages(self: &Rc<Self>, i: &Item, first: &gdk::Texture, count: usize) {
+        self.say(String::new());
+        let w = Rc::downgrade(self);
+        self.pages.on_page.replace(Some(Box::new(move |n| {
+            let Some(p) = w.upgrade() else { return };
+            let number = crate::find::number;
+            let (n, all) = (number(n as u64), number(count as u64));
+            p.part.set_text(&match count > pages::MOST {
+                true => format!(
+                    "Page {n} of {all}. Only {} are shown",
+                    number(pages::MOST as u64)
+                ),
+                false => format!("Page {n} of {all}"),
+            });
+        })));
+        self.pages.open(i.path.clone(), self.side, first, count);
+        self.pdf.set(true);
+        self.part.set_visible(true);
+        self.other.set_label("Show the text");
+        self.other.set_visible(true);
+        self.stack.set_visible_child_name("pages");
     }
 
     fn fill_picture(&self, shot: &Shot) {
