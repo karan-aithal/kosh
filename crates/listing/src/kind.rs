@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::OnceLock};
 #[rustfmt::skip]
 const KINDS: &[(&str, &str, &str)] = &[
     ("Archive", "fm-archive-symbolic", "zip tar gz tgz bz2 xz zst 7z rar deb rpm jar"),
-    ("Audio", "fm-music-symbolic", "mp3 flac ogg oga opus wav m4a aac wma mid"),
+    ("Audio", "fm-music-symbolic", "mp3 flac ogg oga opus wav m4a aac wma mid aiff aif ape wv mka"),
     ("Data", "fm-database-symbolic", "json yaml yml toml xml csv tsv ini conf cfg env lock db sqlite sqlite3 parquet"),
     ("Disk image", "fm-disc-symbolic", "iso img qcow2 vdi vmdk"),
     ("Document", "fm-file-text-symbolic", "doc docx odt rtf epub pages tex"),
@@ -19,7 +19,7 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("Program", "fm-app-window-symbolic", "exe msi appimage bin so dll"),
     ("Source code", "fm-file-code-symbolic", "rs c h cc cpp hpp py js mjs ts tsx jsx go java kt rb php sh bash zsh pl lua swift cs sql css scss vue zig hs ex dart r"),
     ("Spreadsheet", "fm-sheet-symbolic", "xls xlsx ods numbers"),
-    ("Video", "fm-film-symbolic", "mp4 mkv webm avi mov m4v mpg mpeg wmv flv"),
+    ("Video", "fm-film-symbolic", "mp4 mkv webm avi mov m4v mpg mpeg wmv flv ogv 3gp mts m2ts vob"),
     ("Web page", "fm-globe-symbolic", "html htm xhtml mhtml"),
 ];
 const FILE: u8 = 5;

@@ -1,6 +1,6 @@
 //! What is in the selected file: a panel at the right, and a window of its own with Space.
 //! Text is read here, a piece at a time. PDF and Office files are turned into text by the worker
-//! in its sandbox, never here, and so are pictures unpacked.
+//! in its sandbox, never here, and so are pictures unpacked and videos looked at.
 mod colour;
 mod pages;
 mod text;
@@ -51,6 +51,8 @@ enum Body {
     /// The first page of a PDF file, and how many there are.
     Pages(gdk::Texture, u32),
     Picture(Shot),
+    /// Music or a video: what it says about itself, and its picture or why there is none.
+    Media(Box<worker::Media>, Box<Body>),
     Text(Box<Reader>, Piece),
     /// The text of a document, and whether some is missing.
     Document(Box<Reader>, Piece, bool),
@@ -113,7 +115,7 @@ fn look_at(i: &Item, how: How, stop: &AtomicBool) -> Seen {
         i.path.parent()
     };
     rows.push(("Where", remote::shown(above.unwrap_or(&i.path))));
-    let body = match (far, meta) {
+    let mut body = match (far, meta) {
         (true, _) => Body::Not("Files on a server have no preview yet".into()),
         // A link that leads nowhere has no facts of its own.
         (_, None) => Body::Not("This can't be read: it is gone, or a broken link".into()),
@@ -122,6 +124,10 @@ fn look_at(i: &Item, how: How, stop: &AtomicBool) -> Seen {
         (_, Some(m)) if !m.is_file() => Body::Not("This is not an ordinary file".into()),
         _ => file(&i.path, &name.to_string_lossy(), how, stop).unwrap_or_else(no),
     };
+    if let Body::Media(m, inside) = body {
+        rows.splice(1..1, about_media(&m));
+        body = *inside;
+    }
     if let Body::Picture(Shot { full, .. }) = &body {
         let full = full.map(|(w, h)| ("Dimensions", format!("{w} × {h}")));
         rows.splice(1..1, full);
@@ -212,6 +218,128 @@ fn picture(path: &Path, name: &str, file: fs::File, side: u16, stop: &AtomicBool
     }
 }
 
+fn about_media(m: &worker::Media) -> Vec<(&'static str, String)> {
+    let mut rows = vec![];
+    let mut add = |what, is: String| {
+        if !is.is_empty() {
+            rows.push((what, is));
+        }
+    };
+    add("Length", m.length.map(length).unwrap_or_default());
+    let size = m.size.map(|(w, h)| format!("{w} × {h}"));
+    add("Dimensions", size.unwrap_or_default());
+    // Usual are 23.976 and 25; more than one digit helps nobody.
+    let rate = m.rate.filter(|r| (1000..1_000_000).contains(r));
+    let rate = rate.map(|r| (f64::from(r) / 100.0).round() / 10.0);
+    let rate = rate.map(|r| format!("{r} frames/s"));
+    let some = |s: &str| Some(s.to_owned()).filter(|s| !s.is_empty());
+    let all = |parts: &[Option<String>]| {
+        let parts: Vec<_> = parts.iter().flatten().map(String::as_str).collect();
+        parts.join(", ")
+    };
+    add("Video", all(&[some(&m.video), rate]));
+    let channels = m.channels.map(|n| match n {
+        1 => "mono".into(),
+        2 => "stereo".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} channels"),
+    });
+    let hertz = m.hertz.map(|h| format!("{} kHz", f64::from(h) / 1000.0));
+    let bits = m.bits.map(|b| format!("{b} kbit/s"));
+    add("Sound", all(&[some(&m.sound), channels]));
+    // A line of its own: the panel is narrow.
+    add("Quality", all(&[hertz, bits]));
+    add("Title", m.title.clone());
+    add("Artist", m.artist.clone());
+    add("Album", m.album.clone());
+    add("Year", m.year.map(|y| y.to_string()).unwrap_or_default());
+    rows
+}
+
+/// As players show it: 4:05, or 1:02:03.
+fn length(ms: u64) -> String {
+    let s = ms.saturating_add(500) / 1000;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, m, s) => format!("{m}:{s:02}"),
+        (h, m, s) => format!("{h}:{m:02}:{s:02}"),
+    }
+}
+
+#[test]
+fn media_in_words() {
+    let of = [(0, "0:00"), (245_400, "4:05"), (3_723_000, "1:02:03")];
+    for (ms, want) in of {
+        assert_eq!(length(ms), want);
+    }
+    let m = worker::Media {
+        rate: Some(23_976),
+        video: "H.264".into(),
+        channels: Some(2),
+        hertz: Some(44_100),
+        ..Default::default()
+    };
+    let rows = about_media(&m);
+    let want = [
+        ("Video", "H.264, 24 frames/s"),
+        ("Sound", "stereo"),
+        ("Quality", "44.1 kHz"),
+    ];
+    assert_eq!(rows, want.map(|(a, b)| (a, b.to_owned())));
+}
+
+/// Music with the picture of its album, videos with one of their own. Nothing is played.
+fn media(name: &str, file: fs::File, film: bool, side: u16, stop: &AtomicBool) -> Body {
+    let stopped = || stop.load(Relaxed);
+    let worker = worker::beside().unwrap_or_default();
+    let read = match file.try_clone() {
+        Ok(f) => worker::media(&worker, f, side, &stopped),
+        Err(e) => return no(e),
+    };
+    // Without details there can still be a picture.
+    let (mut m, mut look) = match read {
+        Ok(read) => read,
+        Err(worker::Trouble::Stopped) => return Body::Not(String::new()),
+        Err(worker::Trouble::NoSandbox(why)) => return no_sandbox(&why),
+        Err(_) => Default::default(),
+    };
+    let mut why = "There is no picture of the album in this file".to_owned();
+    if film || m.size.is_some() {
+        // Not the very first: that is often black.
+        let at = (m.length.unwrap_or(0) / 10).min(60_000);
+        match worker::still::still(&worker, &file, at, side, &stopped) {
+            Ok(p) => {
+                // Telephones write that the picture has to be turned.
+                m.size = m.size.map(|(w, h)| match (w > h) == (p.size.0 > p.size.1) {
+                    true => (w, h),
+                    false => (h, w),
+                });
+                look = Some(p);
+            }
+            Err(worker::Trouble::Stopped) => return Body::Not(String::new()),
+            Err(_) if !worker::still::possible() => {
+                why = "To see a picture of videos, install “ffmpeg”".into();
+            }
+            Err(_) => why = format!("No picture could be made of “{name}”"),
+        }
+    } else if m == worker::Media::default() {
+        why = format!("“{name}” says nothing about itself, or is damaged");
+    }
+    let body = match look {
+        Some(p) => Body::Picture(Shot {
+            full: None,
+            clear: false,
+            note: match film {
+                true => "One picture of the video. Open it to play it",
+                false => "The picture of the album",
+            },
+            look: texture(p),
+        }),
+        None => Body::Not(why),
+    };
+    Body::Media(Box::new(m), Box::new(body))
+}
+
 fn no_sandbox(why: &str) -> Body {
     Body::Not(format!(
         "Preview unavailable: the safety sandbox isn't working ({why})"
@@ -274,6 +402,13 @@ fn file(path: &Path, name: &str, how: How, stop: &AtomicBool) -> io::Result<Body
     }
     if is_picture(path, &file) {
         return Ok(picture(path, name, file, how.side, stop));
+    }
+    let kind = {
+        use std::os::unix::ffi::OsStrExt;
+        listing::kind(path.file_name().unwrap_or_default().as_bytes(), false).0
+    };
+    if matches!(kind, "Audio" | "Video") {
+        return Ok(media(name, file, kind == "Video", how.side, stop));
     }
     if !how.as_text && is_pdf(path, &file) {
         let worker = worker::beside().unwrap_or_default();
@@ -683,6 +818,8 @@ impl Preview {
             Body::Not(why) => return self.say(why),
             Body::Pages(first, count) => return self.fill_pages(i, &first, count as usize),
             Body::Picture(shot) => return self.fill_picture(&shot),
+            // Taken apart where it was read.
+            Body::Media(..) => return self.say(String::new()),
             Body::Archive(_, 0, ..) => return self.say("This archive is empty".into()),
             Body::Folder(names, count, more) | Body::Archive(names, count, more, _) => {
                 return self.fill_folder(&names, count, more);

@@ -58,7 +58,9 @@ impl Place {
     }
     fn sh(&self, line: &str) {
         let mut sh = Command::new("sh");
-        let sh = sh.args(["-ec", line]).current_dir(&self.dir);
+        // Without it `7z` spoils names that are not English.
+        let sh = sh.args(["-ec", line]).env("LC_ALL", "C.UTF-8");
+        let sh = sh.current_dir(&self.dir);
         let out = sh.output().unwrap();
         let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
         assert!(out.status.success(), "{line}: {said}");

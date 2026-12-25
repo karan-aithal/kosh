@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-07, audio and video details. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-08, small text edits. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -66,6 +66,7 @@
 | P5-04 | done, see "Preview: PDF pages (P5-04)" at the end; files over 50 MB have no preview |
 | P5-05 | the text is there, through the worker of P2-09, marked as text only; spreadsheets have no table |
 | P5-06 | done, see "Archives (P5-06)" at the end; no passwords, no RAR, not on servers |
+| P5-07 | done, see "Preview: music and videos (P5-07)" at the end; pictures of videos need `ffmpeg` |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -928,3 +929,19 @@ Tests, all in a sandbox with demo files: `worker/tests/archives.rs` (every kind,
 Not there: passwords, RAR, a single file packed with gzip, archives on servers (copy them here first), dates of folders.
 
 Not tested: drives with FAT, exFAT or NTFS, a nearly full drive, a computer that goes off while extracting, archives of more than a few hundred MB, ZIP files with Deflate64, archives of the owner, Orca, high contrast, Wayland. Speed was not measured.
+
+## Preview: music and videos (P5-07)
+
+The panel and the quick view show length, dimensions, kinds of picture and sound, title, artist, album and year, with the cover of an album or one picture of a video. Nothing is played: opening the file starts the usual player.
+
+- Details: `worker/src/media.rs`, in the sandbox of P2-08 with its full lock. `lofty` for music, `symphonia` 0.6.1 (MPL-2.0, Rust, only the parts for MP4 and Matroska) for videos, the first lines of AVI files by hand. The frame rate is worked out from the first 40 pictures. Files may be of any length, only what is needed is read.
+- The picture of a video: `worker/src/still.rs`. The system's `/usr/bin/ffmpeg` makes it, if it is installed; without it the panel says so. A package should recommend it, not require it. The decoders in Rust are young and each knows one kind.
+- The box for `ffmpeg` is the same bubblewrap, plus the system's library folders and the one file, all read-only. The worker locks itself and then turns into `ffmpeg`. This lock, `lock_program`, is wider than the usual one: opening files and starting threads are allowed, and so is turning into another program, because that is how `ffmpeg` starts; in the box there is little else to turn into. No network, no further processes, 3 GB of memory, 10 seconds. The answer is a plain row of points with a strict check.
+- The picture is the last whole one before a tenth of the length, at most a minute in, because the first is often black. Videos that a telephone has turned are shown upright.
+- More endings count as music (aiff, aif, ape, wv, mka) and videos (ogv, 3gp, mts, m2ts, vob), also for sorting and filters.
+
+Tests in `worker/tests/media.rs`, which need `ffmpeg` to make their files: five kinds of video with two pictures each, points that are not square, tags and covers of MP3, FLAC and M4A, 72 damaged files, cancel. `worker/tests/sandbox.rs` tries its attacks against the wider lock too. Tried in a sandboxed window with demo files.
+
+Not there: details of MPEG, FLV and WMV (only their picture), kinds of picture and sound in AVI, covers inside video files.
+
+Not tested: music and videos of the owner, films longer than 20 seconds or in 4K, H.265 and AV1 after the first try by hand, HDR (the colours will look pale), older `ffmpeg` than 7.1, a computer without `ffmpeg`, Orca, high contrast, Wayland. Speed was not measured.

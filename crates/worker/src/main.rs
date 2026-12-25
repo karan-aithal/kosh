@@ -2,6 +2,7 @@
 mod archives;
 mod documents;
 mod facts;
+mod media;
 mod pages;
 mod pictures;
 use std::process::ExitCode;
@@ -20,6 +21,21 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             worker::serve(most, facts::facts).into()
+        }
+        ["media", side] => {
+            let Ok(side) = side.parse() else {
+                return ExitCode::from(2);
+            };
+            worker::serve_open(worker::MOST_TIME.as_secs(), |file, out| {
+                media::media(file, side, out)
+            })
+            .into()
+        }
+        ["still", at, side] => {
+            let (Ok(at), Ok(side)) = (at.parse(), side.parse()) else {
+                return ExitCode::from(2);
+            };
+            worker::still::become_ffmpeg(at, side).into()
         }
         ["list", most, seconds] => {
             let (Ok(most), Ok(seconds)) = (most.parse(), seconds.parse()) else {

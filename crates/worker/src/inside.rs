@@ -6,10 +6,12 @@ use seccompiler::{
     SeccompFilter, SeccompRule,
 };
 use std::{
-    cell::Cell,
     collections::BTreeMap,
     io::{self, Read, Seek, SeekFrom, Write},
-    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
 };
 
 /// Bytes of memory. A document that unpacks to more ends the worker, not the computer.
@@ -43,7 +45,7 @@ pub fn serve_open(seconds: u64, job: impl FnOnce(Input, &mut dyn Write) -> io::R
     let input = Input {
         at: 0,
         len: facts.st_size as u64,
-        furthest: Rc::default(),
+        furthest: Arc::default(),
     };
     behind_lock(seconds, |out| job(input, out))
 }
@@ -91,16 +93,21 @@ pub fn frame(out: &mut dyn Write, kind: u8, parts: &[&[u8]]) -> io::Result<()> {
 }
 
 /// The file that is the input, to be read from any place.
+#[derive(Clone)]
 pub struct Input {
     at: u64,
     len: u64,
-    furthest: Rc<Cell<u64>>,
+    furthest: Arc<AtomicU64>,
 }
 
 impl Input {
     /// How far into the file anything was read, also after it was given away.
-    pub fn furthest(&self) -> Rc<Cell<u64>> {
+    pub fn furthest(&self) -> Arc<AtomicU64> {
         self.furthest.clone()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.len
     }
 }
 
@@ -108,7 +115,7 @@ impl Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = rustix::io::pread(io::stdin(), buf, self.at)?;
         self.at += n as u64;
-        self.furthest.set(self.furthest.get().max(self.at));
+        self.furthest.fetch_max(self.at, Relaxed);
         Ok(n)
     }
 }
@@ -157,12 +164,40 @@ pub fn lock(limits: &Limits) -> Result<(), Box<dyn std::error::Error>> {
         .handle_access(AccessFs::from_all(ABI::V1))?
         .create()?
         .restrict_self()?;
+    restrict(limits, first.into())?;
+    rustix::thread::set_no_new_privs(true)?;
+    apply_filter(&filter()?)?;
+    Ok(())
+}
+
+const FREE: [i64; 18] = [
+    libc::SYS_read,
+    libc::SYS_readv,
+    libc::SYS_pread64,
+    libc::SYS_write,
+    libc::SYS_writev,
+    libc::SYS_brk,
+    libc::SYS_munmap,
+    libc::SYS_mremap,
+    libc::SYS_madvise,
+    libc::SYS_futex,
+    libc::SYS_getrandom,
+    libc::SYS_clock_gettime,
+    libc::SYS_sigaltstack,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_rt_sigaction,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+];
+
+fn restrict(limits: &Limits, files: u64) -> io::Result<()> {
     for (what, most) in [
         (Resource::As, limits.memory),
         (Resource::Cpu, limits.seconds),
         (Resource::Core, 0),
         (Resource::Fsize, 0),
-        (Resource::Nofile, first.into()),
+        (Resource::Nofile, files),
     ] {
         let most = Some(most);
         setrlimit(
@@ -173,35 +208,74 @@ pub fn lock(limits: &Limits) -> Result<(), Box<dyn std::error::Error>> {
             },
         )?;
     }
+    Ok(())
+}
+
+/// For a program of the system that takes the place of this one. It has to open the libraries it
+/// is made of and to start threads, so this lock is wider than that of `lock`: what there is to
+/// open is up to bubblewrap. No network, no other processes, nothing about the kernel. What it
+/// may not do fails, as on an old kernel, and does not end it: other versions ask for other things.
+pub fn lock_program(limits: &Limits) -> Result<(), Box<dyn std::error::Error>> {
+    close_from(3)?;
+    restrict(limits, 64)?;
     rustix::thread::set_no_new_privs(true)?;
-    apply_filter(&filter()?)?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = FREE.map(|c| (c, vec![])).into();
+    for call in [
+        libc::SYS_mmap,
+        libc::SYS_mprotect,
+        libc::SYS_execve,
+        libc::SYS_openat,
+        libc::SYS_close,
+        libc::SYS_fstat,
+        libc::SYS_newfstatat,
+        libc::SYS_statx,
+        libc::SYS_faccessat,
+        libc::SYS_readlinkat,
+        libc::SYS_lseek,
+        libc::SYS_fcntl,
+        libc::SYS_dup,
+        libc::SYS_ppoll,
+        libc::SYS_set_tid_address,
+        libc::SYS_set_robust_list,
+        libc::SYS_rseq,
+        libc::SYS_prlimit64,
+        libc::SYS_getrusage,
+        libc::SYS_sched_getaffinity,
+        libc::SYS_sched_yield,
+        libc::SYS_clock_nanosleep,
+        libc::SYS_getpid,
+        libc::SYS_gettid,
+        libc::SYS_uname,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_arch_prctl,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_access,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_poll,
+    ] {
+        rules.insert(call, vec![]);
+    }
+    // Threads, not processes. `clone3` can't be looked into; without it `clone` is used.
+    let thread = libc::CLONE_THREAD as u64;
+    let thread = SeccompCondition::new(
+        0,
+        SeccompCmpArgLen::Dword,
+        SeccompCmpOp::MaskedEq(thread),
+        thread,
+    )?;
+    rules.insert(libc::SYS_clone, vec![SeccompRule::new(vec![thread])?]);
+    let other = SeccompAction::Errno(libc::ENOSYS as u32);
+    let arch = std::env::consts::ARCH.try_into()?;
+    let filter: BpfProgram =
+        SeccompFilter::new(rules, other, SeccompAction::Allow, arch)?.try_into()?;
+    apply_filter(&filter)?;
     Ok(())
 }
 
 /// The calls that reading, computing and answering need. Any other ends the program at once.
 /// Closing a file is not among them.
 fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
-    let free = [
-        libc::SYS_read,
-        libc::SYS_readv,
-        libc::SYS_pread64,
-        libc::SYS_write,
-        libc::SYS_writev,
-        libc::SYS_brk,
-        libc::SYS_munmap,
-        libc::SYS_mremap,
-        libc::SYS_madvise,
-        libc::SYS_futex,
-        libc::SYS_getrandom,
-        libc::SYS_clock_gettime,
-        libc::SYS_sigaltstack,
-        libc::SYS_rt_sigreturn,
-        libc::SYS_rt_sigaction,
-        libc::SYS_rt_sigprocmask,
-        libc::SYS_exit,
-        libc::SYS_exit_group,
-    ];
-    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = free.map(|c| (c, vec![])).into();
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = FREE.map(|c| (c, vec![])).into();
     // Memory yes, but none that can be run as a program.
     for call in [libc::SYS_mmap, libc::SYS_mprotect] {
         let exec = SeccompCmpOp::MaskedEq(libc::PROT_EXEC as u64);

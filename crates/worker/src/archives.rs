@@ -2,9 +2,11 @@
 //! packed.
 use sevenz_rust2 as seven;
 use std::{
-    cell::Cell,
     io::{self, BufRead, BufReader, ErrorKind, Read, Seek, Write},
-    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use worker::{
@@ -343,7 +345,7 @@ pub fn list(input: Input, most: usize, seconds: u64) -> Answer {
 struct Send<'a> {
     out: &'a mut dyn Write,
     wanted: Wanted,
-    furthest: Rc<Cell<u64>>,
+    furthest: Arc<AtomicU64>,
     told: u64,
 }
 impl Send<'_> {
@@ -393,7 +395,7 @@ impl Taker for Send<'_> {
                 break;
             }
             frame(self.out, b'B', &[&buf[..n]])?;
-            let at = self.furthest.get();
+            let at = self.furthest.load(Relaxed);
             if at - self.told > 1 << 20 {
                 self.told = at;
                 frame(self.out, b'P', &[&at.to_le_bytes()])?;

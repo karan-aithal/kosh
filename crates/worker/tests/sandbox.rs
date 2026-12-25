@@ -52,6 +52,17 @@ fn probe(args: &[String]) -> u8 {
         print!("R\0\x01\0\0\0{}", u8::from(got));
         return 0;
     }
+    if args[0] == "program" {
+        // As `ffmpeg` is locked in: it needs more, but no network and no other programs.
+        let limits = worker::Limits {
+            memory: 1 << 30,
+            seconds: 5,
+            kept: 0,
+        };
+        worker::lock_program(&limits).unwrap();
+        print!("R\0\x01\0\0\0{}", u8::from(attack(what).unwrap()()));
+        return 0;
+    }
     if what == "raw" {
         // A worker that was taken over answers whatever it likes.
         let raw: Vec<u8> = args[2].split(',').map(|b| b.parse().unwrap()).collect();
@@ -173,6 +184,13 @@ fn tests(me: &Path, hello: &Path, dir: &Path) {
             Ok((b"0".to_vec(), false)),
             "{name}"
         );
+    }
+    // And with the wider lock, where threads are fine, and a look at the empty box.
+    for (name, _) in ATTACKS {
+        let fine = ["start a thread", "list /"].contains(name);
+        let want = if fine { b"1" } else { b"0" };
+        let got = run("program", &[name], second);
+        assert_eq!(got, Ok((want.to_vec(), false)), "{name}");
     }
     // Without any of it they work, so it is the sandbox that stops them.
     for name in [

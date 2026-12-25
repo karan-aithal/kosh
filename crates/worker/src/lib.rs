@@ -8,7 +8,10 @@
 //! The box and the lock are also used by the helper that suggests folders, see `classify`.
 pub mod archive;
 mod inside;
-pub use inside::{close_from, frame, lock, reply, serve, serve_open, Answer, Input, Limits};
+pub mod still;
+pub use inside::{
+    close_from, frame, lock, lock_program, reply, serve, serve_open, Answer, Input, Limits,
+};
 
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
@@ -209,7 +212,12 @@ fn drawn(
     }
     let most = u32::from(side).pow(2).saturating_mul(4);
     let most = most.saturating_add(HEAD as u32);
-    let (mut points, _) = ask(worker, files, job, file, most, MOST_TIME, cancel)?;
+    let (points, _) = ask(worker, files, job, file, most, MOST_TIME, cancel)?;
+    checked(points, side)
+}
+
+/// What a worker says is a picture.
+fn checked(mut points: Vec<u8>, side: u16) -> Result<Picture, Trouble> {
     let head = points.split_off(points.len().min(HEAD));
     let head = std::mem::replace(&mut points, head);
     let numbers: Vec<u32> = head
@@ -233,6 +241,79 @@ fn drawn(
         more,
         points,
     })
+}
+
+/// What music or a video says about itself. Written by strangers, like its file. Empty or `None`
+/// if it does not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Media {
+    /// In thousandths of a second.
+    pub length: Option<u64>,
+    /// Width and height.
+    pub size: Option<(u32, u32)>,
+    /// Pictures in a thousand seconds.
+    pub rate: Option<u32>,
+    /// The kinds of picture and sound.
+    pub video: String,
+    pub sound: String,
+    pub channels: Option<u32>,
+    pub hertz: Option<u32>,
+    /// Thousands of bits in a second.
+    pub bits: Option<u32>,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: Option<u16>,
+}
+
+/// Also gives the picture of the album, as `picture` does, if it has a good one.
+/// `file` has to be open for reading only, however long it is. Blocks.
+pub fn media(
+    worker: &Path,
+    file: File,
+    side: u16,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Media, Option<Picture>), Trouble> {
+    let job = ["media".to_owned(), side.to_string()];
+    let mut talk = Talk::start(worker, &[], &job, file, Some(MOST_TIME), cancel)?;
+    let (kind, lines) = talk.next(MOST_FACTS)?;
+    if kind != 0 {
+        return Err(Trouble::Nonsense);
+    }
+    let lines = String::from_utf8(lines).map_err(|_| Trouble::Nonsense)?;
+    let mut m = Media::default();
+    for line in lines.lines() {
+        let (what, is) = line.split_once(' ').ok_or(Trouble::Nonsense)?;
+        let number = || is.parse().ok();
+        match what {
+            "length" => m.length = is.parse().ok(),
+            "size" => {
+                let s = is.split_once(' ');
+                m.size = s.and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+            }
+            "rate" => m.rate = number(),
+            "video" => m.video = is.into(),
+            "sound" => m.sound = is.into(),
+            "channels" => m.channels = number(),
+            "hertz" => m.hertz = number(),
+            "bits" => m.bits = number(),
+            "title" => m.title = is.into(),
+            "artist" => m.artist = is.into(),
+            "album" => m.album = is.into(),
+            "year" => m.year = is.parse().ok(),
+            _ => return Err(Trouble::Nonsense),
+        }
+    }
+    let most = u32::from(side).pow(2).saturating_mul(4);
+    let most = most.saturating_add(HEAD as u32).max(inside::MOST_REASON);
+    // A cover that is damaged does not spoil the rest.
+    let cover = match talk.next(most) {
+        Ok((0, points)) => Some(checked(points, side)?),
+        Ok((2, _)) | Err(Trouble::Crashed) => None,
+        Ok(_) => return Err(Trouble::Nonsense),
+        Err(e) => return Err(e),
+    };
+    Ok((m, cover))
 }
 
 /// Where the program is when it was built or installed beside this one.
@@ -348,6 +429,19 @@ impl<'a> Talk<'a> {
                 }
             }
             self.more()?;
+        }
+    }
+
+    /// All that comes until it ends, if that is not more than `most`.
+    fn rest(mut self, most: usize) -> Result<Vec<u8>, Trouble> {
+        loop {
+            match self.more() {
+                Err(Trouble::Crashed) => return Ok(self.got.split_off(self.done)),
+                r => r?,
+            }
+            if self.got.len() > most {
+                return Err(Trouble::Nonsense);
+            }
         }
     }
 

@@ -31,6 +31,8 @@ lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "x
 flate2 = "1"
 bzip2 = "0.6"
 ruzstd = "0.9"
+# What is written at the front of a video. Nothing is decoded.
+symphonia = { version = "0.6.1", default-features = false, features = ["isomp4", "mkv"] }
 [dev-dependencies]
 ops = { path = "../ops" }
 organizer = { path = "../organizer" }
