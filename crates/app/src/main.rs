@@ -2,6 +2,7 @@
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
 mod archives;
+mod editor;
 mod edits;
 mod find;
 mod goto;
@@ -125,6 +126,7 @@ struct App {
     history: history::Shown,
     links: servers::Links,
     edits: edits::Edits,
+    editors: editor::Open,
     /// The file keys attached to each open list, so a changed key reaches all of them.
     file_keys: RefCell<Vec<(usize, glib::WeakRef<gtk::Shortcut>)>>,
 }
@@ -1932,6 +1934,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         owed: Cell::default(),
         links: Default::default(),
         edits: edits::Edits::new(sender),
+        editors: Default::default(),
         file_keys: RefCell::default(),
     });
     search::keep_lists(glib::user_cache_dir().join("filemanager-dev/names"));
@@ -2053,7 +2056,10 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         let a = state.clone();
         win.connect_close_request(move |_| {
             let _ = session::write(&session_file(), &a.session());
-            edits::may_close(&a)
+            match editor::may_close(&a) {
+                glib::Propagation::Proceed => edits::may_close(&a),
+                wait => wait,
+            }
         });
     }
     let a = state.clone();

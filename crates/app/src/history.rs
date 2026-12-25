@@ -42,6 +42,7 @@ fn words(p: &Past) -> (String, String) {
         "mkdir" => (format!("New folder {what}"), from),
         "new file" => (format!("New file {what}"), from),
         "link" => (format!("Made a link: {what}"), to),
+        "edit" => (format!("Changed the text of {what}"), from),
         "extract" => (format!("Extracted {what}"), format!("{to}/{}", name(&p.to))),
         "compress" => (format!("Compressed {what} into {}", name(&p.to)), to),
         "restore" => (format!("Restored {what} from the trash"), to),

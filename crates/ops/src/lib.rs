@@ -42,6 +42,7 @@ mod folders;
 mod part;
 mod perms;
 mod queue;
+mod save;
 mod sorting;
 mod store;
 mod tidy;
@@ -51,6 +52,7 @@ pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
 pub use perms::{change, count, my_uid, open_file, Change, Changed, Count};
 pub use queue::{run, Event, Kind, Queue, Status};
+pub use save::may_edit;
 pub use sorting::{Kept, KeptRule, Lesson, Sorting, LESSONS};
 use store::Store;
 pub use tidy::Tidied;
@@ -81,7 +83,7 @@ pub struct Report {
 pub struct Past {
     /// For `undo_group` and `redo_group`.
     pub group: i64,
-    /// copy, move, trash, delete, mkdir, new file, link, restore, sort, extract, compress.
+    /// copy, move, trash, delete, mkdir, new file, link, restore, sort, extract, compress, edit.
     pub kind: String,
     /// Unix time; `None` for entries from before this was kept.
     pub at: Option<i64>,
@@ -1082,7 +1084,7 @@ impl Ops {
                 _ if !clean
                     && matches!(
                         kind.as_str(),
-                        "copy" | "move" | "upload" | "extract" | "compress"
+                        "copy" | "move" | "upload" | "extract" | "compress" | "edit"
                     ) =>
                 {
                     "litter"
@@ -1693,7 +1695,7 @@ impl Ops {
             let (bdir, bname) = open_parent(&b)?;
             let mut back = None;
             match kind.as_str() {
-                "copy" | "new file" | "link" | "restore" | "extract" | "compress" => {
+                "copy" | "new file" | "link" | "restore" | "extract" | "compress" | "edit" => {
                     let abs = std::path::absolute(&b)?;
                     back = Some(trash::trash_at(&self.cfg, &bdir, &bname, &abs)?);
                 }

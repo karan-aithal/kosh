@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-08, small text edits. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-09, the terminal. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -67,6 +67,7 @@
 | P5-05 | the text is there, through the worker of P2-09, marked as text only; spreadsheets have no table |
 | P5-06 | done, see "Archives (P5-06)" at the end; no passwords, no RAR, not on servers |
 | P5-07 | done, see "Preview: music and videos (P5-07)" at the end; pictures of videos need `ffmpeg` |
+| P5-08 | done, see "Small text edits (P5-08)" at the end; up to 1 MB, not on servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -945,3 +946,20 @@ Tests in `worker/tests/media.rs`, which need `ffmpeg` to make their files: five 
 Not there: details of MPEG, FLV and WMV (only their picture), kinds of picture and sound in AVI, covers inside video files.
 
 Not tested: music and videos of the owner, films longer than 20 seconds or in 4K, H.265 and AV1 after the first try by hand, HDR (the colours will look pale), a computer without `ffmpeg`, Orca, high contrast, Wayland. Speed was not measured.
+
+## Small text edits (P5-08)
+
+"Edit" below a text in the panel, or F4, opens the file in a window of its own (`app/src/editor.rs`). Ctrl+S saves, Ctrl+W closes. A window of its own, because the panel follows the selection and would take the typed text away.
+
+- Saving (`ops/src/save.rs`): the new text is written completely beside the old, then the two change places in one step. The file is never missing and never half, but for a moment on drives that can't exchange two names.
+- If the file does not have the text any more that was read, nothing is saved, and "Read it again" is offered. That is looked at before and after the exchange, so also a program that writes in the last moment does not lose anything. The same text written again counts as unchanged.
+- The old text goes to the trash, one item for each save. Undo and the history have it as "Changed the text of".
+- Kept: rights, group, extended attributes, the way letters are stored (UTF-8, UTF-16, Windows-1252), the mark at the start, line ends of Windows. Links are followed, the link stays.
+- Refused, with the reason: more than 1 MB, no text, broken or invisible characters, lines over 10,000 letters, read-only files, files of other users, files with a second name (hard link), letters the old way of storing does not know.
+- Closing the window or the program asks if something is not saved.
+
+Tests: `ops/tests/saving.rs`, in the sandbox, with 1,500 saves against a program that replaces the same file all the time, and three in `editor.rs` for the ways of storing text. Tried in a sandboxed window: edit, save, a file changed by another program, undo, closing the window and the program.
+
+Not there: colours, line numbers and searching in the window, saving a copy under another name, files of servers (opening them in a program uploads on save).
+
+Not tested: drives that can't exchange names (FAT, some NTFS), a drive without a trash, a crash while saving, access lists, Orca, high contrast, Wayland. Unsaved text is lost if the program crashes.

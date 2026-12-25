@@ -103,6 +103,7 @@ pub const ACTIONS: &[Action] = &[
     act("terminal", "Open a terminal here", "<Shift><Control>j", true, crate::open::terminal),
     act("properties", "Properties", "<Alt>Return", true, crate::props::open),
     act("quick-view", "Look into the selected file", "space", true, crate::preview::quick),
+    act("edit", "Edit the text of a small file", "F4", true, crate::editor::open),
     act("menu", "Open the menu", "<Shift>F10", true, |a| a.with_pane(|p| a.popup_menu(p, None))),
     act("back", "Back", "<Alt>Left", false, |a| a.with_pane(|p| p.back())),
     act("forward", "Forward", "<Alt>Right", false, |a| a.with_pane(|p| p.forward())),

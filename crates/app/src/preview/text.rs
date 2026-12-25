@@ -49,7 +49,7 @@ pub struct Reader {
 }
 
 /// How the letters are stored. `None`: this is no text.
-fn guess(head: &[u8], all: bool) -> Option<&'static Encoding> {
+pub fn guess(head: &[u8], all: bool) -> Option<&'static Encoding> {
     if let Some((e, _)) = Encoding::for_bom(head) {
         return Some(e);
     }

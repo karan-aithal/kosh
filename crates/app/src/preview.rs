@@ -3,7 +3,7 @@
 //! in its sandbox, never here, and so are pictures unpacked and videos looked at.
 mod colour;
 mod pages;
-mod text;
+pub mod text;
 
 use crate::{look, props, thumbs, App};
 use gtk::{gdk, gio, glib, pango, prelude::*};
@@ -471,6 +471,8 @@ pub struct Preview {
     /// To the end of a long file, or back to its start.
     other: gtk::Button,
     fresh: gtk::Button,
+    /// For what the panel shows. The window of its own has another way to the action: F4.
+    edit: gtk::Button,
     name: gtk::Label,
     kind: gtk::Label,
     facts: gtk::Grid,
@@ -588,6 +590,9 @@ impl Preview {
         );
         row.append(&other);
         row.append(&fresh);
+        let edit = gtk::Button::with_label("Edit");
+        edit.set_action_name(Some("win.edit"));
+        row.append(&edit);
         let (name, kind) = (label(0.0), label(0.0));
         name.add_css_class("card-title");
         kind.add_css_class("small");
@@ -629,6 +634,7 @@ impl Preview {
             part,
             other,
             fresh,
+            edit,
             name,
             kind,
             facts,
@@ -791,6 +797,7 @@ impl Preview {
         self.pages.close();
         self.part.set_visible(false);
         self.other.set_visible(false);
+        self.edit.set_visible(false);
         self.note.set_text(&text);
         self.stack.set_visible_child_name("note");
     }
@@ -831,6 +838,10 @@ impl Preview {
         self.pages.close();
         self.new_text(document.is_none(), &first);
         self.tell_part(&reader, document);
+        let small = reader.size <= crate::editor::MOST;
+        let here = self.root.root().and_downcast::<gtk::ApplicationWindow>();
+        let can = document.is_none() && small && here.is_some();
+        self.edit.set_visible(can);
         if document.is_some() && self.as_text.get() {
             self.pdf.set(true);
             self.other.set_label("Show the pages");

@@ -78,7 +78,7 @@ fn server(p: &Path) -> String {
 }
 
 /// Off the UI thread. A panic there is an error here.
-async fn away<T: Send + 'static>(
+pub async fn away<T: Send + 'static>(
     f: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     let r = gio::spawn_blocking(f).await;
@@ -285,7 +285,7 @@ enum Answer {
     Beside,
 }
 
-fn question(app: &App, title: &str, more: &str, choices: &[&str]) -> gtk::MessageDialog {
+pub fn question(app: &App, title: &str, more: &str, choices: &[&str]) -> gtk::MessageDialog {
     let win = app.win.application().and_then(|a| a.active_window());
     let d = gtk::MessageDialog::builder()
         .transient_for(win.as_ref().unwrap_or(app.win.upcast_ref()))
@@ -302,7 +302,7 @@ fn question(app: &App, title: &str, more: &str, choices: &[&str]) -> gtk::Messag
 }
 
 /// Which choice it was. Escape is the first.
-async fn chosen(d: gtk::MessageDialog) -> u16 {
+pub async fn chosen(d: gtk::MessageDialog) -> u16 {
     let r = d.run_future().await;
     d.destroy();
     match r {
