@@ -1,11 +1,11 @@
 //! The thread of one terminal.
-use crate::{filter, go, screen, At, Button, Do, Find, Key, Mods, Mouse, Move, Said, Start};
+use crate::{filter, go, screen, At, Button, Do, Find, Key, Line, Mods, Mouse, Move, Said, Start};
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
-    index::{Boundary, Column, Direction, Point, Side},
+    index::{self, Boundary, Column, Direction, Point, Side},
     selection::{Selection, SelectionType},
-    term::{search::RegexSearch, viewport_to_point, Config, Osc52, TermMode},
+    term::{cell::Flags, search::RegexSearch, viewport_to_point, Config, Osc52, TermMode},
     vte::ansi::{Processor, Rgb},
     Term,
 };
@@ -33,6 +33,9 @@ use std::{
 const TURN: usize = 64 * 1024;
 /// Answers to a program that does not read them are dropped from here on.
 const WAITING: usize = 1024 * 1024;
+
+/// A line is followed over this many rows, up and down.
+const ROWS: i32 = 20;
 
 /// What the terminal model has to say while it reads.
 #[derive(Clone, Default)]
@@ -380,6 +383,7 @@ impl Terminal {
             }
             Do::Copy(tell) => tell(self.term.selection_to_string().unwrap_or_default()),
             Do::Find(text, how, tell) => tell(self.find(&text, how)),
+            Do::Line(at, tell) => tell(self.line(at)),
             Do::Busy(tell) => tell(self.busy()),
             Do::Go(folder, tell) => tell(self.go(&folder)),
             Do::Next => self.ready = true,
@@ -450,6 +454,40 @@ impl Terminal {
             t.scroll_display(Scroll::Delta(rows / 2 - row));
         }
         true
+    }
+
+    /// The line at this place, with the rows it goes on over.
+    fn line(&self, at: At) -> Line {
+        let (g, clicked) = (self.term.grid(), self.point(at).0);
+        let last = g.last_column();
+        let goes_on = |l: i32| g[index::Line(l)][last].flags.contains(Flags::WRAPLINE);
+        let (mut from, mut to) = (clicked.line.0, clicked.line.0);
+        while clicked.line.0 - from < ROWS && from > g.topmost_line().0 && goes_on(from - 1) {
+            from -= 1;
+        }
+        while to - clicked.line.0 < ROWS && to < g.bottommost_line().0 && goes_on(to) {
+            to += 1;
+        }
+        let (mut text, mut place) = (String::new(), 0);
+        for l in from..=to {
+            for c in 0..=last.0 {
+                let here = Point::new(index::Line(l), Column(c));
+                let cell = &g[here];
+                let filler = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                if !cell.flags.intersects(filler) {
+                    if here <= clicked {
+                        place = text.len();
+                    }
+                    text.push(cell.c);
+                    text.extend(cell.zerowidth().unwrap_or_default());
+                }
+            }
+        }
+        Line {
+            text: text.trim_end().to_owned(),
+            at: place,
+            folder: self.folder(),
+        }
     }
 
     /// The name of the program in front, unless that is the shell itself.

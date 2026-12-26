@@ -156,6 +156,7 @@ const FIXED: &[(&str, &str)] = &[
     ("Filter by typing", "Any letter"),
     ("Close the filter", "Escape"),
     ("Copy or paste in the terminal", "Ctrl+Shift+C or V"),
+    ("Open a path or link in the terminal", "Ctrl+click"),
     ("Find in the terminal while typing in it", "Ctrl+Shift+F"),
     ("Hide the terminal while typing in it", "Ctrl+Shift+J"),
     ("Older lines of the terminal", "Shift+Page Up"),

@@ -517,6 +517,38 @@ fn the_last_words_stay_when_a_server_is_lost() {
 }
 
 #[test]
+fn a_line_is_read_over_its_rows() {
+    let mut w = Window::quiet();
+    let long = "x".repeat(79);
+    w.line(&format!(
+        "clear; echo '漢é one'; echo '{long}漢/{long}'; echo; echo done"
+    ));
+    w.wait("the end", |s| s.contains("\ndone"));
+    let line = |col, row| {
+        let (to, answer) = channel();
+        let right = false;
+        let tell = Box::new(move |l| drop(to.send(l)));
+        w.shell.send(Do::Line(At { col, row, right }, tell));
+        answer.recv_timeout(LONG).unwrap()
+    };
+    let l = line(1, 0);
+    assert_eq!((l.text.as_str(), l.at), ("漢é one", 0));
+    assert_eq!(l.folder.as_deref(), Some(Path::new("/usr")));
+    assert_eq!(line(4, 0).word(), "one");
+    assert_eq!(line(3, 0).word(), "");
+    assert_eq!(line(70, 0).word(), "");
+    // The wide letter does not fit at the end of the row and goes to the next.
+    for (col, row) in [(0, 1), (78, 1), (0, 2), (2, 2), (0, 3)] {
+        assert_eq!(
+            line(col, row).word(),
+            format!("{long}漢/{long}"),
+            "{col} {row}"
+        );
+    }
+    assert_eq!(line(500, 500).text, "");
+}
+
+#[test]
 fn older_lines_are_searched() {
     let mut w = Window::quiet();
     w.line("clear; echo 'A.b*c (<é漢>'; seq 300 | sed 's/^/no /'; echo axbc; echo; echo done");

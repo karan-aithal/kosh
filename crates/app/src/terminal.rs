@@ -1,6 +1,7 @@
 //! The terminals below the files. Each tab has its own, one or more, which go on while other
 //! tabs are shown.
 mod find;
+mod follow;
 mod view;
 
 use crate::{edits, look, pane::Pane, App};
@@ -328,7 +329,15 @@ fn add(app: &Rc<App>, pane: &Pane) {
             }
         }
     };
-    let view = View::new(begin, on_type, on_key, on_menu);
+    let on_open = {
+        let (this, weak, p) = (this.clone(), weak.clone(), Rc::downgrade(&pane.0));
+        move |at| {
+            if let (Some(v), Some(a), Some(p)) = (this.upgrade(), weak.upgrade(), p.upgrade()) {
+                glib::spawn_future_local(follow::open(a, Pane(p), v, at));
+            }
+        }
+    };
+    let view = View::new(begin, on_type, on_key, on_menu, on_open);
     this.set(Some(&view));
     view.set_far(is_far);
 

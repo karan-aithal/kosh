@@ -6,11 +6,13 @@
 mod filter;
 mod go;
 mod keys;
+mod link;
 mod run;
 mod screen;
 
 pub use go::start_in;
 pub use keys::{Button, Key, Mods, Mouse, Move};
+pub use link::Line;
 pub use screen::{Colour, Cursor, Palette, Run, Screen, Shape};
 
 use rustix::{event, fd::OwnedFd};
@@ -58,6 +60,8 @@ pub enum Do {
     /// Looks for a text, on the screen and in the lines above, marks it and shows it. Answers
     /// whether there is any.
     Find(String, Find, Tell<bool>),
+    /// The text around a place, to see what it names.
+    Line(At, Tell<Line>),
     /// The program that runs in the shell now. None if the shell waits for a command.
     Busy(Tell<Option<String>>),
     /// Takes the shell to a folder. Answers why not, if it can't: nothing was typed then.

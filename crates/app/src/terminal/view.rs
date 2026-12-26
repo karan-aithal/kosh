@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 use term::{
-    At, Button, Colour, Do, Find, Key, Mods, Mouse, Move, Palette, Run, Screen, Shape, Shell,
+    At, Button, Colour, Do, Find, Key, Line, Mods, Mouse, Move, Palette, Run, Screen, Shape, Shell,
 };
 
 /// Around the letters, in pixels.
@@ -52,6 +52,8 @@ mod imp {
         pub on_menu: RefCell<Option<super::OnMenu>>,
         /// Ctrl+Shift with a letter, F-keys and such that this panel uses itself.
         pub on_key: RefCell<Option<super::OnKey>>,
+        /// Clicked with Ctrl.
+        pub on_open: RefCell<Option<super::OnOpen>>,
         /// Something was typed.
         pub on_type: RefCell<Option<Box<dyn Fn()>>>,
     }
@@ -102,6 +104,7 @@ mod imp {
 }
 
 type OnMenu = Box<dyn Fn(f64, f64)>;
+type OnOpen = Box<dyn Fn(At)>;
 /// Gives back whether it used the key.
 type OnKey = Box<dyn Fn(gdk::Key, Mods) -> bool>;
 
@@ -116,6 +119,7 @@ impl View {
         on_type: impl Fn() + 'static,
         on_key: impl Fn(gdk::Key, Mods) -> bool + 'static,
         on_menu: impl Fn(f64, f64) + 'static,
+        on_open: impl Fn(At) + 'static,
     ) -> Self {
         let v: Self = glib::Object::builder()
             .property("focusable", true)
@@ -128,6 +132,7 @@ impl View {
         *i.on_type.borrow_mut() = Some(Box::new(on_type));
         *i.on_key.borrow_mut() = Some(Box::new(on_key));
         *i.on_menu.borrow_mut() = Some(Box::new(on_menu));
+        *i.on_open.borrow_mut() = Some(Box::new(on_open));
         crate::look::spoken(&v, "Terminal");
         v
     }
@@ -401,6 +406,13 @@ impl View {
         answer.await.unwrap_or_default()
     }
 
+    /// The text around a place.
+    pub async fn line(&self, at: At) -> Line {
+        let (to, answer) = futures_channel::oneshot::channel();
+        self.tell(Do::Line(at, Box::new(move |l| drop(to.send(l)))));
+        answer.await.unwrap_or_default()
+    }
+
     /// The program that runs in it, if it is not the shell waiting for a command.
     pub async fn busy(&self) -> Option<String> {
         let (to, answer) = futures_channel::oneshot::channel();
@@ -484,6 +496,8 @@ impl View {
                 return;
             }
             match button {
+                // Opens what is there, once the button is up again.
+                Button::Left if mods.ctrl => v.imp().held.set(None),
                 Button::Left => {
                     let clicks = (n.max(1) as u32 - 1) % 3 + 1;
                     let at = v.at(x, y);
@@ -494,6 +508,17 @@ impl View {
                     if let Some(f) = &*v.imp().on_menu.borrow() {
                         f(x, y);
                     }
+                }
+            }
+        });
+        let v = self.downgrade();
+        click.connect_released(move |g, n, x, y| {
+            let Some(v) = v.upgrade() else { return };
+            let mods = held(g.current_event_state());
+            let mine = mods.shift || !v.imp().screen.borrow().mouse;
+            if (g.current_button(), n) == (1, 1) && mods.ctrl && mine {
+                if let Some(f) = &*v.imp().on_open.borrow() {
+                    f(v.at(x, y));
                 }
             }
         });

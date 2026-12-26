@@ -3,14 +3,55 @@
 //! built here, and the terminal gets its folder as working directory, not as text.
 use crate::{look, pane::Pane, App};
 use gtk::{gio, glib, prelude::*};
-use std::{ffi::OsStr, path::PathBuf, rc::Rc};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 /// Beyond this it is more likely a slip than a wish.
 const MOST: usize = 20;
 
-/// The content type, or `None` for a folder. Links are followed.
-fn kind_of(p: &PathBuf) -> Result<Option<String>, String> {
-    let what = "standard::type,standard::content-type";
+/// What a file is, as far as opening it goes.
+struct Kind {
+    /// The content type.
+    name: String,
+    /// The system would start it: it is a program or a script, and marked as one.
+    runs: bool,
+}
+
+/// Other programs start what these say, whether they are marked as programs or not.
+const STARTERS: [&str; 10] = [
+    DESKTOP,
+    "application/x-ms-dos-executable",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-msdownload",
+    "application/x-msi",
+    "application/x-ms-shortcut",
+    "application/x-bat",
+    "application/x-java-archive",
+    "application/java-archive",
+    "application/x-java-jnlp-file",
+];
+const DESKTOP: &str = "application/x-desktop";
+
+impl Kind {
+    fn new(name: String, marked: bool) -> Self {
+        let own = ["application/x-sharedlib", "application/x-pie-executable"];
+        let program = own.contains(&name.as_str())
+            || gio::content_type_is_a(&name, "application/x-executable");
+        let runs = marked && program;
+        Kind { name, runs }
+    }
+
+    fn asks(&self) -> bool {
+        self.runs || STARTERS.contains(&self.name.as_str())
+    }
+}
+
+/// `None` for a folder. Links are followed.
+fn kind_of(p: &PathBuf) -> Result<Option<Kind>, String> {
+    let what = "standard::type,standard::content-type,unix::mode";
     let name = p.file_name().unwrap_or_default().to_string_lossy();
     let info = gio::File::for_path(p)
         .query_info(what, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
@@ -20,13 +61,14 @@ fn kind_of(p: &PathBuf) -> Result<Option<String>, String> {
         return Err(format!("“{name}” is a link to something that is not there"));
     }
     Ok((info.file_type() != gio::FileType::Directory).then(|| {
-        info.content_type()
-            .map_or("application/octet-stream".into(), Into::into)
+        let name = info.content_type();
+        let name = name.map_or("application/octet-stream".into(), Into::into);
+        Kind::new(name, info.attribute_uint32("unix::mode") & 0o111 != 0)
     }))
 }
 
 /// Looks at the files off the UI thread: on a sleeping drive this can take seconds.
-async fn kinds(items: Vec<PathBuf>) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+async fn kinds(items: Vec<PathBuf>) -> Result<Vec<(PathBuf, Option<Kind>)>, String> {
     let look = move || {
         let all = items.into_iter().map(|p| Ok((kind_of(&p)?, p)));
         all.map(|r| r.map(|(k, p)| (p, k))).collect()
@@ -72,6 +114,11 @@ pub async fn start(pane: Pane, items: Vec<PathBuf>) {
         }
         return;
     }
+    if let [(file, Some(kind))] = found.as_slice() {
+        if kind.asks() {
+            return ask(&pane, file.clone(), kind).await;
+        }
+    }
     // Files of one program are handed over together.
     let mut jobs: Vec<(gio::AppInfo, Vec<PathBuf>)> = Vec::new();
     let mut unknown = Vec::new();
@@ -79,8 +126,12 @@ pub async fn start(pane: Pane, items: Vec<PathBuf>) {
         let Some(kind) = kind else {
             return pane.message("Select one folder, or only files, to open");
         };
-        match gio::AppInfo::default_for_type(&kind, false) {
-            None => unknown.push((p, kind)),
+        if kind.asks() {
+            let name = organizer::visible(p.file_name().unwrap_or_default());
+            return pane.message(&format!("“{name}” is a program. Open it by itself"));
+        }
+        match gio::AppInfo::default_for_type(&kind.name, false) {
+            None => unknown.push((p, kind.name)),
             Some(a) => match jobs.iter_mut().find(|j| j.0.equal(&a)) {
                 Some(j) => j.1.push(p),
                 None => jobs.push((a, vec![p])),
@@ -94,6 +145,62 @@ pub async fn start(pane: Pane, items: Vec<PathBuf>) {
         // One question for one type; the others can be opened after it.
         let same = unknown.into_iter().filter(|u| u.1 == kind);
         choose(&pane, same.map(|u| u.0).collect(), &kind);
+    }
+}
+
+/// A program is started only if the user says so, and shown as text if they prefer that.
+async fn ask(pane: &Pane, file: PathBuf, kind: &Kind) {
+    let name = organizer::visible(file.file_name().unwrap_or_default());
+    let usual = gio::AppInfo::default_for_type(&kind.name, false);
+    let mut choices = vec!["Cancel".to_owned(), "Open as text".into()];
+    // A starter's own words say what is run, so it is not run from here.
+    if kind.runs {
+        choices.push("Run it".into());
+    } else if kind.name != DESKTOP {
+        choices.push(match &usual {
+            Some(a) => format!("Open with {}", a.name()),
+            None => "Choose a program…".into(),
+        });
+    }
+    let d = gtk::MessageDialog::builder()
+        .modal(true)
+        .message_type(gtk::MessageType::Question)
+        .text(format!("“{name}” is a program"))
+        .secondary_text(
+            "A program can do everything you can do: read, change and delete your files. \
+             Run it only if you trust where it comes from.",
+        )
+        .build();
+    d.set_transient_for(pane.0.root.root().and_downcast::<gtk::Window>().as_ref());
+    for (i, c) in choices.iter().enumerate() {
+        d.add_button(c, gtk::ResponseType::Other(i as u16));
+    }
+    d.set_default_response(gtk::ResponseType::Other(0));
+    let files = [file];
+    match crate::edits::chosen(d).await {
+        1 => match gio::AppInfo::default_for_type("text/plain", false) {
+            Some(a) => launch(pane, &a, &files),
+            None => choose(pane, files.into(), "text/plain"),
+        },
+        2 if kind.runs => run(pane, &files[0]),
+        2 => match usual {
+            Some(a) => launch(pane, &a, &files),
+            None => choose(pane, files.into(), &kind.name),
+        },
+        _ => {}
+    }
+}
+
+/// In its own folder and session, so it goes on when this window closes.
+fn run(pane: &Pane, file: &Path) {
+    use gio::SubprocessFlags as F;
+    let l = gio::SubprocessLauncher::new(F::STDOUT_SILENCE | F::STDERR_SILENCE);
+    if let Some(dir) = file.parent() {
+        l.set_cwd(dir);
+        l.setenv("PWD", dir, true);
+    }
+    if let Err(e) = l.spawn(&["setsid".as_ref(), "--".as_ref(), file.as_os_str()]) {
+        pane.message(&format!("Couldn't run it: {e}"));
     }
 }
 
@@ -115,8 +222,8 @@ pub async fn pick(pane: Pane, items: Vec<PathBuf>) {
     match kinds(items).await {
         Err(e) => pane.message(&e),
         Ok(found) => {
-            let first = found.first().and_then(|f| f.1.clone());
-            let kind = first.unwrap_or_else(|| "inode/directory".into());
+            let first = found.first().and_then(|f| f.1.as_ref());
+            let kind = first.map_or("inode/directory", |k| &k.name).to_owned();
             choose(&pane, found.into_iter().map(|f| f.0).collect(), &kind);
         }
     }
@@ -203,4 +310,30 @@ pub fn terminal(app: &Rc<App>) {
             pane.message(&format!("Couldn't open a terminal here: {e}"));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_asked_about() {
+        for (name, marked, asks) in [
+            ("application/x-executable", true, true),
+            ("application/x-pie-executable", true, true),
+            ("application/x-shellscript", true, true),
+            ("application/x-shellscript", false, false),
+            ("application/x-desktop", false, true),
+            ("application/x-ms-dos-executable", false, true),
+            // On some drives every file is marked as a program.
+            ("image/png", true, false),
+            ("text/plain", true, false),
+        ] {
+            assert_eq!(
+                Kind::new(name.into(), marked).asks(),
+                asks,
+                "{name} {marked}"
+            );
+        }
+    }
 }

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-14, Ctrl+click on paths in a terminal. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the gate of phase 5. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -73,6 +73,7 @@
 | P5-11 | done, see "Terminal and files together (P5-11)" at the end |
 | P5-12 | done, see "Terminals on servers (P5-12)" at the end |
 | P5-13 | done, see "Terminal (P5-09, P5-10)" and "Searching in the terminal (P5-13)" at the end |
+| P5-14 | done, see "Ctrl+click in the terminal (P5-14)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -982,7 +983,7 @@ Ctrl+J or the button in the header shows a terminal below the files, in the fold
 
 Tests: `term/tests/shell.rs`, ten with real shells, among them 3 MB of garbage, a flood stopped with Ctrl+C, and that closing ends the program; four for keys, mouse and the filter. Tried in a sandboxed window: `vim`, `htop`, `less`, wide letters, the emoji, marking, pasting, several terminals and tabs, all closing questions, light and dark. `vttest` 2.7, menus 1, 2 and 8 at 80 x 24: right, but for the pages for 132 columns, a width programs can't choose here. A `cat` of 100 MB went through while the list of files still reacted; the exact measurement belongs to the gate.
 
-Not there: Ctrl+click (P5-14), double-sized letters, blinking, pictures, a choice of font and size. Ctrl with a letter needs a keyboard layout with Latin letters. A screen reader hears only "Terminal": GTK 4.6 has no way to read its text out.
+Not there: double-sized letters, blinking, pictures, a choice of font and size. Ctrl with a letter needs a keyboard layout with Latin letters. A screen reader hears only "Terminal": GTK 4.6 has no way to read its text out.
 
 Not tested: input methods (Chinese, Japanese), touch pads, high contrast, Wayland, other shells than `bash` and `dash`, menus 3 to 7 of `vttest`.
 
@@ -1029,3 +1030,18 @@ Limits: only one place is marked at a time, and they are not counted. In a progr
 Tests: one in `term/tests/shell.rs`. Tried in a sandboxed window: both directions, more and less text, nothing found, the menu, and `less`.
 
 Not tested: speed with 10,000 very wide lines, Orca, high contrast.
+
+## Ctrl+click in the terminal (P5-14)
+
+Ctrl+click opens the file, the folder or the link under the pointer. In a program that uses the mouse it is Ctrl+Shift+click.
+
+- The terminal's thread only hands out the line, with the rows it goes on over (`Do::Line`). `term/src/link.rs` finds what was clicked: the longest text around the click that names something in the shell's folder, so names with blanks work, and `src/x.rs:12:5` opens `src/x.rs`. The drive is asked at most 256 times (twice as often if there are backslashes), not on the UI thread.
+- `https` and `http` links open at once, `file` links like paths. All others are shown in full and asked about first.
+- New for all ways to open a file, not only this one (`app/src/open.rs`): programs, and scripts marked as such, are asked about, with "Open as text" before "Run it". `.desktop` files are only shown as text. Files that another program would start (`.exe`, `.msi`, `.jar`, …) are asked about as well.
+- "Run it" starts the file in its own folder and session. What it writes is not shown.
+
+Limits: on servers only links work, because the shell's folder can't be seen from here. The line number is not used. Names with broken letters are not found, nor paths relative to a folder other than the shell's. There is no way to do it with the keyboard, and nothing shows beforehand what can be clicked. Ctrl with dragging no longer marks text.
+
+Tests: two in `term/src/link.rs`, one in `term/tests/shell.rs`, one in `app/src/open.rs`. Tried in a sandboxed window with a stand-in for all programs: names with blanks, a path with line numbers, a full path, folders, `https`, `smb` and `file` links, something that is not there, all three answers for a script, a `.desktop` file, a double click in the list, and a program that uses the mouse.
+
+Not tested: real browsers and editors, `.exe` and `.jar`, AppImages, a slow or sleeping drive, high contrast, Wayland.
