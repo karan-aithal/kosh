@@ -77,6 +77,7 @@
 | P6-01 | done, see "Renaming many items (P6-01)" at the end; not on servers, one folder at a time |
 | P6-02 | done, see "Duplicate files (P6-02)" at the end; not on servers |
 | P6-03 | done, see "Disk usage (P6-03)" at the end; not on servers |
+| P6-04 | done, see "Comparing two folders (P6-04)" at the end; not on servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1109,3 +1110,20 @@ Limits: after 3,000,000 items files are only counted for their folder, not liste
 Tests: four in `search/tests/usage.rs`: 600 random items where every folder equals `du -x`, hard links, unreadable and stopped, and `/usr/share` against `du -x`; one in `app/src/usage.rs`. Tried in a sandboxed window: total equal to `du`, opening, ticking, trashing a folder, undo, an unreadable folder, the trash, dark colours, 100,000 files.
 
 Not tested: turning disks, FAT and NTFS drives, btrfs, several drives inside each other, Orca, high contrast, Wayland. Speed is measured at the end.
+
+## Comparing two folders (P6-04)
+
+"Compare two folders" in the menu and among the commands. It takes two selected folders, or else those of the two panes. It changes nothing.
+
+- `search/src/compare.rs` goes through both folders together. Every item is the same, changed, only left, only right, or not compared, with the reason. Folders on both sides are not listed, only what is in them; a folder on one side is one row with its size and number of items.
+- By size and time: whole seconds, and up to two seconds apart if either side is FAT or exFAT. By contents: files of equal size are compared byte for byte, and the time does not matter. Links are the same if they point to the same place.
+- What can't be read, is on another drive, changed while it was read, or was not reached before stopping is "not compared" and never "the same". `Compared::partial()` says so for the one-way sync, which must not go on after that.
+- Left out: the trash of drives, `lost+found`, unfinished work of this program. Hidden files are compared.
+- Refused: a folder with itself, a folder with one inside it, `/proc`, `/sys`, `/dev`.
+- Enter or a double click shows an item in the window behind, in both panes if both have it.
+
+Limits: at most 1,000,000 rows. Names are compared exactly, so on a FAT drive `A.txt` and `a.txt` are two items. Permissions, owners and extended attributes are not compared. FAT drives written with another time zone show every time as changed; comparing by contents helps. A btrfs subvolume counts as another drive. The window does not notice later changes; "Compare again" does.
+
+Tests: five in `search/tests/compare.rs`: 900 random items against a plain comparison in both ways, the two seconds, folders on one side and mixed kinds, unreadable, stopped and full, and what is refused; one in `app/src/compare.rs`. Tried in a sandboxed window: two panes, two selected folders, both ways, stopping, an unreadable folder, going to an item, dark colours, 100,000 files.
+
+Not tested: real FAT, exFAT and NTFS drives (the two seconds only with a number set by the test), turning disks, btrfs, Orca, high contrast, Wayland. Speed is measured at the end.

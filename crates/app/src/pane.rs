@@ -364,6 +364,17 @@ impl Pane {
         dir.then(|| self.path_at(i))
     }
 
+    /// If exactly two folders are selected and nothing else.
+    pub fn two_folders(&self) -> Option<[PathBuf; 2]> {
+        let sel = self.0.sel.selection();
+        let list = self.0.model.list();
+        let folder = |k: u32| {
+            let i = sel.nth(k) as usize;
+            list.row(i).is_dir.then(|| self.path_at(i))
+        };
+        (sel.size() == 2).then(|| Some([folder(0)?, folder(1)?]))?
+    }
+
     /// The view chosen by the user: kept for this folder, or for this tab if it is columns.
     pub fn choose_view(&self, v: View) {
         let usual = self.0.usual_view.get();

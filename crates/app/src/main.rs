@@ -3,6 +3,7 @@
 mod address;
 mod archives;
 mod batch;
+mod compare;
 mod copies;
 mod editor;
 mod edits;
@@ -2180,7 +2181,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
             "sort-learned",
             "sort-model",
         ],
-        &["usage", "copies"],
+        &["usage", "copies", "compare"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

@@ -66,10 +66,10 @@ pub fn items(n: usize) -> String {
 
 /// One of a few, side by side.
 #[derive(Clone)]
-struct Choice(gtk::Box, Rc<Vec<gtk::ToggleButton>>);
+pub(crate) struct Choice(pub gtk::Box, pub Rc<Vec<gtk::ToggleButton>>);
 
 impl Choice {
-    fn new(what: &str, texts: &[&str], on: usize) -> Choice {
+    pub fn new(what: &str, texts: &[&str], on: usize) -> Choice {
         let all = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         all.add_css_class("choice");
         look::spoken(&all, what);
@@ -86,11 +86,11 @@ impl Choice {
         Choice(all, Rc::new(buttons))
     }
 
-    fn get(&self) -> usize {
+    pub fn get(&self) -> usize {
         self.1.iter().position(|b| b.is_active()).unwrap_or(0)
     }
 
-    fn changed(&self, f: &Rc<dyn Fn()>) {
+    pub fn changed(&self, f: &Rc<dyn Fn()>) {
         for b in &*self.1 {
             let f = f.clone();
             b.connect_toggled(move |b| {
