@@ -4,7 +4,9 @@ use std::{
     sync::mpsc::{channel, Receiver},
     time::{Duration, Instant},
 };
-use term::{At, Button, Colour, Do, Key, Mods, Mouse, Move, Palette, Said, Screen, Shell, Start};
+use term::{
+    At, Button, Colour, Do, Find, Key, Mods, Mouse, Move, Palette, Said, Screen, Shell, Start,
+};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -512,4 +514,51 @@ fn the_last_words_stay_when_a_server_is_lost() {
             assert_eq!(w.busy(), None);
         }
     }
+}
+
+#[test]
+fn older_lines_are_searched() {
+    let mut w = Window::quiet();
+    w.line("clear; echo 'A.b*c (<é漢>'; seq 300 | sed 's/^/no /'; echo axbc; echo; echo done");
+    w.wait("the end", |s| s.contains("\ndone"));
+    let find = |w: &mut Window, text: &str, how: Find| {
+        let (to, answer) = channel();
+        let tell = Box::new(move |f| {
+            let _ = to.send(f);
+        });
+        w.shell.send(Do::Find(text.into(), how, tell));
+        let found = answer.recv_timeout(LONG).unwrap();
+        let (to, answer) = channel();
+        w.shell.send(Do::Copy(Box::new(move |t| drop(to.send(t)))));
+        (found, answer.recv_timeout(LONG).unwrap())
+    };
+    let is = |t: &str| (true, t.to_owned());
+    // A letter more stays at the same place, and then goes up.
+    assert_eq!(find(&mut w, "no 3", Find::Here), is("no 3"));
+    assert_eq!(find(&mut w, "no 30", Find::Here), is("no 30"));
+    assert_eq!(find(&mut w, "no 30", Find::Older), is("no 30"));
+    w.wait("line 30", |s| s.contains("no 30\nno 31"));
+    assert_eq!(find(&mut w, "no 30", Find::Newer), is("no 30"));
+    w.wait("line 300", |s| s.contains("no 300\n"));
+    // Round again from the other end.
+    assert_eq!(find(&mut w, "no 30", Find::Newer), is("no 30"));
+    w.wait("line 30", |s| s.contains("no 30\nno 31"));
+    // Signs mean themselves; capitals count if there are any.
+    assert_eq!(find(&mut w, "a.B*c", Find::Older), (false, String::new()));
+    assert_eq!(
+        find(&mut w, "a.b*c (<é漢>", Find::Older),
+        is("A.b*c (<é漢>")
+    );
+    for odd in [
+        "\\",
+        "[",
+        "((",
+        "a{9999999}",
+        "\n",
+        "漢漢",
+        &"x".repeat(9999),
+    ] {
+        assert!(!find(&mut w, odd, Find::Older).0, "{odd:.20}");
+    }
+    assert_eq!(find(&mut w, "", Find::Here), is(""));
 }

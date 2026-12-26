@@ -55,12 +55,24 @@ pub enum Do {
     MarkTo(At),
     /// The marked text, empty if there is none.
     Copy(Tell<String>),
+    /// Looks for a text, on the screen and in the lines above, marks it and shows it. Answers
+    /// whether there is any.
+    Find(String, Find, Tell<bool>),
     /// The program that runs in the shell now. None if the shell waits for a command.
     Busy(Tell<Option<String>>),
     /// Takes the shell to a folder. Answers why not, if it can't: nothing was typed then.
     Go(PathBuf, Tell<Result<(), String>>),
     /// The last picture was drawn: send the next as soon as something changes.
     Next,
+}
+
+/// Where to look first. After the last one it goes on from the other end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Find {
+    /// At what is marked, or before it: the text has changed. From the end if nothing is marked.
+    Here,
+    Older,
+    Newer,
 }
 
 /// A place on the screen. `right` is the right half of the cell.

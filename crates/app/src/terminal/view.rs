@@ -6,7 +6,9 @@ use std::{
     collections::HashMap,
     path::PathBuf,
 };
-use term::{At, Button, Colour, Do, Key, Mods, Mouse, Move, Palette, Run, Screen, Shape, Shell};
+use term::{
+    At, Button, Colour, Do, Find, Key, Mods, Mouse, Move, Palette, Run, Screen, Shape, Shell,
+};
 
 /// Around the letters, in pixels.
 const EDGE: f32 = 6.0;
@@ -383,6 +385,19 @@ impl View {
     pub async fn marked(&self) -> String {
         let (to, answer) = futures_channel::oneshot::channel();
         self.tell(Do::Copy(Box::new(move |t| drop(to.send(t)))));
+        answer.await.unwrap_or_default()
+    }
+
+    /// Whether there is any.
+    pub async fn find(&self, text: String, how: Find) -> bool {
+        let (to, answer) = futures_channel::oneshot::channel();
+        self.tell(Do::Find(
+            text,
+            how,
+            Box::new(move |f| {
+                let _ = to.send(f);
+            }),
+        ));
         answer.await.unwrap_or_default()
     }
 

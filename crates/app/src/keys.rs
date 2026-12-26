@@ -156,6 +156,7 @@ const FIXED: &[(&str, &str)] = &[
     ("Filter by typing", "Any letter"),
     ("Close the filter", "Escape"),
     ("Copy or paste in the terminal", "Ctrl+Shift+C or V"),
+    ("Find in the terminal while typing in it", "Ctrl+Shift+F"),
     ("Hide the terminal while typing in it", "Ctrl+Shift+J"),
     ("Older lines of the terminal", "Shift+Page Up"),
 ];
@@ -236,11 +237,13 @@ impl Keys {
     }
 }
 
-/// Keys that the window keeps while a terminal is typed into: F-keys, and Ctrl+Shift with a key.
+/// Keys that the window keeps while a terminal is typed into: F-keys, and Ctrl+Shift with a key,
+/// but for F, which searches in the terminal then.
 pub fn above_terminal(key: &str) -> bool {
     let both = Mods::CONTROL_MASK | Mods::SHIFT_MASK;
     gtk::accelerator_parse(key).is_some_and(|(key, mods)| {
-        (Key::F1.into_glib()..=Key::F35.into_glib()).contains(&key.into_glib()) || mods == both
+        (Key::F1.into_glib()..=Key::F35.into_glib()).contains(&key.into_glib())
+            || (mods == both && key != Key::f)
     })
 }
 

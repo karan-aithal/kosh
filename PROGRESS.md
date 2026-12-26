@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the rest of P5-13, searching the older lines of a terminal. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** P5-14, Ctrl+click on paths in a terminal. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -72,7 +72,7 @@
 | P5-10 | done, same place |
 | P5-11 | done, see "Terminal and files together (P5-11)" at the end |
 | P5-12 | done, see "Terminals on servers (P5-12)" at the end |
-| P5-13 | copy, the question before pasting lines and the cleaning of pastes are done; searching the older lines is not |
+| P5-13 | done, see "Terminal (P5-09, P5-10)" and "Searching in the terminal (P5-13)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -982,7 +982,7 @@ Ctrl+J or the button in the header shows a terminal below the files, in the fold
 
 Tests: `term/tests/shell.rs`, ten with real shells, among them 3 MB of garbage, a flood stopped with Ctrl+C, and that closing ends the program; four for keys, mouse and the filter. Tried in a sandboxed window: `vim`, `htop`, `less`, wide letters, the emoji, marking, pasting, several terminals and tabs, all closing questions, light and dark. `vttest` 2.7, menus 1, 2 and 8 at 80 x 24: right, but for the pages for 132 columns, a width programs can't choose here. A `cat` of 100 MB went through while the list of files still reacted; the exact measurement belongs to the gate.
 
-Not there: searching older lines (P5-13), Ctrl+click (P5-14), double-sized letters, blinking, pictures, a choice of font and size. Ctrl with a letter needs a keyboard layout with Latin letters. A screen reader hears only "Terminal": GTK 4.6 has no way to read its text out.
+Not there: Ctrl+click (P5-14), double-sized letters, blinking, pictures, a choice of font and size. Ctrl with a letter needs a keyboard layout with Latin letters. A screen reader hears only "Terminal": GTK 4.6 has no way to read its text out.
 
 Not tested: input methods (Chinese, Japanese), touch pads, high contrast, Wayland, other shells than `bash` and `dash`, menus 3 to 7 of `vttest`.
 
@@ -1016,3 +1016,16 @@ Limits: disconnecting in the server's window ends its terminals without a questi
 Tests: one in `remote/tests/connect.rs` with a real server and a folder named with quotes and `$(…)`: right folder, nothing runs, two terminals without a new question, both told when the connection goes; one in `term/tests/shell.rs` for the last words. Tried in a sandboxed window with a throwaway server: starting in a folder and in the own one, another size, the title, Ctrl+C, closing, `exit`, the server stopped and started again (two sign-ins counted, one for each connection), and a local terminal beside a folder of a server.
 
 Not tested: servers with `csh`, `fish`, Windows or forced commands; the limit of sessions; slow lines; servers behind another one.
+
+## Searching in the terminal (P5-13)
+
+Ctrl+Shift+F while typing in a terminal, or "Find…" in its menu, opens a line below it. Enter goes to older places, Shift+Enter to newer ones, and after the last one it goes on from the other end. Escape closes it.
+
+- The terminal's own thread searches (`Do::Find`), with the search of `alacritty_terminal`, so the window never waits. Every sign means itself; capitals count only if there are any in the text. Text that goes on in the next line is found.
+- What was found is marked like text marked with the mouse, so Ctrl+Shift+C copies it.
+
+Limits: only one place is marked at a time, and they are not counted. In a program that uses the whole screen only what is on the screen can be found; `less` and `vim` have their own search. Outside of the terminal Ctrl+Shift+F still searches inside files, also while the keyboard is in the search line itself.
+
+Tests: one in `term/tests/shell.rs`. Tried in a sandboxed window: both directions, more and less text, nothing found, the menu, and `less`.
+
+Not tested: speed with 10,000 very wide lines, Orca, high contrast.

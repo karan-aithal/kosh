@@ -1,11 +1,11 @@
 //! The thread of one terminal.
-use crate::{filter, go, screen, At, Button, Do, Key, Mods, Mouse, Move, Said, Start};
+use crate::{filter, go, screen, At, Button, Do, Find, Key, Mods, Mouse, Move, Said, Start};
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
-    index::{Column, Point, Side},
+    index::{Boundary, Column, Direction, Point, Side},
     selection::{Selection, SelectionType},
-    term::{viewport_to_point, Config, Osc52, TermMode},
+    term::{search::RegexSearch, viewport_to_point, Config, Osc52, TermMode},
     vte::ansi::{Processor, Rgb},
     Term,
 };
@@ -226,6 +226,19 @@ pub fn run(
     }
 }
 
+/// The text as a pattern in which nothing has a meaning of its own.
+fn as_it_is(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        // Before these two a backslash would give them one.
+        if c.is_ascii_punctuation() && c != '<' && c != '>' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Starts the shell in a terminal of its own.
 fn begin(start: &Start, size: Size) -> io::Result<(OwnedFd, Child)> {
     use pty::OpenptFlags as F;
@@ -366,6 +379,7 @@ impl Terminal {
                 }
             }
             Do::Copy(tell) => tell(self.term.selection_to_string().unwrap_or_default()),
+            Do::Find(text, how, tell) => tell(self.find(&text, how)),
             Do::Busy(tell) => tell(self.busy()),
             Do::Go(folder, tell) => tell(self.go(&folder)),
             Do::Next => self.ready = true,
@@ -401,6 +415,41 @@ impl Terminal {
             viewport_to_point(g.display_offset(), Point::new(row, col)),
             side,
         )
+    }
+
+    fn find(&mut self, text: &str, how: Find) -> bool {
+        let t = &self.term;
+        let marked = t.selection.as_ref().and_then(|s| s.to_range(t));
+        let last = Point::new(t.bottommost_line(), t.last_column());
+        let (from, way) = match (how, marked) {
+            (Find::Newer, Some(m)) => (m.end.add(t, Boundary::None, 1), Direction::Right),
+            (Find::Newer, None) => (last.add(t, Boundary::None, 1), Direction::Right),
+            (Find::Older, Some(m)) => (m.start.sub(t, Boundary::None, 1), Direction::Left),
+            (Find::Here, Some(m)) => (m.start, Direction::Left),
+            (_, None) => (last, Direction::Left),
+        };
+        self.changed = true;
+        self.term.selection = None;
+        if text.is_empty() {
+            return true;
+        }
+        let text: String = text.chars().take(200).collect();
+        let Ok(mut what) = RegexSearch::new(&as_it_is(&text)) else {
+            return false;
+        };
+        let t = &mut self.term;
+        let Some(m) = t.search_next(&mut what, from, way, Side::Left, None) else {
+            return false;
+        };
+        let mut s = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
+        s.update(*m.end(), Side::Right);
+        t.selection = Some(s);
+        let row = m.start().line.0 + t.grid().display_offset() as i32;
+        let rows = t.screen_lines() as i32;
+        if !(0..rows).contains(&row) {
+            t.scroll_display(Scroll::Delta(rows / 2 - row));
+        }
+        true
     }
 
     /// The name of the program in front, unless that is the shell itself.

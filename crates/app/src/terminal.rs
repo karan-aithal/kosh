@@ -1,5 +1,6 @@
 //! The terminals below the files. Each tab has its own, one or more, which go on while other
 //! tabs are shown.
+mod find;
 mod view;
 
 use crate::{edits, look, pane::Pane, App};
@@ -305,6 +306,7 @@ fn add(app: &Rc<App>, pane: &Pane) {
             match (key.to_lower(), m.ctrl && m.shift && !m.alt) {
                 (gdk::Key::c, true) => copy(&v),
                 (gdk::Key::v, true) => paste(&v, &v.clipboard()),
+                (gdk::Key::f, true) => find::open(&v),
                 (gdk::Key::j, true) => {
                     if let Some(a) = weak.upgrade() {
                         toggle(&a)
@@ -334,6 +336,9 @@ fn add(app: &Rc<App>, pane: &Pane) {
     let bar = gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(view.bar()));
     page.append(&view);
     page.append(&bar);
+    let whole = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    whole.append(&page);
+    whole.append(&find::bar(&view));
     let title = gtk::Label::builder()
         .label(&name)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -422,7 +427,7 @@ fn add(app: &Rc<App>, pane: &Pane) {
     });
 
     set.views.borrow_mut().push(view.clone());
-    let i = set.book.append_page(&page, Some(&label));
+    let i = set.book.append_page(&whole, Some(&label));
     set.shown.set(true);
     t.follow(pane);
     set.book.set_current_page(Some(i));
@@ -562,10 +567,12 @@ fn menu(view: &View, x: f64, y: f64) {
     let items = gio::Menu::new();
     items.append(Some("Copy"), Some("term.copy"));
     items.append(Some("Paste"), Some("term.paste"));
+    items.append(Some("Find…"), Some("term.find"));
     let acts = gio::SimpleActionGroup::new();
     for (name, act) in [
         ("copy", copy as fn(&View)),
         ("paste", |v| paste(v, &v.clipboard())),
+        ("find", find::open),
     ] {
         let (one, v) = (gio::SimpleAction::new(name, None), view.downgrade());
         one.connect_activate(move |_, _| {
