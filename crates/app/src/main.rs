@@ -34,6 +34,7 @@ mod share;
 mod sidebar;
 mod sides;
 mod sorting;
+mod spaces;
 mod suggest;
 mod sync;
 mod terminal;
@@ -96,6 +97,7 @@ struct App {
     /// The window of the Space key, while it is open.
     quick_view: RefCell<Option<preview::Quick>>,
     closed: RefCell<Vec<PathBuf>>,
+    spaces: spaces::Spaces,
     /// Messages, shown for a while over the lists.
     status: gtk::Label,
     said: Cell<u32>,
@@ -190,9 +192,11 @@ impl App {
         self.half().shown().or_else(|| self.halves[0].shown())
     }
 
+    /// Of the other workspaces too, if they are open.
     fn all_panes(&self) -> Vec<Pane> {
-        let all = self.halves.iter();
-        all.flat_map(|h| h.panes.borrow().clone()).collect()
+        let shown = self.halves.iter();
+        let shown = shown.flat_map(|h| h.panes.borrow().clone());
+        shown.chain(self.spaces.panes()).collect()
     }
 
     fn is_dual(&self) -> bool {
@@ -309,8 +313,11 @@ impl App {
         self.show_preview();
         self.terminals.follow(&p);
         // Only a new one: setting it again would cut off a message being read out.
-        let title = p.0.tab.text();
-        if self.win.title().as_ref() != Some(&title) {
+        let mut title = p.0.tab.text().to_string();
+        if let Some(name) = self.spaces.name() {
+            title += &format!(" – {name}");
+        }
+        if self.win.title().as_deref() != Some(&*title) {
             self.win.set_title(Some(&title));
         }
     }
@@ -1785,7 +1792,7 @@ impl App {
         }
     }
 
-    fn session(&self) -> Vec<u8> {
+    fn session(&self) -> session::Session {
         let mut tabs = vec![];
         for (half, h) in self.halves.iter().enumerate() {
             let front = h.book.current_page();
@@ -1797,24 +1804,26 @@ impl App {
                 });
             }
         }
-        session::encode(&session::Session {
+        session::Session {
             right: self.at.get() == 1,
             tabs,
-        })
+        }
     }
 
     /// Now and then too, because nothing tells the program that the computer shuts down.
     fn save_session_often(self: &Rc<Self>) {
         let app = Rc::downgrade(self);
-        let mut saved = vec![];
+        let mut saved = None;
         glib::timeout_add_seconds_local(20, move || {
             let Some(a) = app.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            let now = a.session();
+            let now = spaces::state(&a);
             if now != saved {
                 saved.clone_from(&now);
-                gio::spawn_blocking(move || session::write(&session_file(), &now));
+                if let Some((id, all)) = now {
+                    gio::spawn_blocking(move || spaces::keep(&id, &all));
+                }
             }
             glib::ControlFlow::Continue
         });
@@ -1845,10 +1854,6 @@ impl App {
         }
         self.at.set(usize::from(s.right && self.is_dual()));
     }
-}
-
-fn session_file() -> PathBuf {
-    data_dir().join("session")
 }
 
 fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
@@ -1958,6 +1963,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         preview_button,
         quick_view: RefCell::default(),
         closed: RefCell::default(),
+        spaces: Default::default(),
         status,
         said: Cell::new(0),
         card,
@@ -2089,20 +2095,11 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     add_actions(&state);
     state.apply_keys();
 
-    let mut before = match &arg {
-        None if !bench => session::decode(&std::fs::read(session_file()).unwrap_or_default()),
-        _ => session::Session::default(),
-    };
-    if !before.tabs.iter().any(|t| t.half == 0) {
-        before.tabs.push(session::Tab {
-            half: 0,
-            front: true,
-            place: pane::Place {
-                dir: arg.clone().unwrap_or_else(glib::home_dir),
-                ..Default::default()
-            },
-        });
-    }
+    let only = arg.clone().or_else(|| bench.then(glib::home_dir));
+    let before = state.spaces.start(only.as_deref());
+    let p = state.prefs.borrow().clone();
+    state.use_prefs(p);
+    state.side.fill(&state);
     let first = before.tabs[0].place.dir.clone();
     let mut start_note = [journal_problem.as_str(), note.as_str()].join("\n");
     if !notes.is_empty() {
@@ -2127,7 +2124,9 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         edits::load(&state);
         let a = state.clone();
         win.connect_close_request(move |_| {
-            let _ = session::write(&session_file(), &a.session());
+            if let Some((id, all)) = spaces::state(&a) {
+                let _ = spaces::keep(&id, &all);
+            }
             [terminal::may_close, editor::may_close, edits::may_close]
                 .iter()
                 .find_map(|ask| Some(ask(&a)).filter(|p| p.is_stop()))
@@ -2178,7 +2177,14 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
     for ids in [
         &["new-folder", "new-file"][..],
         &["undo", "redo", "history", "reopen-tab"],
-        &["hidden", "refresh", "goto", "jump", "trash-open"],
+        &[
+            "hidden",
+            "refresh",
+            "goto",
+            "jump",
+            "workspaces",
+            "trash-open",
+        ],
         &[
             "sort-review",
             "sort-folders",

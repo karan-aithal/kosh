@@ -161,6 +161,8 @@ terminal { font-family: monospace; font-size: 0.98em; color: @ink; background: @
 .copies { border: 1px solid @line; border-radius: 9px; }
 .copies listview { background: none; }
 .copies .card-title { padding-top: 6px; }
+.sidebar .shown label:first-child { font-weight: bold; }
+.sidebar .shown image { color: @accent; }
 .usage .arrow { min-width: 18px; min-height: 18px; padding: 0; border: none; box-shadow: none; background: none; color: @dim; }
 .usage .arrow image { -gtk-icon-size: 14px; }
 .usage .arrow.open image { -gtk-icon-transform: rotate(90deg); }

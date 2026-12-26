@@ -133,6 +133,7 @@ pub const ACTIONS: &[Action] = &[
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),
     act("goto", "Go to a file here or below", "<Control>p", false, crate::goto::open),
+    act("workspaces", "Workspaces: other tabs for other work", "<Shift><Control>w", false, crate::spaces::choose),
     act("new-tab", "New tab", "<Control>t", false, App::new_tab),
     act("close-tab", "Close tab", "<Control>w", false, |a| a.close_page(a.at.get(), a.half().book.current_page())),
     act("reopen-tab", "Reopen closed tab", "<Shift><Control>t", false, App::reopen_tab),

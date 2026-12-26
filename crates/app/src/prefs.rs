@@ -381,7 +381,7 @@ impl App {
             self.win.remove_css_class(old.row_class());
         }
         self.win.add_css_class(new.row_class());
-        look::set_theme(new.theme());
+        look::set_theme(self.spaces.theme(new.theme()));
         gtk::Window::set_default_icon_name(new.icon());
         if self.win.icon_name().as_deref() != Some(new.icon()) {
             self.win.set_icon_name(Some(new.icon()));

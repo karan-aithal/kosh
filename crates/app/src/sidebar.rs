@@ -1,5 +1,5 @@
 //! The list of places at the left: usual folders, bookmarks, and drives with free space and eject.
-use crate::{data_dir, look, saved, servers, share, App};
+use crate::{data_dir, look, saved, servers, share, spaces, App};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -15,6 +15,7 @@ pub enum Target {
     Search(Box<saved::Saved>),
     Server(remote::Address),
     AddServer,
+    Workspace(usize),
     Trash,
 }
 
@@ -164,6 +165,25 @@ impl Sidebar {
         row.append(&b);
     }
 
+    fn workspace(&self, app: &Rc<App>, i: usize, name: &str, more: &str, shown: bool) {
+        let (row, small) = self.row("fm-app-window-symbolic", name, Target::Workspace(i));
+        speak(&row, &format!("Workspace {name}, {more}"));
+        if shown {
+            row.add_css_class("shown");
+        }
+        small.set_text(more);
+        small.set_visible(true);
+        let b = look::button("fm-ellipsis-symbolic", &format!("Change {name}"), "");
+        b.set_valign(gtk::Align::Center);
+        let app = Rc::downgrade(app);
+        b.connect_clicked(move |_| {
+            if let Some(a) = app.upgrade() {
+                spaces::edit(&a, Some(i));
+            }
+        });
+        row.append(&b);
+    }
+
     fn server(&self, app: &Rc<App>, s: &servers::Server) {
         let (name, to) = (s.address.to_string(), s.address.clone());
         let (row, small) = self.row("fm-globe-symbolic", &name, Target::Server(to.clone()));
@@ -199,6 +219,13 @@ impl Sidebar {
             self.list.remove(&c);
         }
         self.targets.borrow_mut().clear();
+        let all = app.spaces.rows();
+        if all.len() > 1 {
+            self.heading("Workspaces");
+            for (i, name, more, shown) in all {
+                self.workspace(app, i, &name, &more, shown);
+            }
+        }
         self.heading("Bookmarks");
         self.row("fm-house-symbolic", "Home", Target::Path(glib::home_dir()));
         for (name, icon, dir) in [
@@ -325,6 +352,17 @@ impl Sidebar {
             Some(Target::AddServer) => {
                 servers::ask_add(app);
                 return app.sync(); // as above
+            }
+            Some(Target::Workspace(i)) => {
+                let i = *i;
+                glib::idle_add_local_once({
+                    let app = app.clone();
+                    move || {
+                        app.sync(); // as above
+                        spaces::go(&app, i);
+                    }
+                });
+                return;
             }
             Some(Target::Trash) => {
                 crate::trash::open(app);

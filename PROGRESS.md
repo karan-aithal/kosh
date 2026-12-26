@@ -79,6 +79,7 @@
 | P6-03 | done, see "Disk usage (P6-03)" at the end; not on servers |
 | P6-04 | done, see "Comparing two folders (P6-04)" at the end; not on servers |
 | P6-05 | done, see "One-way sync (P6-05)" at the end; not on servers |
+| P6-06 | done, see "Workspaces (P6-06)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -92,7 +93,8 @@ Owner's decision, 2026-12-23: the window follows these screenshots in layout, co
 | Servers in the sidebar and beside local files | phase 3 |
 | Terminal with search | phase 5 |
 | Batch rename, folder clean-up by size | phase 6 |
-| Tags, tab colours, pinned and linked tabs, workspaces | not in the spec, ask first |
+| Workspaces | P6-06 |
+| Tags, tab colours, pinned and linked tabs | not in the spec, ask first |
 
 ## Current phase: 1 (core browser) — IN PROGRESS, gate NOT passed
 
@@ -373,7 +375,7 @@ New window:
 - A tab in the background gets its scroll position when it is first shown.
 - Alt+1 to 9 now puts the focus in the list; before, a toolbar button had it and file keys did nothing.
 - Tried 2026-12-23 in a hidden window: closing, `kill -9`, both panes, missing folder, old session file.
-- Not kept: a whole selection, the columns view, hidden files shown for one tab only, window size. Two windows open at once overwrite each other's session, and starting with a folder on the command line replaces it.
+- Not kept: a whole selection, the columns view, hidden files shown for one tab only, window size. Two windows open at once overwrite each other's session. Since P6-06 the tabs are kept per workspace, and a window started with a folder no longer replaces them.
 - Not tried: a real shutdown, a folder on an unplugged drive or hanging server, grid view, very large folders.
 
 ## GitHub
@@ -1143,3 +1145,19 @@ Limits: no way to go past the 30 percent, and in a folder with few files one or 
 Tests: five in `ops/tests/sync.rs`: 60 rounds of random trees where the result is what the list said, undone and done again; what the list leaves alone; files, folders and links changed after the list was made; paths outside the folders; 30 rounds killed at random points and gone on with. One in `app/src/sync.rs`. Tried in a sandboxed window: both ticks, the result compared with `diff -r`, undo compared by checksums, the 30 percent, history, dark colours, 100,000 files with 22,400 steps.
 
 Not tested: real FAT, exFAT and NTFS drives, a full drive, a drive pulled out during a sync, right to left in the window, Orca, high contrast, Wayland. Speed is measured at the end.
+
+## Workspaces (P6-06)
+
+A workspace has a name, its own tabs in both panes and, if wanted, its own light or dark colours. Ctrl+Shift+W, the menu and the commands show the list, with "New workspace…" at its end. With more than one there is also a section on top of the sidebar, and the name is in the window title.
+
+- Switching asks nothing and stops nothing. The panes of the other workspaces stay in memory (`app/src/spaces.rs`), so jobs, terminals, scroll position and selection go on as they were.
+- Closing the window asks about programs running in the terminals of all workspaces, also those out of sight.
+- "…" in the sidebar renames, changes the colours or removes. Removing asks first, and again if a program is still running there; it closes the tabs and leaves files and folders alone. The one shown can't be removed.
+- Each is a file in `workspaces/` in the data folder, and `workspace` says which one was used last. It is saved at closing, when switching and, if something changed, every 20 seconds. The `session` file of earlier versions is read once and becomes "Main". A damaged file is left alone and not shown.
+- A window started with a folder is "This window": it is not kept and changes no saved tabs, unless it is given a name.
+
+Limits: every workspace opened once stays in memory until the program ends. Two windows with the same workspace overwrite each other's tabs, and one window learns of new workspaces of another only after a restart. While a workspace has its own colours, the colours in the settings change nothing there. Sidebar, preview, window size and bookmarks are the same for all.
+
+Tests: two in `app/src/spaces.rs`: files, odd names and damage, and which one comes first. Tried in a sandboxed window: a copy of 6,000 files and a terminal program going on through a switch, the copy compared with `diff -r`; making, renaming, colours, removing with a running program; closing with a program running out of sight; restart; a window for a folder; an old `session` file.
+
+Not tested: tabs of a server in a workspace out of sight, many workspaces, Orca, high contrast, Wayland. Memory is measured at the end.
