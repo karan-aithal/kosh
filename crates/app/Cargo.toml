@@ -24,6 +24,8 @@ zeroize = "1"
 toml_edit = "0.25"
 # Turns text of all kinds into UTF-8. Already there for the search inside files.
 encoding_rs = "0.8"
+# For renaming many items. Already there for the search.
+regex = "1"
 rustix = { workspace = true }
 [lints]
 workspace = true

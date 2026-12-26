@@ -6,7 +6,10 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, AtomicUsize},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize},
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -61,7 +64,12 @@ fn moves(root: &Path, groups: &[&str], to: &str) -> Vec<Vec<Move>> {
     all.collect()
 }
 
+/// A child has a copy of every open file until it runs its own program. With one of the journal's
+/// lock, the next to open it would take it for a second window and repair nothing.
+static STARTING: Mutex<()> = Mutex::new(());
+
 fn open(work: &Path) -> (Ops, Vec<String>) {
+    let _none = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = TrashCfg {
         home: work.join("trash"),
         uid: 1,
@@ -278,7 +286,10 @@ fn killing_at_random_points_loses_nothing() {
             c.env("TIDY_UNDO", "1");
         }
         let start = std::time::Instant::now();
-        let mut c = c.spawn().unwrap();
+        let mut c = {
+            let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+            c.spawn().unwrap()
+        };
         match kill {
             Some(d) => {
                 std::thread::sleep(d);

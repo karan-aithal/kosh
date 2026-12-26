@@ -109,9 +109,9 @@ list { background: @page; color: @ink; }
 .find { padding: 2px 10px 6px 10px; border-bottom: 1px solid @line; }
 .find button { min-height: 24px; padding: 1px 10px; border: none; box-shadow: none; background: none; color: @ink; font-weight: normal; }
 .find button:hover { background: alpha(@ink, 0.08); }
-.find .choice { background: alpha(@ink, 0.08); border-radius: 8px; padding: 2px; }
-.find .choice button { border-radius: 6px; }
-.find .choice button:checked { background: @page; font-weight: bold; }
+.find .choice, .batch .choice { background: alpha(@ink, 0.08); border-radius: 8px; padding: 2px; }
+.find .choice button, .batch .choice button { border-radius: 6px; }
+.find .choice button:checked, .batch .choice button:checked { background: @page; font-weight: bold; }
 .find button.chip { min-height: 20px; padding: 0 8px; border-radius: 10px; background: @tab; font-size: 0.88em; }
 .find button.chip image { color: @dim; -gtk-icon-size: 12px; }
 .lines { border-top: 1px solid @line; background: @page; }
@@ -149,3 +149,11 @@ list { background: @page; color: @ink; }
 .terminals button:checked { background: @picked; color: @accent; }
 terminal { font-family: monospace; font-size: 0.98em; color: @ink; background: @page; }
 .terminals scrollbar { background: none; border: none; }
+
+.batch .choice button { min-height: 24px; padding: 1px 8px; border: none; box-shadow: none; background: none; color: @ink; font-weight: normal; }
+.batch .step { background: @page; border: 1px solid @line; border-radius: 9px; padding: 10px; }
+.batch .step button.flat { min-width: 22px; min-height: 22px; padding: 0 2px; }
+.batch .step-number { min-width: 20px; min-height: 20px; border-radius: 10px; background: @tab; color: @accent; font-weight: bold; font-size: 0.85em; }
+.batch .heads { padding: 0 9px; }
+.batch .frame { border: 1px solid @line; border-radius: 9px; }
+.batch listview { background: none; }

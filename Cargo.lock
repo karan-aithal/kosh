@@ -109,6 +109,7 @@ dependencies = [
  "listing",
  "ops",
  "organizer",
+ "regex",
  "remote",
  "rustix",
  "search",

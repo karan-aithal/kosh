@@ -100,3 +100,42 @@ impl FileModel {
         self.items_changed(0, old, self.n_items());
     }
 }
+
+mod count {
+    use super::*;
+    #[derive(Default)]
+    pub struct Rows(pub std::cell::Cell<u32>);
+    #[glib::object_subclass]
+    impl ObjectSubclass for Rows {
+        const NAME: &'static str = "FmRows";
+        type Type = super::Rows;
+        type Interfaces = (gio::ListModel,);
+    }
+    impl ObjectImpl for Rows {}
+    impl ListModelImpl for Rows {
+        fn item_type(&self) -> glib::Type {
+            RowObject::static_type()
+        }
+        fn n_items(&self) -> u32 {
+            self.0.get()
+        }
+        fn item(&self, i: u32) -> Option<glib::Object> {
+            (i < self.0.get()).then(|| RowObject::new().upcast())
+        }
+    }
+}
+glib::wrapper! {
+    /// So many rows, without saying what is in them.
+    pub struct Rows(ObjectSubclass<count::Rows>) @implements gio::ListModel;
+}
+
+impl Rows {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+    /// Rows come and go at the end, so the list stays where it was.
+    pub fn set(&self, n: u32) {
+        let old = self.imp().0.replace(n);
+        self.items_changed(n.min(old), old.saturating_sub(n), n.saturating_sub(old));
+    }
+}

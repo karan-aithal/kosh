@@ -2,6 +2,7 @@
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
 mod archives;
+mod batch;
 mod editor;
 mod edits;
 mod find;
@@ -1375,7 +1376,10 @@ impl App {
         let Some(p) = self.current() else { return };
         let sel = p.selected();
         let [from] = sel.as_slice() else {
-            return self.say("Select exactly one item to rename");
+            return match sel.is_empty() {
+                true => self.say("Nothing is selected"),
+                false => batch::open(self, p.folder_of(&sel), sel),
+            };
         };
         let Some(name) = from.file_name().and_then(|n| n.to_str()) else {
             return self.say("That name is not valid UTF-8, so it cannot be edited here");

@@ -39,6 +39,7 @@ mod archive;
 mod edit;
 mod far;
 mod folders;
+mod names;
 mod part;
 mod perms;
 mod queue;
@@ -83,7 +84,7 @@ pub struct Report {
 pub struct Past {
     /// For `undo_group` and `redo_group`.
     pub group: i64,
-    /// copy, move, trash, delete, mkdir, new file, link, restore, sort, extract, compress, edit.
+    /// copy, move, trash, delete, mkdir, new file, link, restore, sort, rename, extract, compress, edit.
     pub kind: String,
     /// Unix time; `None` for entries from before this was kept.
     pub at: Option<i64>,
@@ -1012,11 +1013,12 @@ impl Ops {
 
     fn recover(&mut self) -> io::Result<Vec<String>> {
         let mut notes = self.settle_sorted(&["intent", "undoing", "redoing"])?;
+        notes.extend(self.settle_names()?);
         type Row = (i64, String, Vec<u8>, Vec<u8>, Option<Vec<u8>>, String);
         let rows: Vec<Row> = {
             let mut q = db(self.db.prepare(
                 "SELECT id,kind,a,b,stage,state FROM journal WHERE state IN ('intent','undoing','redoing')
-                 AND kind NOT IN ('sort','sort folder')",
+                 AND kind NOT IN ('sort','sort folder','rename','rename step')",
             ))?;
             let it = db(q.query_map([], |r| {
                 Ok((
@@ -1542,14 +1544,22 @@ impl Ops {
             [],
             |r| r.get(0),
         ))?;
+        if self.is_renaming(group)? {
+            return self.rename_again(group, Some(turn));
+        }
         let ids = self.rows_of(group, "done", "DESC")?;
         self.each(&ids, "Undone", |o, id| o.undo_one(id, turn))
     }
 
     /// Does an undone entry of the history again.
     pub fn redo_group(&mut self, group: i64) -> io::Result<String> {
-        let ids = self.rows_of(group, "undone", "ASC")?;
-        let r = self.each(&ids, "Done again", Self::redo_one);
+        let r = match self.is_renaming(group)? {
+            true => self.rename_again(group, None),
+            false => {
+                let ids = self.rows_of(group, "undone", "ASC")?;
+                self.each(&ids, "Done again", Self::redo_one)
+            }
+        };
         if r.is_err() {
             // The redo key should not stay stuck on it. The history still offers it.
             db(self
@@ -1610,10 +1620,10 @@ impl Ops {
         // million items, then drop old rows at the start.
         let mut q = db(self.db.prepare(
             "WITH g AS (
-               SELECT grp, MIN(CASE WHEN kind<>'sort folder' THEN id END) AS first,
-                      MAX(id) AS last, SUM(kind<>'sort folder') AS n,
+               SELECT grp, MIN(CASE WHEN kind NOT IN ('sort folder','rename step') THEN id END) AS first,
+                      MAX(id) AS last, SUM(kind NOT IN ('sort folder','rename step')) AS n,
                       SUM(state='done' AND sig IS NOT NULL) AS u, SUM(state='undone' AND (back IS NOT NULL
-                        OR kind IN ('move','trash','mkdir','sort'))) AS r
+                        OR kind IN ('move','trash','mkdir','sort','rename'))) AS r
                FROM journal WHERE state IN ('done','undone','final') AND grp IS NOT NULL
                GROUP BY grp ORDER BY last DESC LIMIT ?1)
              SELECT g.grp, j.kind, j.at, g.n, g.u>0, g.r>0, j.a, j.b

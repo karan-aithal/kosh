@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the gate of phase 5: damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the next tool of phase 6, which the owner chooses. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -74,6 +74,7 @@
 | P5-12 | done, see "Terminals on servers (P5-12)" at the end |
 | P5-13 | done, see "Terminal (P5-09, P5-10)" and "Searching in the terminal (P5-13)" at the end |
 | P5-14 | done, see "Ctrl+click in the terminal (P5-14)" at the end |
+| P6-01 | done, see "Renaming many items (P6-01)" at the end; not on servers, one folder at a time |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1058,3 +1059,20 @@ Not tested: real browsers and editors, `.exe` and `.jar`, AppImages, a slow or s
 Found and fixed: text with very long lines kept the window's thread busy for up to 2 s, and the next preview came up to 1.5 s late. Four pieces were read before the height of the first was known, and lines of 2,000 letters take GTK long. Now it reads on only once the height is known, and breaks lines at 500. The same files take 0.2 s at most, the next preview comes within 0.25 s.
 
 Not tested: damaged files on servers (they have no preview), Wayland, real files from the internet, fuzzing for hours.
+
+## Renaming many items (P6-01)
+
+F2 with several items selected opens a window with steps on the left and every current and new name on the right. With one item it is the small dialog as before.
+
+- Steps, in any order, each with a switch: replace text (also with a regular expression, `$1` for groups), insert text, number, date of the last change, change case, extension. The extension can be changed, added, removed, or put in lower or upper case, for all files or only those that end in certain ones. Replacing works on the name, the extension or both.
+- `app/src/batch/steps.rs` works out the names and never touches the drive. `tar.gz` counts as one extension, folders have none.
+- The button is off while new names are being worked out and while there is a problem: an empty or impossible name, one that is too long, two items with the same name, a name another item has. On FAT, exFAT, NTFS and drives read by a program of their own also what Windows does not allow, and names that differ only in capitals.
+- `ops::Ops::rename_many` does all or none. Each item waits until its new name is free, one of a circle goes to a name `.fm-rename-…` in between. All steps are in the journal before the first. If one fails, or after a crash at the next start, all get their old names back. Undo and redo are all or nothing as well, and refuse if a name is taken or an item was swapped for another.
+
+Limits: items of one folder only, and not on servers. Names with broken letters are left alone. The window does not notice files that come or go while it is open; the renaming itself checks again. A new name that differs only in capitals from the old name of another selected item is refused on drives that ignore capitals. Drives read by a program of their own get the rules of Windows even if they are not Windows drives. Left out: leaving out single items by a tick, writing single names by hand, sorting the list, kept sets of steps, the day a photo was taken.
+
+Tests: one in `ops/src/names.rs`, four in `ops/tests/names.rs` (circles, chains, failures half way, 400 files killed at 40 random points), five in `app/src/batch.rs` and `batch/steps.rs`, among them 400 rounds of random names and steps where the result is compared with the preview and undone. Tried in a sandboxed window: extensions, a pattern, a wrong pattern, name clashes, renaming, undo, dark colours, and 100,000 files.
+
+Also fixed: `tidy.rs`, about 1 run in 20, failed because a child process of another test held a copy of the journal's lock for a moment. Only the test was wrong.
+
+Not tested: real FAT, exFAT and NTFS drives, a full drive, Orca, high contrast, Wayland. Frame times with 100,000 files are for the end.
