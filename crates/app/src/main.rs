@@ -37,6 +37,7 @@ mod suggest;
 mod terminal;
 mod thumbs;
 mod trash;
+mod usage;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -2179,7 +2180,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
             "sort-learned",
             "sort-model",
         ],
-        &["copies"],
+        &["usage", "copies"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

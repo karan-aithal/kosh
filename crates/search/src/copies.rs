@@ -154,7 +154,7 @@ fn hash(
 }
 
 /// On a drive with a turning disk several readers only get in each other's way.
-fn readers((major, minor): (u32, u32)) -> usize {
+pub(crate) fn readers((major, minor): (u32, u32)) -> usize {
     let at = format!("/sys/dev/block/{major}:{minor}");
     // A partition has it one level up.
     let turns = ["queue/rotational", "../queue/rotational"]

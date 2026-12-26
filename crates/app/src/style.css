@@ -161,3 +161,11 @@ terminal { font-family: monospace; font-size: 0.98em; color: @ink; background: @
 .copies { border: 1px solid @line; border-radius: 9px; }
 .copies listview { background: none; }
 .copies .card-title { padding-top: 6px; }
+.usage .arrow { min-width: 18px; min-height: 18px; padding: 0; border: none; box-shadow: none; background: none; color: @dim; }
+.usage .arrow image { -gtk-icon-size: 14px; }
+.usage .arrow.open image { -gtk-icon-transform: rotate(90deg); }
+.usage .card-title { padding-top: 0; }
+.usage .dot { font-size: 0.7em; }
+.usage .c0 { color: @accent; } .usage .c1 { color: @teal; } .usage .c2 { color: @violet; }
+.usage .c3 { color: @orange; } .usage .c4 { color: @pink; } .usage .c5 { color: @dim; }
+.usage progressbar > trough > progress { background: currentColor; }

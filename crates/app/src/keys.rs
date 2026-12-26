@@ -126,6 +126,7 @@ pub const ACTIONS: &[Action] = &[
     act("sort-rules", "Rules for sorting", "", false, crate::rules::open),
     act("sort-learned", "What sorting has learned from you", "", false, crate::learned::open),
     act("sort-model", "Language model for sorting", "", false, crate::language::open),
+    act("usage", "Disk usage: what takes up room here", "", false, crate::usage::open),
     act("copies", "Find duplicate files here and below", "", false, crate::copies::open),
     act("history", "History: undo or redo earlier actions", "<Shift><Control>h", false, crate::history::open),
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),

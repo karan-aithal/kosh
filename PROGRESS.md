@@ -76,6 +76,7 @@
 | P5-14 | done, see "Ctrl+click in the terminal (P5-14)" at the end |
 | P6-01 | done, see "Renaming many items (P6-01)" at the end; not on servers, one folder at a time |
 | P6-02 | done, see "Duplicate files (P6-02)" at the end; not on servers |
+| P6-03 | done, see "Disk usage (P6-03)" at the end; not on servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1092,3 +1093,19 @@ Limits: at most 1,000,000 files are remembered. A folder with the same contents 
 Tests: three in `search/tests/copies.rs` (400 random files against a plain search, what is left alone, stopping), two in `ops/tests/twins.rs`, one in `app/src/copies.rs`. Tried in a sandboxed window: ticking by menu, mouse and keyboard, a file changed after it was found, undo, dark colours, 100,000 files in 25,000 groups.
 
 Not tested: turning disks, FAT and NTFS drives, a crash during the job (the queue's own crash tests cover trashing), Orca, high contrast, Wayland. Speed is measured at the end.
+
+## Disk usage (P6-03)
+
+"Disk usage: what takes up room here" in the menu and among the commands counts everything below the folder and shows it as a tree, the largest first, with a bar of the largest parts on top.
+
+- `search/src/usage.rs` counts as `du -x` does: allocated size, folders too, a file with several names (hard links) once, one drive only. Folders are opened without following links. On a turning disk one folder is read at a time.
+- If a place can't be read or the counting was stopped, the total says "At least", and says why. Other drives in the folder are mentioned.
+- Percentages are of the folder an item is in. "Only items of at least" hides smaller rows without counting again, and unticks them. A closed folder says how many ticked items are in it.
+- Ticked items go to the trash as a usual job with undo. What is in a ticked folder goes with it and counts once. The trash, folders it is in, and the program's own files can't be ticked. The window says that the room is free only once the trash is emptied, now also in the window for duplicates.
+- Keys: Right and Left open and close a folder, Space ticks, Enter shows it in the window behind.
+
+Limits: after 3,000,000 items files are only counted for their folder, not listed. Of a file with several names it is chance which one gets the size; the others say so. Files that share their contents on the drive (btrfs) count each, as with `du`. After trashing the window closes and has to count again.
+
+Tests: four in `search/tests/usage.rs`: 600 random items where every folder equals `du -x`, hard links, unreadable and stopped, and `/usr/share` against `du -x`; one in `app/src/usage.rs`. Tried in a sandboxed window: total equal to `du`, opening, ticking, trashing a folder, undo, an unreadable folder, the trash, dark colours, 100,000 files.
+
+Not tested: turning disks, FAT and NTFS drives, btrfs, several drives inside each other, Orca, high contrast, Wayland. Speed is measured at the end.

@@ -8,6 +8,7 @@ mod list;
 mod memory;
 mod name;
 mod pick;
+mod usage;
 pub use copies::{copies, Ask, Copies, Copy, Going, Group, LEFT_OUT};
 pub use inside::{document, is_document, lines, Line};
 use inside::{Inside, Look};
@@ -18,6 +19,9 @@ pub use list::{keep_lists, Drive, State};
 pub use memory::{clear_texts, keep_texts, kept_texts, tidy_texts};
 pub use name::Matcher;
 pub use pick::{best, Pick};
+#[doc(hidden)]
+pub use usage::up_to as usage_up_to;
+pub use usage::{usage, Counted, Node, Usage};
 
 use ignore::WalkState;
 use listing::Listing;

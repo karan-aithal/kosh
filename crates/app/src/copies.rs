@@ -146,7 +146,7 @@ fn row() -> gtk::Box {
     all
 }
 
-fn size(n: u64) -> glib::GString {
+pub fn size(n: u64) -> glib::GString {
     glib::format_size(n)
 }
 
@@ -479,9 +479,14 @@ pub fn open(app: &Rc<App>) {
     let go = gtk::Button::with_mnemonic("_Move to trash");
     go.add_css_class("destructive-action");
     let foot = label("card-title");
-    foot.set_hexpand(true);
+    let hint = label("small");
+    hint.set_text("The room is free once the trash is emptied");
+    let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    words.set_hexpand(true);
+    words.append(&foot);
+    words.append(&hint);
     let last = line();
-    last.append(&foot);
+    last.append(&words);
     for w in [
         tick.upcast_ref::<gtk::Widget>(),
         clear.upcast_ref(),
