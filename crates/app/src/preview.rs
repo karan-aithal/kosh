@@ -482,6 +482,8 @@ pub struct Preview {
     reader: RefCell<Option<Arc<Mutex<Reader>>>>,
     reading: Cell<bool>,
     at_end: Cell<bool>,
+    /// The text is new, and its height not known yet.
+    settling: Cell<bool>,
 }
 
 impl Preview {
@@ -644,6 +646,7 @@ impl Preview {
             reader: RefCell::default(),
             reading: Cell::default(),
             at_end: Cell::default(),
+            settling: Cell::default(),
         });
         p.connect();
         p.show(Aim::Nothing);
@@ -954,6 +957,7 @@ impl Preview {
     /// moves the view about.
     fn stay(self: &Rc<Self>, end: bool) {
         let (p, round, left) = (Rc::downgrade(self), self.round.get(), Cell::new(20));
+        self.settling.set(true);
         self.view.add_tick_callback(move |_, _| {
             let Some(p) = p.upgrade().filter(|p| p.round.get() == round) else {
                 return glib::ControlFlow::Break;
@@ -966,7 +970,11 @@ impl Preview {
             });
             left.set(left.get() - 1);
             match left.get() {
-                0 => glib::ControlFlow::Break,
+                0 => {
+                    p.settling.set(false);
+                    p.more_soon();
+                    glib::ControlFlow::Break
+                }
                 _ => glib::ControlFlow::Continue,
             }
         });
@@ -1059,6 +1067,10 @@ impl Preview {
 
     /// Reads on when the end of what is there comes near.
     fn more_soon(self: &Rc<Self>) {
+        // Lines that GTK has not looked at yet have no height, so the end always seems near.
+        if self.settling.get() {
+            return;
+        }
         let adj = self.scroll.vadjustment();
         let far = adj.upper() - adj.value() > 3.0 * adj.page_size();
         if far || adj.page_size() < 1.0 || self.reading.get() || self.at_end.get() {

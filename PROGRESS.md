@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the gate of phase 5. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 5, started 2026-12-25 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the gate of phase 5: damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -873,7 +873,7 @@ Not tested: the owner's own drives, a real Ollama, real files. Formats other tha
 `app/src/preview.rs`, with `preview/text.rs` (reading) and `preview/colour.rs` (code). Alt+P or the button at the right of the header shows the panel, and the setting is kept. Space opens the selected file in a window of its own: arrows go to the next file, Page Up and Down scroll, Space or Escape closes. While a filter is typed, Space is a space. Ctrl+Space still picks single rows.
 
 - Nothing is read until the selection has rested for 80 ms. A newer selection makes the older reading worthless, and stops the worker. All reading is off the UI thread.
-- Text comes in pieces of 64 KB, the next when the end comes near, 8 MB at most; "Show the end" reads the last piece. What is not whole says so. Lines over 2,000 characters are broken.
+- Text comes in pieces of 64 KB, the next when the end comes near, 8 MB at most; "Show the end" reads the last piece. What is not whole says so. Lines over 500 characters are broken (2,000 until the gate of phase 5).
 - UTF-8, UTF-16 (with or without a mark), otherwise Windows-1252, which is a guess; what is not UTF-8 is named under "Encoding". `encoding_rs` was in the program already, through the search.
 - Colours are our own small reader, for files under 1 MB. It can be fooled, then a colour is wrong. The usual libraries work with patterns that a hostile file can make slow. Words are also bold and comments slanted. A line full of quotes without a partner took 2,000 times too long at first; the debug run of the test found it.
 - Control characters and those that turn the direction are shown as `[U+202E]`. Never markup.
@@ -1045,3 +1045,16 @@ Limits: on servers only links work, because the shell's folder can't be seen fro
 Tests: two in `term/src/link.rs`, one in `term/tests/shell.rs`, one in `app/src/open.rs`. Tried in a sandboxed window with a stand-in for all programs: names with blanks, a path with line numbers, a full path, folders, `https`, `smb` and `file` links, something that is not there, all three answers for a script, a `.desktop` file, a double click in the list, and a program that uses the mouse.
 
 Not tested: real browsers and editors, `.exe` and `.jar`, AppImages, a slow or sleeping drive, high contrast, Wayland.
+
+## Gate of phase 5: damaged files
+
+2026-12-26, **passed**: no crash and no hang of the window with 655 damaged and hostile files.
+
+- `scripts/damaged-files.py` makes them, the same every time: 37 kinds (pictures, PDF, Office, archives, sound, video, text), each whole, cut off, with bytes changed, with a wrong ending, and Office files damaged inside; and odd ones: bombs, nesting 200,000 deep, sizes that are a lie, pipes, links to `/dev/zero` and to themselves, 5 GB files, lines of 40 MB, 200,000 marks on one letter, hostile names.
+- Six sandboxed windows went through them with the preview open, waiting for each file, and then six times up and down as fast as the keys go. A seventh showed 300 damaged small pictures in the grid, and ten files that were cut and rewritten all the time while they were shown, also in the quick view.
+- A probe asked each window every 50 ms whether it still answers. The slowest answer took 243 ms. A window stopped for 700 ms on purpose was noticed.
+- Slowest file: a video of 5 GB with nothing in it, about 16 s. The worker reads that long, the window does not wait.
+
+Found and fixed: text with very long lines kept the window's thread busy for up to 2 s, and the next preview came up to 1.5 s late. Four pieces were read before the height of the first was known, and lines of 2,000 letters take GTK long. Now it reads on only once the height is known, and breaks lines at 500. The same files take 0.2 s at most, the next preview comes within 0.25 s.
+
+Not tested: damaged files on servers (they have no preview), Wayland, real files from the internet, fuzzing for hours.

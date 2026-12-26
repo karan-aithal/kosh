@@ -14,7 +14,7 @@ pub const MOST: u64 = 8 << 20;
 /// Larger files get no colours.
 const COLOURS: u64 = 1 << 20;
 /// Characters. A longer line goes on in the next: one of a few megabytes would stop the window.
-const LINE: usize = 2000;
+const LINE: usize = 500;
 
 pub trait Source: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Source for T {}
