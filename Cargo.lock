@@ -2051,6 +2051,7 @@ dependencies = [
  "remote",
  "rusqlite",
  "rustix",
+ "search",
  "tar",
  "worker",
  "zip",

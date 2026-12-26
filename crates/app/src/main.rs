@@ -35,6 +35,7 @@ mod sidebar;
 mod sides;
 mod sorting;
 mod suggest;
+mod sync;
 mod terminal;
 mod thumbs;
 mod trash;
@@ -1700,6 +1701,9 @@ impl App {
                     Kind::Move => "Moving",
                     Kind::Trash => "Trashing",
                     Kind::TrashCopy => "Comparing, then trashing",
+                    // Only what goes is in the folder that is changed.
+                    Kind::Sync if src.starts_with(&dst) => "Trashing",
+                    Kind::Sync => "Copying",
                     Kind::Delete | Kind::Purge => "Deleting",
                     Kind::Link => "Linking",
                     Kind::Restore => "Restoring",
@@ -1735,6 +1739,7 @@ impl App {
                     Kind::Copy => "copied",
                     Kind::Move => "moved",
                     Kind::Trash | Kind::TrashCopy => "moved to the trash",
+                    Kind::Sync => "synced",
                     Kind::Delete | Kind::Purge => "deleted permanently",
                     Kind::Link => "linked",
                     Kind::Restore => "restored",

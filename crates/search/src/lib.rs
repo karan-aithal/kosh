@@ -12,7 +12,7 @@ mod pick;
 mod usage;
 #[doc(hidden)]
 pub use compare::compare_up_to;
-pub use compare::{compare, Compared, Entry, Kind, Side, State as Compare};
+pub use compare::{compare, Compared, Entry, How, Kind, Plan, Side, State as Compare, Step};
 pub use copies::{copies, Ask, Copies, Copy, Going, Group, LEFT_OUT};
 pub use inside::{document, is_document, lines, Line};
 use inside::{Inside, Look};

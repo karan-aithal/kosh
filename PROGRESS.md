@@ -78,6 +78,7 @@
 | P6-02 | done, see "Duplicate files (P6-02)" at the end; not on servers |
 | P6-03 | done, see "Disk usage (P6-03)" at the end; not on servers |
 | P6-04 | done, see "Comparing two folders (P6-04)" at the end; not on servers |
+| P6-05 | done, see "One-way sync (P6-05)" at the end; not on servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1127,3 +1128,18 @@ Limits: at most 1,000,000 rows. Names are compared exactly, so on a FAT drive `A
 Tests: five in `search/tests/compare.rs`: 900 random items against a plain comparison in both ways, the two seconds, folders on one side and mixed kinds, unreadable, stopped and full, and what is refused; one in `app/src/compare.rs`. Tried in a sandboxed window: two panes, two selected folders, both ways, stopping, an unreadable folder, going to an item, dark colours, 100,000 files.
 
 Not tested: real FAT, exFAT and NTFS drives (the two seconds only with a number set by the test), turning disks, btrfs, Orca, high contrast, Wayland. Speed is measured at the end.
+
+## One-way sync (P6-05)
+
+"One-way sync…" in the window that compares two folders shows everything that would be done to make one side like the other, and does exactly that list.
+
+- `Compared::plan` in `search/src/compare.rs` makes the list. By default it only copies what is missing and replaces what is older. Two ticks, both off at first: remove what the other side does not have, and replace files that are newer there. What stays is counted and said.
+- It refuses if anything could not be compared, if more than 30 percent of the items on the changed side would go, or if the folder belongs to this program or the trash. An empty folder where a drive should be is caught by the 30 percent.
+- The job (`ops/src/sync.rs`) checks each item right before it touches it: both sides must look as they did in the list (kind, size, number of items, latest change), the two folders must be the same ones, and no folder on the way may have become a link. Otherwise the item is skipped with a reason.
+- What is replaced or removed goes to the trash. Removing comes last, and not at all if anything before it was skipped or failed. Undo and history treat the whole sync as one.
+
+Limits: no way to go past the 30 percent, and in a folder with few files one or two can be enough to reach it. Single rows can't be left out. An item that was cut off by a crash right before its line in the journal is not undone; its old version is in the trash. On a drive without a trash nothing is replaced or removed. Pipes and devices are not copied. A name that differs only in capitals is refused on drives that ignore them, and then nothing is removed. Permissions alone are not synced. Free space is not checked before; a full drive fails item by item.
+
+Tests: five in `ops/tests/sync.rs`: 60 rounds of random trees where the result is what the list said, undone and done again; what the list leaves alone; files, folders and links changed after the list was made; paths outside the folders; 30 rounds killed at random points and gone on with. One in `app/src/sync.rs`. Tried in a sandboxed window: both ticks, the result compared with `diff -r`, undo compared by checksums, the 30 percent, history, dark colours, 100,000 files with 22,400 steps.
+
+Not tested: real FAT, exFAT and NTFS drives, a full drive, a drive pulled out during a sync, right to left in the window, Orca, high contrast, Wayland. Speed is measured at the end.

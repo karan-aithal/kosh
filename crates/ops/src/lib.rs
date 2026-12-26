@@ -46,6 +46,7 @@ mod queue;
 mod save;
 mod sorting;
 mod store;
+mod sync;
 mod tidy;
 mod trash;
 mod twins;
@@ -57,6 +58,7 @@ pub use queue::{run, Event, Kind, Queue, Status};
 pub use save::may_edit;
 pub use sorting::{Kept, KeptRule, Lesson, Sorting, LESSONS};
 use store::Store;
+pub use sync::SyncItem;
 pub use tidy::Tidied;
 pub use trash::{trashed, TrashCfg, Trashed};
 
@@ -85,7 +87,7 @@ pub struct Report {
 pub struct Past {
     /// For `undo_group` and `redo_group`.
     pub group: i64,
-    /// copy, move, trash, delete, mkdir, new file, link, restore, sort, rename, extract, compress, edit.
+    /// copy, move, trash, sync, delete, mkdir, new file, link, restore, sort, rename, extract, compress, edit.
     pub kind: String,
     /// Unix time; `None` for entries from before this was kept.
     pub at: Option<i64>,
@@ -1247,9 +1249,27 @@ impl Ops {
         }
         let (src_dir, name) = open_parent(src)?;
         let dst_fd = open_dir_path(dst_dir)?;
-        let st = lstat(&src_dir, &name)?;
-        let same = ino(&rfs::fstat(&src_dir)?) == ino(&rfs::fstat(&dst_fd)?);
-        if kind_is_dir(&st) && is_inside(&dst_fd, ino(&st))? {
+        self.transfer_at(
+            kind,
+            (&src_dir, &name, src),
+            (&dst_fd, dst_dir),
+            policy,
+            cancel,
+        )
+    }
+
+    /// With both folders open already. The paths are for messages and the journal.
+    fn transfer_at(
+        &mut self,
+        kind: &str,
+        (src_dir, name, src): (&OwnedFd, &OsStr, &Path),
+        (dst_fd, dst_dir): (&OwnedFd, &Path),
+        policy: Policy,
+        cancel: &AtomicBool,
+    ) -> io::Result<Report> {
+        let st = lstat(src_dir, name)?;
+        let same = ino(&rfs::fstat(src_dir)?) == ino(&rfs::fstat(dst_fd)?);
+        if kind_is_dir(&st) && is_inside(dst_fd, ino(&st))? {
             return Err(msg("a folder cannot go into itself"));
         }
         if same {
@@ -1260,19 +1280,10 @@ impl Ops {
                 return Err(msg("source and destination are the same item"));
             }
         }
-        let target = dst_dir.join(&name);
+        let target = dst_dir.join(name);
         let id = self.begin(kind, src, &target, dst_dir)?;
-        let mut ctx = self.ctx(id, &dst_fd, policy, cancel)?;
-        let (s, d) = (
-            At {
-                dir: &src_dir,
-                name: &name,
-            },
-            At {
-                dir: &dst_fd,
-                name: &name,
-            },
-        );
+        let mut ctx = self.ctx(id, dst_fd, policy, cancel)?;
+        let (s, d) = (At { dir: src_dir, name }, At { dir: dst_fd, name });
         let r = if kind == "copy" {
             place(&mut ctx, s, d, &target, 0)
         } else {
@@ -1635,10 +1646,12 @@ impl Ops {
                SELECT grp, MIN(CASE WHEN kind NOT IN ('sort folder','rename step') THEN id END) AS first,
                       MAX(id) AS last, SUM(kind NOT IN ('sort folder','rename step')) AS n,
                       SUM(state='done' AND sig IS NOT NULL) AS u, SUM(state='undone' AND (back IS NOT NULL
-                        OR kind IN ('move','trash','mkdir','sort','rename'))) AS r
+                        OR kind IN ('move','trash','mkdir','sort','rename'))) AS r,
+                      -- Only a sync has both in one job.
+                      SUM(kind='copy')>0 AND SUM(kind='trash')>0 AS s
                FROM journal WHERE state IN ('done','undone','final') AND grp IS NOT NULL
                GROUP BY grp ORDER BY last DESC LIMIT ?1)
-             SELECT g.grp, j.kind, j.at, g.n, g.u>0, g.r>0, j.a, j.b
+             SELECT g.grp, CASE WHEN g.s THEN 'sync' ELSE j.kind END, j.at, g.n, g.u>0, g.r>0, j.a, j.b
              FROM g JOIN journal j ON j.id=g.first ORDER BY g.last DESC",
         ))?;
         let it = db(q.query_map([limit], |r| {

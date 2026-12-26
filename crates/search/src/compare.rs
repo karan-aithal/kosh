@@ -54,6 +54,21 @@ pub struct Side {
     pub mtime: i64,
     /// In a folder, at any depth.
     pub items: u64,
+    /// The latest change, in a folder at any depth, in billionths of a second.
+    pub latest: i128,
+}
+
+impl Side {
+    /// How it looks, the way `ops` writes it, to notice later that it changed.
+    pub fn sign(&self) -> String {
+        let kind = match self.kind {
+            Kind::File => 'f',
+            Kind::Folder => 'd',
+            Kind::Link => 'l',
+            Kind::Special => 's',
+        };
+        format!("{kind}{}:{}:{}", self.size, self.items, self.latest)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +85,10 @@ pub struct Entry {
 /// Folders on both sides are not listed, only what is in them. A folder on one side is one entry.
 #[derive(Default, Debug)]
 pub struct Compared {
+    /// Without links in them.
+    pub roots: [PathBuf; 2],
+    /// Files and folders on each side, at any depth.
+    pub items: [u64; 2],
     pub entries: Vec<Entry>,
     /// Files and folders that were seen, those on both sides once.
     pub looked: u64,
@@ -86,6 +105,124 @@ impl Compared {
     pub fn partial(&self) -> bool {
         let bad = |e: &Entry| e.state == State::Unreadable;
         self.stopped || self.limited || self.entries.iter().any(bad)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Copy,
+    /// What is there goes to the trash.
+    Replace,
+    Remove,
+}
+
+/// What a one-way sync would do, and what it would leave alone.
+#[derive(Default, Debug)]
+pub struct Plan {
+    /// The numbers of entries. What is removed comes last.
+    pub steps: Vec<(u32, Step)>,
+    /// Bytes to copy.
+    pub size: u64,
+    /// Items that would be gone from the side that is changed, those in folders too.
+    pub gone: u64,
+    /// Left as they are: newer files there, what only that side has, pipes and devices, and what
+    /// belongs to this program.
+    pub newer: usize,
+    pub extra: usize,
+    pub special: usize,
+    pub own: usize,
+    /// Why it must not be done.
+    pub stop: Option<String>,
+}
+
+/// So much of a folder may go in one sync, in percent.
+const MOST_GONE: u64 = 30;
+
+#[derive(Clone, Copy, Debug)]
+pub struct How<'a> {
+    /// Which side is made like the other: 0 is the left one.
+    pub to: usize,
+    /// Also remove what the other side does not have.
+    pub mirror: bool,
+    /// Also replace files that are newer there.
+    pub newer: bool,
+    /// Folders of this program, which no sync may change.
+    pub own: &'a [PathBuf],
+}
+
+impl Compared {
+    /// Changes nothing. The list is all that would be done.
+    pub fn plan(&self, how: &How) -> Plan {
+        let mut out = Plan::default();
+        let root = &self.roots[how.to];
+        // Below the folder, so that not every path has to be put together.
+        let below = |o: &PathBuf| o.strip_prefix(root).ok().map(Path::to_owned);
+        let own: Vec<_> = how.own.iter().filter_map(below).collect();
+        let apart = if self.loose { 2 } else { 0 };
+        for (i, e) in self.entries.iter().enumerate() {
+            let (from, to) = match how.to {
+                0 => (&e.right, &e.left),
+                _ => (&e.left, &e.right),
+            };
+            let folder = |s: &Side| s.kind == Kind::Folder;
+            let step = match (from, to) {
+                _ if e.state == State::Same || e.state == State::Unreadable => continue,
+                (Some(f), _) if f.kind == Kind::Special => {
+                    out.special += 1;
+                    continue;
+                }
+                (Some(_), None) => Step::Copy,
+                // What is in the folder would be gone.
+                (Some(_), Some(t)) if folder(t) && !how.mirror => {
+                    out.extra += 1;
+                    continue;
+                }
+                (Some(f), Some(t))
+                    if !how.newer
+                        && !folder(f)
+                        && !folder(t)
+                        && t.mtime > f.mtime.saturating_add(apart) =>
+                {
+                    out.newer += 1;
+                    continue;
+                }
+                (Some(_), Some(_)) => Step::Replace,
+                (None, Some(_)) if how.mirror => Step::Remove,
+                (None, _) => {
+                    out.extra += 1;
+                    continue;
+                }
+            };
+            if own
+                .iter()
+                .any(|o| e.path.starts_with(o) || o.starts_with(&e.path))
+            {
+                out.own += 1;
+                continue;
+            }
+            if let Some(f) = from {
+                out.size += f.size;
+            }
+            if let Some(t) = to.as_ref().filter(|t| step == Step::Remove || folder(t)) {
+                out.gone += t.items + 1;
+            }
+            out.steps.push((i as u32, step));
+        }
+        out.steps.sort_by_key(|s| s.1 == Step::Remove);
+        let all = self.items[how.to];
+        if self.partial() {
+            let why = "Not everything could be compared, so nothing is changed";
+            out.stop = Some(why.into());
+        } else if how.own.iter().any(|o| root.starts_with(o)) {
+            out.stop = Some("This folder belongs to this program or to the trash".into());
+        } else if out.gone * 100 > all * MOST_GONE {
+            out.stop = Some(format!(
+                "{} of {all} items would go, more than {MOST_GONE} percent. \
+                 Is this the right folder?",
+                out.gone
+            ));
+        }
+        out
     }
 }
 
@@ -114,8 +251,8 @@ fn left_out(name: &[u8], top: bool) -> bool {
         || top && name == b"lost+found"
 }
 
-/// Everything in one folder, or why that can't be said.
-fn list(path: &Path, top: bool, dev: u64, stop: &AtomicBool) -> Result<Listed, Errno> {
+/// Everything in one folder, or why that can't be said. `all`: nothing is left out.
+fn list(path: &Path, top: bool, all: bool, dev: u64, stop: &AtomicBool) -> Result<Listed, Errno> {
     let mut flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     // A folder that was swapped for a link is not followed.
     flags.set(OFlags::NOFOLLOW, !top);
@@ -127,7 +264,7 @@ fn list(path: &Path, top: bool, dev: u64, stop: &AtomicBool) -> Result<Listed, E
         }
         let e = e?;
         let name = e.file_name().to_bytes();
-        if name == b"." || name == b".." || left_out(name, top) {
+        if name == b"." || name == b".." || !all && left_out(name, top) {
             continue;
         }
         // Drives that are mounted on demand stay asleep.
@@ -159,6 +296,7 @@ fn item(s: &Stat, dev: u64) -> Result<Item, String> {
         },
         mtime: s.st_mtime,
         items: 0,
+        latest: i128::from(s.st_mtime) * 1_000_000_000 + i128::from(s.st_mtime_nsec),
     };
     Ok(Item {
         side,
@@ -192,13 +330,13 @@ impl Walk<'_> {
         self.out.limited || self.stop.load(Relaxed)
     }
 
-    fn list(&self, i: usize, below: &Path) -> Result<Listed, String> {
+    fn list(&self, i: usize, below: &Path, all: bool) -> Result<Listed, String> {
         let top = below.as_os_str().is_empty();
         let path = match top {
             true => self.roots[i].to_owned(),
             false => self.roots[i].join(below),
         };
-        list(&path, top, self.devs[i], self.stop).map_err(why)
+        list(&path, top, all, self.devs[i], self.stop).map_err(why)
     }
 
     fn add(&mut self, path: PathBuf, state: State, sides: [Option<Side>; 2], why: String) {
@@ -224,7 +362,7 @@ impl Walk<'_> {
             if self.over() {
                 return;
             }
-            let all = match self.list(i, &below) {
+            let all = match self.list(i, &below, true) {
                 Ok(all) => all,
                 Err(why) => {
                     self.bad(i, below, [None, None], &why);
@@ -234,6 +372,9 @@ impl Walk<'_> {
             for (name, item) in all {
                 self.going.looked.fetch_add(1, Relaxed);
                 side.items += 1;
+                if let Ok(i) = &item {
+                    side.latest = side.latest.max(i.side.latest);
+                }
                 let path = below.join(OsStr::from_bytes(&name));
                 match item {
                     Ok(Item { side: s, .. }) if s.kind == Kind::Folder => todo.push(path),
@@ -257,7 +398,7 @@ impl Walk<'_> {
             if self.over() {
                 break;
             }
-            let lists = [self.list(0, &below), self.list(1, &below)];
+            let lists = [0, 1].map(|i| self.list(i, &below, false));
             let [left, mut right] = match lists {
                 [Ok(l), Ok(r)] => [l, r],
                 [l, r] => {
@@ -299,6 +440,9 @@ impl Walk<'_> {
                         continue;
                     }
                 };
+                for (n, there) in self.out.items.iter_mut().zip([l.is_some(), r.is_some()]) {
+                    *n += u64::from(there);
+                }
                 let exact = l.as_ref().map(|l| l.exact) == r.as_ref().map(|r| r.exact);
                 let mut sides = [l.map(|l| l.side), r.map(|r| r.side)];
                 let kinds = [0, 1].map(|i| sides[i].as_ref().map(|s| s.kind));
@@ -309,6 +453,7 @@ impl Walk<'_> {
                 for (i, s) in sides.iter_mut().enumerate() {
                     if let Some(s) = s.as_mut().filter(|s| s.kind == Kind::Folder) {
                         self.count(i, &path, s);
+                        self.out.items[i] += s.items;
                     }
                 }
                 let (state, why) = match (&sides, kinds) {
@@ -462,6 +607,7 @@ pub fn compare_up_to(
         most,
         out: Compared {
             loose: apart > 0,
+            roots: [l.clone(), r.clone()],
             ..Compared::default()
         },
     };

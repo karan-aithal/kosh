@@ -6,7 +6,8 @@
 //! a crash the journal tells whether a `running` item really finished.
 use crate::part::lost;
 use crate::{
-    archive, blob, db, open_parent, path, present, wait_while_paused, Limits, Ops, Policy, Report,
+    archive, blob, db, open_parent, path, present, sync, wait_while_paused, Limits, Ops, Policy,
+    Report, SyncItem,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
@@ -39,8 +40,10 @@ pub enum Kind {
     Compress,
     /// Files that have a copy elsewhere, which is compared with them first. See `add_copies`.
     TrashCopy,
+    /// Makes the folder `dst` like another. See `add_sync`.
+    Sync,
 }
-const KINDS: [(Kind, &str); 10] = [
+const KINDS: [(Kind, &str); 11] = [
     (Kind::Copy, "copy"),
     (Kind::Move, "move"),
     (Kind::Trash, "trash"),
@@ -51,6 +54,7 @@ const KINDS: [(Kind, &str); 10] = [
     (Kind::Extract, "extract"),
     (Kind::Compress, "compress"),
     (Kind::TrashCopy, "trash copy"),
+    (Kind::Sync, "sync"),
 ];
 const POLICIES: [(Policy, &str); 4] = [
     (Policy::Skip, "skip"),
@@ -184,6 +188,30 @@ impl Queue {
         let both = pairs.iter().flat_map(|p| [&p.0, &p.1]);
         let how: Vec<_> = both.map(|p| p.as_os_str().as_bytes().to_vec()).collect();
         self.add_with(Kind::TrashCopy, dir, &items, Some(&how))
+    }
+
+    /// Makes the folder `to` like `from`, but only what is on the list. What is to be removed has
+    /// to come last: it stays if anything before it could not be done.
+    pub fn add_sync(&mut self, from: &Path, to: &Path, list: &[SyncItem]) -> io::Result<()> {
+        if !list.is_sorted_by_key(|i| i.from.is_none()) {
+            return Err(crate::msg("what is removed has to come last"));
+        }
+        let how = sync::write_how(from, to, list)?;
+        let item = |i: &SyncItem| match i.from {
+            Some(_) => (from.join(&i.path), Policy::Replace),
+            None => (to.join(&i.path), Policy::Skip),
+        };
+        let items: Vec<_> = list.iter().map(item).collect();
+        self.add_with(Kind::Sync, to, &items, Some(&how))
+    }
+
+    /// Whether an item of this job was not done.
+    fn missed(&self, job: i64) -> io::Result<bool> {
+        db(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE job=?1 AND state IN ('skipped','failed'))",
+            [job],
+            |r| r.get(0),
+        ))
     }
 
     /// `dst` matters only for copy, move and link.
@@ -350,6 +378,10 @@ impl Queue {
         // gone from a folder that is still there, and a move has arrived.
         let vanished = || {
             let src = path(src);
+            // What a sync copies is not removed where it comes from.
+            if kind == Kind::Sync && !src.starts_with(dst) {
+                return false;
+            }
             let gone = open_parent(&src).is_ok_and(|(d, n)| !present(&d, &n));
             let arrived = || {
                 src.file_name()
@@ -359,7 +391,12 @@ impl Queue {
             match kind {
                 Kind::Copy | Kind::Link | Kind::Extract | Kind::Compress => false,
                 Kind::Move => gone && arrived(),
-                Kind::Trash | Kind::TrashCopy | Kind::Delete | Kind::Restore | Kind::Purge => gone,
+                Kind::Trash
+                | Kind::TrashCopy
+                | Kind::Sync
+                | Kind::Delete
+                | Kind::Restore
+                | Kind::Purge => gone,
             }
         };
         let state = match logged.as_deref() {
@@ -454,6 +491,10 @@ pub fn run(
             }
             _ => HashMap::new(),
         };
+        let how = (job.kind == Kind::Sync).then(|| sync::read_how(&job.how, &job.dst));
+        let (folders, looks) = how.flatten().unzip();
+        let looks: HashMap<_, _> = looks.into_iter().flatten().collect();
+        let (mut missed, mut stayed) = (lock(q).missed(job.id)?, 0);
         let cancelled = loop {
             wait_while_paused(&pause, stop);
             if stop.load(Ordering::Relaxed) {
@@ -482,6 +523,14 @@ pub fn run(
                         .trash_copy(&it.src, Path::new(OsStr::from_bytes(k)), stop)
                         .map(|_| (true, vec![])),
                     None => Err(crate::msg("which copy stays is not known")),
+                },
+                Kind::Sync if missed && it.policy == Policy::Skip => {
+                    stayed += 1;
+                    Ok((false, vec![]))
+                }
+                Kind::Sync => match &folders {
+                    Some(f) => ops.sync_one(&it.src, f, &looks, stop).map(moved),
+                    None => Err(crate::msg("the folders are not known")),
                 },
                 Kind::Delete if crate::far::is_far(&it.src) => {
                     ops.delete_far(&it.src, stop).map(|()| (true, vec![]))
@@ -517,7 +566,11 @@ pub fn run(
                     if job.kind == Kind::Trash && e.kind() == io::ErrorKind::Unsupported {
                         no_trash.push(it.src);
                         "skipped"
-                    } else if job.kind == Kind::TrashCopy {
+                    } else if job.kind == Kind::TrashCopy
+                        || job.kind == Kind::Sync
+                            && (e.raw_os_error().is_none()
+                                || e.kind() == io::ErrorKind::Unsupported)
+                    {
                         // Not offered for deleting either: that would not compare them.
                         "skipped"
                     } else {
@@ -536,8 +589,14 @@ pub fn run(
                     }
                 }
             };
+            missed |= matches!(state, "skipped" | "failed");
             lock(q).mark(it.id, state)?;
         };
+        if stayed > 0 {
+            notes.push(format!(
+                "Not everything could be copied, so {stayed} item(s) that should go stayed"
+            ));
+        }
         let (done, skipped, failed) = lock(q).close(job.id, cancelled)?;
         tell(Event::JobEnd {
             kind: job.kind,

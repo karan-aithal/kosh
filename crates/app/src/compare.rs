@@ -13,7 +13,7 @@ use search::{Compare, Compared, Entry, Going, Kind, Side};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         Arc,
@@ -34,11 +34,11 @@ const SHOW: [(&str, Option<Compare>); 6] = [
 struct View {
     win: gtk::Window,
     roots: [PathBuf; 2],
-    found: RefCell<Compared>,
+    found: RefCell<Rc<Compared>>,
     /// Which entry each row is about.
     lines: RefCell<Vec<u32>>,
     rows: Rows,
-    bound: RefCell<Vec<gtk::ListItem>>,
+    bound: Bound,
     big: gtk::Label,
     about: gtk::Label,
     how: Choice,
@@ -46,6 +46,7 @@ struct View {
     again: gtk::Button,
     bar: gtk::ProgressBar,
     empty: gtk::Label,
+    sync: gtk::Button,
     /// Ends the comparison that is under way.
     stop: RefCell<Arc<AtomicBool>>,
     looking: Cell<bool>,
@@ -128,59 +129,106 @@ fn row() -> gtk::Box {
 const STATE: i32 = 150;
 const SIDE: i32 = 190;
 
+/// Writes a row: the item, what is said about it in two lines, and both sides.
+pub fn write(item: &gtk::ListItem, e: &Entry, state: &str, why: &str) {
+    let Some(all) = item.child() else {
+        return;
+    };
+    let Some(icon) = all.first_child().and_downcast::<gtk::Image>() else {
+        return;
+    };
+    let mut parts = vec![];
+    let mut next = icon.next_sibling();
+    while let Some(w) = next {
+        next = w.next_sibling();
+        parts.extend(pair(Some(w)));
+    }
+    let [names, states, left, right] = &parts[..] else {
+        return;
+    };
+    let any = e.left.as_ref().or(e.right.as_ref());
+    let folder = any.is_none_or(|s| s.kind == Kind::Folder);
+    let picture = listing::kind(e.path.as_os_str().as_encoded_bytes(), folder).1;
+    icon.set_icon_name(Some(picture));
+    icon.set_css_classes(&["kind", picture]);
+    let name = visible(e.path.file_name().unwrap_or_default());
+    let below = e.path.parent().filter(|p| !p.as_os_str().is_empty());
+    let below = below.map_or("Directly in it".into(), |p| visible(p.as_os_str()));
+    names[0].set_text(&name);
+    names[1].set_text(&below);
+    let whole = visible(e.path.as_os_str());
+    names.iter().for_each(|l| l.set_tooltip_text(Some(&whole)));
+    states[0].set_text(state);
+    states[1].set_text(why);
+    states[1].set_tooltip_text(Some(why).filter(|w| !w.is_empty()));
+    let times = [&e.left, &e.right].map(|s| s.as_ref().map(|s| s.mtime));
+    let newer = |a: usize| {
+        let both = times[a].zip(times[1 - a]);
+        e.state == Compare::Changed && both.is_some_and(|(a, b)| a > b)
+    };
+    let sides = [
+        side(e.left.as_ref(), newer(0)),
+        side(e.right.as_ref(), newer(1)),
+    ];
+    for (labels, (what, date)) in [left, right].into_iter().zip(&sides) {
+        labels[0].set_text(what);
+        labels[1].set_text(date);
+    }
+    let [l, r] = sides.map(|(what, date)| format!("{what} {date}"));
+    let text = format!("{name}, {below}, {state} {why}, left {l}, right {r}");
+    look::spoken(&all, &text);
+}
+
+/// The rows on the screen, to write them again when what they are about changes.
+pub type Bound = Rc<RefCell<Vec<gtk::ListItem>>>;
+
+/// A list whose rows `write` fills.
+pub fn table(
+    rows: &Rows,
+    what: &str,
+    fill: impl Fn(&gtk::ListItem) + 'static,
+) -> (gtk::ListView, gtk::ScrolledWindow, Bound) {
+    let bound = Bound::default();
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&row()));
+        }
+    });
+    let all = bound.clone();
+    factory.connect_bind(move |_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            fill(item);
+            all.borrow_mut().push(item.clone());
+        }
+    });
+    let all = bound.clone();
+    factory.connect_unbind(move |_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            all.borrow_mut().retain(|b| b != item);
+        }
+    });
+    let sel = gtk::SingleSelection::new(Some(rows.clone()));
+    let list = gtk::ListView::new(Some(sel), Some(factory));
+    look::spoken(&list, what);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .build();
+    for c in ["review", "copies"] {
+        scroll.add_css_class(c);
+    }
+    (list, scroll, bound)
+}
+
 impl View {
     fn fill(&self, item: &gtk::ListItem) {
         let found = self.found.borrow();
         let at = self.lines.borrow().get(item.position() as usize).copied();
-        let entry = at.and_then(|i| found.entries.get(i as usize));
-        let (Some(e), Some(all)) = (entry, item.child()) else {
-            return;
-        };
-        let Some(icon) = all.first_child().and_downcast::<gtk::Image>() else {
-            return;
-        };
-        let mut parts = vec![];
-        let mut next = icon.next_sibling();
-        while let Some(w) = next {
-            next = w.next_sibling();
-            parts.extend(pair(Some(w)));
+        if let Some(e) = at.and_then(|i| found.entries.get(i as usize)) {
+            write(item, e, state(e), &e.why);
         }
-        let [names, states, left, right] = &parts[..] else {
-            return;
-        };
-        let any = e.left.as_ref().or(e.right.as_ref());
-        let folder = any.is_none_or(|s| s.kind == Kind::Folder);
-        let picture = listing::kind(e.path.as_os_str().as_encoded_bytes(), folder).1;
-        icon.set_icon_name(Some(picture));
-        icon.set_css_classes(&["kind", picture]);
-        let name = visible(e.path.file_name().unwrap_or_default());
-        let below = e.path.parent().filter(|p| !p.as_os_str().is_empty());
-        let below = below.map_or("Directly in it".into(), |p| visible(p.as_os_str()));
-        names[0].set_text(&name);
-        names[1].set_text(&below);
-        let whole = visible(e.path.as_os_str());
-        names.iter().for_each(|l| l.set_tooltip_text(Some(&whole)));
-        let state = state(e);
-        states[0].set_text(state);
-        states[1].set_text(&e.why);
-        states[1].set_tooltip_text(Some(&e.why[..]).filter(|w| !w.is_empty()));
-        let times = [&e.left, &e.right].map(|s| s.as_ref().map(|s| s.mtime));
-        let newer = |a: usize| {
-            let both = times[a].zip(times[1 - a]);
-            e.state == Compare::Changed && both.is_some_and(|(a, b)| a > b)
-        };
-        let sides = [
-            side(e.left.as_ref(), newer(0)),
-            side(e.right.as_ref(), newer(1)),
-        ];
-        for (labels, (what, date)) in [left, right].into_iter().zip(&sides) {
-            labels[0].set_text(what);
-            labels[1].set_text(date);
-        }
-        let [l, r] = sides.map(|(what, date)| format!("{what} {date}"));
-        let why = &e.why;
-        let text = format!("{name}, {below}, {state} {why}, left {l}, right {r}");
-        look::spoken(&all, &text);
     }
 
     /// Makes the rows for what is chosen to be shown.
@@ -232,7 +280,8 @@ impl View {
             text += ". These folders have too much in them, only a part was compared";
         }
         self.about.set_text(&text);
-        self.found.replace(found);
+        self.sync.set_sensitive(n + open > 0 && !self.looking.get());
+        self.found.replace(Rc::new(found));
         self.list();
     }
 
@@ -382,18 +431,13 @@ pub fn open(app: &Rc<App>) {
     page.append(&show.0);
 
     let rows = Rows::new();
-    let sel = gtk::SingleSelection::new(Some(rows.clone()));
-    let factory = gtk::SignalListItemFactory::new();
-    let list = gtk::ListView::new(Some(sel), Some(factory.clone()));
-    look::spoken(&list, "What was compared");
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&list)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .build();
-    for c in ["review", "copies"] {
-        scroll.add_css_class(c);
-    }
+    let own: Rc<RefCell<Weak<View>>> = Rc::default();
+    let view = own.clone();
+    let (list, scroll, bound) = table(&rows, "What was compared", move |item| {
+        if let Some(v) = view.borrow().upgrade() {
+            v.fill(item);
+        }
+    });
     let empty = label("dim-label");
     empty.set_text("Nothing to show here");
     empty.set_halign(gtk::Align::Center);
@@ -407,7 +451,13 @@ pub fn open(app: &Rc<App>) {
         "Nothing is changed here. Enter shows an item in the window behind. \
          The trash and the parts of unfinished copies are left out.",
     );
-    page.append(&hint);
+    hint.set_hexpand(true);
+    let sync = gtk::Button::with_mnemonic("One-way _sync…");
+    sync.set_tooltip_text(Some("Shows first what it would do"));
+    let last = line(8);
+    last.append(&hint);
+    last.append(&sync);
+    page.append(&last);
     win.set_child(Some(&page));
 
     let v = Rc::new(View {
@@ -416,7 +466,7 @@ pub fn open(app: &Rc<App>) {
         found: RefCell::default(),
         lines: RefCell::default(),
         rows,
-        bound: RefCell::default(),
+        bound,
         big,
         about,
         how,
@@ -424,30 +474,13 @@ pub fn open(app: &Rc<App>) {
         again,
         bar,
         empty,
+        sync,
         stop: RefCell::default(),
         looking: Cell::default(),
         round: Cell::default(),
     });
 
-    factory.connect_setup(|_, item| {
-        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            item.set_child(Some(&row()));
-        }
-    });
-    let own = Rc::downgrade(&v);
-    factory.connect_bind(move |_, item| {
-        if let (Some(v), Some(item)) = (own.upgrade(), item.downcast_ref::<gtk::ListItem>()) {
-            v.fill(item);
-            v.bound.borrow_mut().push(item.clone());
-        }
-    });
-    let own = Rc::downgrade(&v);
-    factory.connect_unbind(move |_, item| {
-        if let (Some(v), Some(item)) = (own.upgrade(), item.downcast_ref::<gtk::ListItem>()) {
-            v.bound.borrow_mut().retain(|b| b != item);
-        }
-    });
-
+    own.replace(Rc::downgrade(&v));
     let on = |f: fn(&Rc<View>)| {
         let v = Rc::downgrade(&v);
         move || v.upgrade().iter().for_each(f)
@@ -461,6 +494,12 @@ pub fn open(app: &Rc<App>) {
         false => v.look(),
     });
     v.again.connect_clicked(move |_| f());
+    let (own, a) = (Rc::downgrade(&v), Rc::downgrade(app));
+    v.sync.connect_clicked(move |_| {
+        if let (Some(v), Some(a)) = (own.upgrade(), a.upgrade()) {
+            crate::sync::open(&a, &v.win, v.found.borrow().clone());
+        }
+    });
     let (own, a) = (Rc::downgrade(&v), Rc::downgrade(app));
     list.connect_activate(move |_, i| {
         if let (Some(v), Some(a)) = (own.upgrade(), a.upgrade()) {
