@@ -157,3 +157,7 @@ terminal { font-family: monospace; font-size: 0.98em; color: @ink; background: @
 .batch .heads { padding: 0 9px; }
 .batch .frame { border: 1px solid @line; border-radius: 9px; }
 .batch listview { background: none; }
+.props .big { font-size: 1.7em; font-weight: bold; }
+.copies { border: 1px solid @line; border-radius: 9px; }
+.copies listview { background: none; }
+.copies .card-title { padding-top: 6px; }

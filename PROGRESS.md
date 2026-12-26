@@ -75,6 +75,7 @@
 | P5-13 | done, see "Terminal (P5-09, P5-10)" and "Searching in the terminal (P5-13)" at the end |
 | P5-14 | done, see "Ctrl+click in the terminal (P5-14)" at the end |
 | P6-01 | done, see "Renaming many items (P6-01)" at the end; not on servers, one folder at a time |
+| P6-02 | done, see "Duplicate files (P6-02)" at the end; not on servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1076,3 +1077,18 @@ Tests: one in `ops/src/names.rs`, four in `ops/tests/names.rs` (circles, chains,
 Also fixed: `tidy.rs`, about 1 run in 20, failed because a child process of another test held a copy of the journal's lock for a moment. Only the test was wrong.
 
 Not tested: real FAT, exFAT and NTFS drives, a full drive, Orca, high contrast, Wayland. Frame times with 100,000 files are for the end.
+
+## Duplicate files (P6-02)
+
+"Find duplicate files here and below" in the menu and among the commands opens a window with groups of files that have the same contents, those that would free the most first.
+
+- `search/src/copies.rs` looks for them: only files of equal size are read, first 64 KB, and what is still alike to the end (BLAKE3). On a turning disk one file is read at a time. Stopping shows what was found until then.
+- Left out: empty files, links, `.git`, `node_modules`, the trash, other drives, hidden files unless ticked. What could not be read is counted and listed. Of a file with several names (hard links) only one is shown; it says that removing it frees nothing.
+- Nothing is ticked at first. "Tick" takes all but the oldest, the newest or the shortest path of each group. The last one of a group can't be ticked.
+- "Move to trash" is a job of its own kind (`ops/src/twins.rs`): right before a file goes, it is compared byte for byte with the one that stays. If either changed, is gone, is a link or is the same file under another name, it stays where it is. Undo and history as with everything in the trash.
+
+Limits: at most 1,000,000 files are remembered. A folder with the same contents as another shows as its single files. Without a trash on the drive nothing is removed, and deleting for good is not offered. Between the comparison and the move to the trash there is a moment in which another program could still write to the file; it is in the trash then, not lost. Files that share their contents on the drive already (btrfs) count as if they did not.
+
+Tests: three in `search/tests/copies.rs` (400 random files against a plain search, what is left alone, stopping), two in `ops/tests/twins.rs`, one in `app/src/copies.rs`. Tried in a sandboxed window: ticking by menu, mouse and keyboard, a file changed after it was found, undo, dark colours, 100,000 files in 25,000 groups.
+
+Not tested: turning disks, FAT and NTFS drives, a crash during the job (the queue's own crash tests cover trashing), Orca, high contrast, Wayland. Speed is measured at the end.

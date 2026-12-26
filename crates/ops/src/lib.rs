@@ -48,6 +48,7 @@ mod sorting;
 mod store;
 mod tidy;
 mod trash;
+mod twins;
 pub use archive::Limits;
 pub use edit::{Edit, Look, Put, Sig};
 pub use folders::Folders;
@@ -656,21 +657,28 @@ fn identical(a: At, st: &Stat, b: At) -> bool {
             Err(msg("changed"))
         }
     };
-    let same = || -> io::Result<bool> {
-        let (mut fa, mut fb) = (open(a, st)?, open(b, &other)?);
-        let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
-        loop {
-            let n = fa.read(&mut ba)?;
-            if n == 0 {
-                return Ok(fb.read(&mut bb)? == 0);
-            }
-            fb.read_exact(&mut bb[..n])?;
-            if ba[..n] != bb[..n] {
-                return Ok(false);
-            }
-        }
-    };
+    let same = || same_bytes(&open(a, st)?, &open(b, &other)?, |_| Ok(()));
     same().unwrap_or(false)
+}
+
+/// Reads both to the end. `step` hears of every piece and can end it with an error.
+fn same_bytes(
+    mut a: &File,
+    mut b: &File,
+    mut step: impl FnMut(usize) -> io::Result<()>,
+) -> io::Result<bool> {
+    let (mut ba, mut bb) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+    loop {
+        let n = a.read(&mut ba)?;
+        if n == 0 {
+            return Ok(b.read(&mut bb)? == 0);
+        }
+        b.read_exact(&mut bb[..n])?;
+        if ba[..n] != bb[..n] {
+            return Ok(false);
+        }
+        step(n)?;
+    }
 }
 
 /// Renames a finished staging entry into place, applying the policy if the name is taken.
@@ -1476,9 +1484,13 @@ impl Ops {
 
     pub fn trash(&mut self, p: &Path) -> io::Result<PathBuf> {
         let (dir, name) = open_parent(p)?;
+        self.trash_from(&dir, &name, p)
+    }
+
+    fn trash_from(&mut self, dir: &OwnedFd, name: &OsStr, p: &Path) -> io::Result<PathBuf> {
         let id = self.begin("trash", p, p, p.parent().unwrap_or(Path::new("/")))?;
         let abs = std::path::absolute(p)?;
-        match trash::trash_at(&self.cfg, &dir, &name, &abs) {
+        match trash::trash_at(&self.cfg, dir, name, &abs) {
             Ok(t) => {
                 let sig = split(&t)
                     .and_then(|(d, n)| tree_sig(&open_dir_path(&d)?, &n))

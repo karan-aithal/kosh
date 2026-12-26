@@ -1,5 +1,6 @@
 //! Finds files by name or by what is in them, below a folder. No GTK here, so it can be tested alone.
 //! The hits are handed over as a `Listing` whose names are paths below that folder.
+mod copies;
 mod far;
 mod inside;
 mod limits;
@@ -7,6 +8,7 @@ mod list;
 mod memory;
 mod name;
 mod pick;
+pub use copies::{copies, Ask, Copies, Copy, Going, Group, LEFT_OUT};
 pub use inside::{document, is_document, lines, Line};
 use inside::{Inside, Look};
 pub use limits::Filter;

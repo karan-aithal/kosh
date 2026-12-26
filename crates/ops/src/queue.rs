@@ -10,6 +10,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     io,
     os::unix::ffi::{OsStrExt, OsStringExt},
@@ -36,8 +37,10 @@ pub enum Kind {
     Extract,
     /// Several items of the folder `dst` into one new file there, which is the only item.
     Compress,
+    /// Files that have a copy elsewhere, which is compared with them first. See `add_copies`.
+    TrashCopy,
 }
-const KINDS: [(Kind, &str); 9] = [
+const KINDS: [(Kind, &str); 10] = [
     (Kind::Copy, "copy"),
     (Kind::Move, "move"),
     (Kind::Trash, "trash"),
@@ -47,6 +50,7 @@ const KINDS: [(Kind, &str); 9] = [
     (Kind::Purge, "purge"),
     (Kind::Extract, "extract"),
     (Kind::Compress, "compress"),
+    (Kind::TrashCopy, "trash copy"),
 ];
 const POLICIES: [(Policy, &str); 4] = [
     (Policy::Skip, "skip"),
@@ -167,6 +171,19 @@ impl Queue {
         let how: Vec<_> = names.iter().map(|n| n.as_bytes().to_vec()).collect();
         let item = (dir.join(archive), Policy::KeepBoth);
         self.add_with(Kind::Compress, dir, &[item], Some(&how))
+    }
+
+    /// To the trash with the first file of each pair, if the second is there with the same
+    /// contents when it is its turn.
+    pub fn add_copies(&mut self, dir: &Path, pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+        let go: HashSet<&PathBuf> = pairs.iter().map(|p| &p.0).collect();
+        if pairs.iter().any(|p| go.contains(&p.1)) {
+            return Err(crate::msg("of every file one copy has to stay"));
+        }
+        let items: Vec<_> = pairs.iter().map(|p| (p.0.clone(), Policy::Skip)).collect();
+        let both = pairs.iter().flat_map(|p| [&p.0, &p.1]);
+        let how: Vec<_> = both.map(|p| p.as_os_str().as_bytes().to_vec()).collect();
+        self.add_with(Kind::TrashCopy, dir, &items, Some(&how))
     }
 
     /// `dst` matters only for copy, move and link.
@@ -342,7 +359,7 @@ impl Queue {
             match kind {
                 Kind::Copy | Kind::Link | Kind::Extract | Kind::Compress => false,
                 Kind::Move => gone && arrived(),
-                Kind::Trash | Kind::Delete | Kind::Restore | Kind::Purge => gone,
+                Kind::Trash | Kind::TrashCopy | Kind::Delete | Kind::Restore | Kind::Purge => gone,
             }
         };
         let state = match logged.as_deref() {
@@ -430,6 +447,13 @@ pub fn run(
         };
         stop.store(false, Ordering::Relaxed);
         let (mut n, mut notes, mut no_trash) = (job.finished, Vec::new(), Vec::new());
+        let stays: HashMap<&[u8], &[u8]> = match job.kind {
+            Kind::TrashCopy => {
+                let pairs = job.how.as_chunks::<2>().0.iter();
+                pairs.map(|[go, stays]| (&**go, &**stays)).collect()
+            }
+            _ => HashMap::new(),
+        };
         let cancelled = loop {
             wait_while_paused(&pause, stop);
             if stop.load(Ordering::Relaxed) {
@@ -453,6 +477,12 @@ pub fn run(
                 Kind::Copy => ops.copy(&it.src, &job.dst, it.policy, stop).map(moved),
                 Kind::Move => ops.mv(&it.src, &job.dst, it.policy, stop).map(moved),
                 Kind::Trash => ops.trash(&it.src).map(|_| (true, vec![])),
+                Kind::TrashCopy => match stays.get(it.src.as_os_str().as_bytes()) {
+                    Some(k) => ops
+                        .trash_copy(&it.src, Path::new(OsStr::from_bytes(k)), stop)
+                        .map(|_| (true, vec![])),
+                    None => Err(crate::msg("which copy stays is not known")),
+                },
                 Kind::Delete if crate::far::is_far(&it.src) => {
                     ops.delete_far(&it.src, stop).map(|()| (true, vec![]))
                 }
@@ -486,6 +516,9 @@ pub fn run(
                     // Trying again would not help: the user has to decide.
                     if job.kind == Kind::Trash && e.kind() == io::ErrorKind::Unsupported {
                         no_trash.push(it.src);
+                        "skipped"
+                    } else if job.kind == Kind::TrashCopy {
+                        // Not offered for deleting either: that would not compare them.
                         "skipped"
                     } else {
                         let servers = [&it.src, &job.dst].into_iter();

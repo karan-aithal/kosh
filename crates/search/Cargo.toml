@@ -18,6 +18,8 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 jiff = "1"
 regex = "1"
+# For files with the same contents.
+blake3 = "1.8"
 unicode-normalization = "0.1"
 [lints]
 workspace = true

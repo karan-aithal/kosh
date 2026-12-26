@@ -3,6 +3,7 @@
 mod address;
 mod archives;
 mod batch;
+mod copies;
 mod editor;
 mod edits;
 mod find;
@@ -1669,7 +1670,7 @@ impl App {
     fn show_progress(&self) {
         let (n, total) = self.step.get();
         let mut text = format!("{n} of {total} done");
-        // Only known while a file is on its way to or from a server.
+        // Only known while a file is on its way to or from a server, or compared.
         let size = self.bytes.size.load(Ordering::Relaxed);
         if size > 0 {
             let moved = self.bytes.moved.load(Ordering::Relaxed).min(size);
@@ -1696,6 +1697,7 @@ impl App {
                     Kind::Copy => "Copying",
                     Kind::Move => "Moving",
                     Kind::Trash => "Trashing",
+                    Kind::TrashCopy => "Comparing, then trashing",
                     Kind::Delete | Kind::Purge => "Deleting",
                     Kind::Link => "Linking",
                     Kind::Restore => "Restoring",
@@ -1730,7 +1732,7 @@ impl App {
                 let what = match kind {
                     Kind::Copy => "copied",
                     Kind::Move => "moved",
-                    Kind::Trash => "moved to the trash",
+                    Kind::Trash | Kind::TrashCopy => "moved to the trash",
                     Kind::Delete | Kind::Purge => "deleted permanently",
                     Kind::Link => "linked",
                     Kind::Restore => "restored",
@@ -2177,6 +2179,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
             "sort-learned",
             "sort-model",
         ],
+        &["copies"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();
