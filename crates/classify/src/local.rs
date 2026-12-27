@@ -88,6 +88,8 @@ pub enum Trouble {
     WantsKey(bool),
     /// What it said instead of an answer.
     Refused(String),
+    /// This model answered, not the chosen one.
+    Another(String),
     /// It wrote and wrote.
     NoEnd,
     /// An answer that makes no sense.
@@ -106,6 +108,7 @@ impl fmt::Display for Trouble {
             Trouble::WantsKey(false) => write!(f, "it wants a key"),
             Trouble::WantsKey(true) => write!(f, "it does not accept the key"),
             Trouble::Refused(why) => write!(f, "it said “{why}”"),
+            Trouble::Another(m) => write!(f, "another model answered, “{m}”"),
             Trouble::NoEnd => write!(
                 f,
                 "its model came to no end, as some do that think before they answer"
@@ -287,8 +290,10 @@ impl Local {
             "stream": false,
             "temperature": 0,
             "max_tokens": MOST_ANSWER,
-            // Some models would write pages to themselves first. llama.cpp can keep them from it.
+            // Some models would write pages to themselves first. The one keeps them from it in
+            // llama.cpp, the other in LM Studio.
             "chat_template_kwargs": { "enable_thinking": false },
+            "reasoning_effort": "none",
             "messages": [
                 { "role": "system", "content": TASK },
                 { "role": "user", "content": ask },
@@ -311,6 +316,11 @@ impl Local {
             ANSWER,
             stop,
         )?;
+        // LM Studio lets a loaded model answer for one that it can't load, and only says so here.
+        let by = said["model"].as_str().ok_or(Trouble::Odd)?;
+        if by != self.model {
+            return Err(Trouble::Another(line(by, 200)));
+        }
         let said = &said["choices"][0];
         if said["finish_reason"] == "length" {
             return Err(Trouble::NoEnd);
