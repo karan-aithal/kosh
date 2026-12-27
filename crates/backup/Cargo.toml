@@ -1,0 +1,17 @@
+[package]
+name = "backup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+[dependencies]
+rustix = { workspace = true }
+# What `restic` says. Already there for the suggestions.
+serde_json = "1"
+jiff = "1"
+zeroize = "1"
+[dev-dependencies]
+# What the window counts beforehand is compared with what is in the backup.
+search = { path = "../search" }
+[lints]
+workspace = true

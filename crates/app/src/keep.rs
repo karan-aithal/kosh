@@ -39,6 +39,16 @@ fn passphrase(key: &str) -> What {
     }
 }
 
+/// Of an encrypted backup.
+pub fn backup(dir: &std::path::Path) -> What {
+    let of = dir.to_string_lossy().into_owned();
+    What {
+        label: format!("Password of the backup {of} (file manager)"),
+        kind: "backup",
+        of,
+    }
+}
+
 /// Whatever could be kept for this server.
 pub fn all(s: &Settings) -> Vec<What> {
     let home = glib::home_dir();

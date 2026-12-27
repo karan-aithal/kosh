@@ -129,6 +129,7 @@ pub const ACTIONS: &[Action] = &[
     act("usage", "Disk usage: what takes up room here", "", false, crate::usage::open),
     act("copies", "Find duplicate files here and below", "", false, crate::copies::open),
     act("compare", "Compare or sync two folders", "", false, crate::compare::open),
+    act("backup", "Encrypted backup: make or restore one", "", false, crate::backups::open),
     act("history", "History: undo or redo earlier actions", "<Shift><Control>h", false, crate::history::open),
     act("bookmark", "Bookmark this folder, or remove it", "<Control>d", false, App::toggle_bookmark),
     act("jump", "Go to a folder you use", "<Control>k", false, App::open_jump),

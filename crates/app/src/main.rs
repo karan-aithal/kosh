@@ -2,6 +2,7 @@
 //! Set BENCH=1 to load a folder, scroll, print timings and exit.
 mod address;
 mod archives;
+mod backups;
 mod batch;
 mod compare;
 mod copies;
@@ -98,6 +99,7 @@ struct App {
     quick_view: RefCell<Option<preview::Quick>>,
     closed: RefCell<Vec<PathBuf>>,
     spaces: spaces::Spaces,
+    backing: backups::Now,
     /// Messages, shown for a while over the lists.
     status: gtk::Label,
     said: Cell<u32>,
@@ -1964,6 +1966,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         quick_view: RefCell::default(),
         closed: RefCell::default(),
         spaces: Default::default(),
+        backing: Default::default(),
         status,
         said: Cell::new(0),
         card,
@@ -2127,10 +2130,15 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
             if let Some((id, all)) = spaces::state(&a) {
                 let _ = spaces::keep(&id, &all);
             }
-            [terminal::may_close, editor::may_close, edits::may_close]
-                .iter()
-                .find_map(|ask| Some(ask(&a)).filter(|p| p.is_stop()))
-                .unwrap_or(glib::Propagation::Proceed)
+            [
+                terminal::may_close,
+                editor::may_close,
+                edits::may_close,
+                backups::may_close,
+            ]
+            .iter()
+            .find_map(|ask| Some(ask(&a)).filter(|p| p.is_stop()))
+            .unwrap_or(glib::Propagation::Proceed)
         });
     }
     let a = state.clone();
@@ -2192,7 +2200,7 @@ fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
             "sort-learned",
             "sort-model",
         ],
-        &["usage", "copies", "compare"],
+        &["usage", "copies", "compare", "backup"],
         &["palette", "keys", "settings"],
     ] {
         let part = gio::Menu::new();

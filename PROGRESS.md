@@ -80,6 +80,7 @@
 | P6-04 | done, see "Comparing two folders (P6-04)" at the end; not on servers |
 | P6-05 | done, see "One-way sync (P6-05)" at the end; not on servers |
 | P6-06 | done, see "Workspaces (P6-06)" at the end |
+| P6-08 | done, see "Encrypted backup (P6-08)" at the end; to a folder or drive, not to servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1161,3 +1162,22 @@ Limits: every workspace opened once stays in memory until the program ends. Two 
 Tests: two in `app/src/spaces.rs`: files, odd names and damage, and which one comes first. Tried in a sandboxed window: a copy of 6,000 files and a terminal program going on through a switch, the copy compared with `diff -r`; making, renaming, colours, removing with a running program; closing with a program running out of sight; restart; a window for a folder; an old `session` file.
 
 Not tested: tabs of a server in a workspace out of sight, many workspaces, Orca, high contrast, Wayland. Memory is measured at the end.
+
+## Encrypted backup (P6-08)
+
+"Encrypted backup" in the menu and among the commands. Owner's decision, 2026-12-27: the program `restic` makes the backups, nothing here invents a format. It has to be installed (`sudo apt install restic`, 0.12 or newer); without it the window says so. A backup can also be opened with `restic` alone, without this program.
+
+- The crate `backup` starts `restic` and reads what it says. The password goes to it through a pipe: never in arguments, environment, settings or files. "Remember" puts it into the system's keyring, and only once it has proved right. Variables named `RESTIC_…` are not passed on.
+- The window says beforehand how many items and how much would be saved, what can't be read, and whether the place is on the same drive as the files. The backup goes into a folder "Encrypted backup" at the chosen place, or into a `restic` backup that is there. It can't be inside a folder that is backed up, nor the other way round. If a folder or the place is missing, nothing is started.
+- What could not be read is counted and named after each backup. Other drives inside the folders are left out, and the window says so.
+- Restoring: any backup of the past, folder by folder, single items or everything. It says how many items and how much, and checks the free space, before it asks. It always goes into a new folder "Restored from …", so nothing is written over. Afterwards `restic` reads the files again and compares them.
+- "Check the backup" reads and checks all of it.
+- Stopping, closing the window (asked first) or a crash leaves a backup that is whole; the next one goes on from there. A lock left behind by a crash is removed by `restic` itself, which knows if its program is gone.
+
+Limits: one set of folders and one place. Backups are never removed, so the place fills up over time; `restic forget --prune` does it by hand. Nothing starts by itself. Only folders and drives, no servers. No list of single files that would be saved, only their number and size. `restic` 0.12 silently drops extended attributes of files that are write-protected; contents, times and permissions are right. Owners of other users' files come back only for root. Names that are not UTF-8 are shown with a replacement letter; such a folder can be restored but not opened in the window. While `restic` restores or checks there is no percentage. If anything could not be restored, the rest is not compared again.
+
+Tests: seven in `backup/tests/restic.rs` with the real `restic`: 400 random items with odd names, links, pipes, times, permissions and attributes that all come back, and the number that is said beforehand; a second backup beside the first; no names, contents or password readable in the backup; the password in no arguments or environment; single items with hostile names; unreadable folders and wrong passwords; damage found and the rest restored; stopped and killed at random points and gone on with. They are left out where `restic` is not installed, but not on GitHub. Three in `backup/src/lib.rs`, two in `app/src/backups.rs`. Tried in a sandboxed window with 0.12.1 of Ubuntu: a new backup, different and wrong passwords, an unreadable folder, a second backup, checking, restoring one item and everything (compared with `diff -r`), stopping, closing while it works, `restic` missing, dark colours, 100,000 files and 1.5 GB.
+
+Not tested: "Remember" in this window (the keyring code is that of the servers, which is tested on GitHub), real USB, FAT, exFAT and NTFS drives, a full drive, a drive pulled out, newer versions of `restic`, the message after a restore without any problem (the sandbox could not set one owner), Orca, high contrast, Wayland. Speed is measured at the end.
+
+The test of tidying `a_drive_that_is_away_is_waited_for` failed about once in 50 runs: another test's child process still had the journal's lock for a moment. The test waits for that now; the program opens its journal only at its start and was not affected.

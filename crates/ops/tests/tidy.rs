@@ -70,6 +70,11 @@ static STARTING: Mutex<()> = Mutex::new(());
 
 fn open(work: &Path) -> (Ops, Vec<String>) {
     let _none = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    // Linux says that a child has started a moment before it closes its copies.
+    if let Ok(lock) = fs::File::open(work.join("j.lock")) {
+        let mut tries = (0..200).map(|_| std::thread::sleep(Duration::from_millis(5)));
+        while lock.try_lock().is_err() && tries.next().is_some() {}
+    }
     let cfg = TrashCfg {
         home: work.join("trash"),
         uid: 1,
