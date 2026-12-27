@@ -317,8 +317,9 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
     words(
         "These are separate programs that run larger language models. When this is on, the name, \
          the folder's name and the beginning of the text of each document that is still unsure \
-         are given to the one you choose, on this computer. What it does with them is up to that \
-         program.",
+         are given to the one you choose, on this computer. So are the names and first words of up \
+         to three documents you have sorted yourself that are like it. What it does with them is \
+         up to that program.",
     );
     words(
         "LM Studio can use models on your other computers (LM Link), and does not tell this app. \

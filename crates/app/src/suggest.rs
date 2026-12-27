@@ -95,7 +95,6 @@ pub fn add(
     }
     let about: Vec<_> = open.iter().map(|c| meant(c)).collect();
     let stop = || going.stop.load(Relaxed);
-    let lessons = if ready { lessons } else { &[] };
     let examples = Mutex::new(vec![]);
     going.all.fetch_add(lessons.len(), Relaxed);
     each(lessons.len(), &stop, |i| {
@@ -118,7 +117,11 @@ pub fn add(
     let begin = || start().map_or_else(State::Over, State::Works);
     let state = if ready { begin() } else { State::Absent };
     let program = local.as_ref().map_or("", |(d, _)| local::name(d.at));
-    let local = local.map(|(door, model)| Local::start(door, &model, &about, &stop));
+    let local = local.map(|(door, model)| {
+        let mut l = Local::start(door, &model, &about, &stop)?;
+        l.teach(&examples);
+        Ok(l)
+    });
     if stop() {
         return Err(io::ErrorKind::Interrupted.into());
     }

@@ -196,7 +196,8 @@ fn show(app: &Rc<App>, known: Known) {
     words("What sorting has learned from you", "state-title");
     words(
         "Documents on this drive that you sent to a folder yourself. The language model compares \
-         new ones with them; three that are alike count in full. Only the name and the folder are \
+         new ones with them; three that are alike count in full. LM Studio or llama.cpp, if on, is \
+         shown those most like a new one. Only the name and the folder are \
          kept, not the text. Other drives know nothing of it.",
         "dim-label",
     );
