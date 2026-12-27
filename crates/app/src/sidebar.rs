@@ -145,7 +145,7 @@ impl Sidebar {
     fn search(&self, app: &Rc<App>, s: saved::Saved) {
         let title = s.title.clone();
         let place = match s.dir.file_name() {
-            Some(n) => format!("in {}", n.to_string_lossy()),
+            Some(_) => format!("in {}", remote::name(&s.dir)),
             None => "in File System".into(),
         };
         let tip = format!("Searches again in {}", remote::shown(&s.dir));
@@ -186,7 +186,11 @@ impl Sidebar {
 
     fn server(&self, app: &Rc<App>, s: &servers::Server) {
         let (name, to) = (s.address.to_string(), s.address.clone());
-        let (row, small) = self.row("fm-globe-symbolic", &name, Target::Server(to.clone()));
+        let (row, small) = self.row(
+            "fm-globe-symbolic",
+            &s.address.short(),
+            Target::Server(to.clone()),
+        );
         let state = app.links.word(&to);
         speak(&row, &format!("Server {name} {state}"));
         small.set_text(state);
@@ -254,9 +258,7 @@ impl Sidebar {
         }
         let bookmarks = self.bookmarks.borrow().clone();
         for b in bookmarks {
-            let name = b
-                .file_name()
-                .map_or("/".into(), |n| n.to_string_lossy().into_owned());
+            let name = remote::name(&b);
             self.row("fm-folder-symbolic", &name, Target::Path(b));
         }
         match saved::all(&saved::file()) {

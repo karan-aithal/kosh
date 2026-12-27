@@ -11,6 +11,15 @@ pub enum Question {
         /// Other names under which this key is known.
         others: String,
     },
+    /// The same for a server with WebDAV, if the system does not trust its certificate.
+    Certificate {
+        host: String,
+        why: String,
+        /// SHA-256, as `openssl` writes it.
+        fingerprint: String,
+        /// The user agreed to another one before.
+        changed: bool,
+    },
     /// For the key in this file.
     Passphrase(String),
     /// For this `user@host`.

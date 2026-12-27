@@ -45,7 +45,9 @@ fn look_far(items: &[PathBuf]) -> io::Result<Facts> {
     for p in items {
         let (files, there) = remote::find(p)?;
         let a = files.stat(&there, &no)?;
-        if let (Kind::File | Kind::Folder, Some(m)) = (a.kind(), a.mode) {
+        // WebDAV knows files and folders, no permissions.
+        let web = remote::split(p).is_some_and(|s| s.0.is_web());
+        if let (Kind::File | Kind::Folder, Some(m)) = (a.kind(), a.mode.filter(|_| !web)) {
             f.all &= m;
             f.any |= m & 0o777;
             match a.kind() {
@@ -53,7 +55,7 @@ fn look_far(items: &[PathBuf]) -> io::Result<Facts> {
                 _ => f.files += 1,
             }
         }
-        silent |= a.mode.is_none();
+        silent |= web || a.mode.is_none();
         let [one] = items else { continue };
         let kind = match a.kind() {
             Kind::Folder => "inode/directory".into(),

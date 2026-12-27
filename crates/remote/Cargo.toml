@@ -9,6 +9,13 @@ listing = { path = "../listing" }
 # For the wildcards of `Include` lines.
 globset = "0.4"
 rustix = { workspace = true, features = ["stdio"] }
+# The network and TLS of the system, for WebDAV: its certificates are those of the whole desktop.
+# Already there for the window.
+gio = "0.22"
+glib = "0.22"
+# What such a server answers. Both are already there.
+quick-xml = "0.42"
+jiff = "1"
 # Wipes answers from memory.
 zeroize = "1"
 [dev-dependencies]

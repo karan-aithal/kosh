@@ -1,4 +1,5 @@
-//! Which servers there are, and what `ssh` would do to reach one.
+//! Which servers there are, and what `ssh` would do to reach one. Also the addresses of those that
+//! are reached with WebDAV.
 //!
 //! The list is made by reading only the names in the settings files. `ssh -G` gives the values,
 //! but it also runs the commands of `Match exec` lines, so it is asked about one server at a
@@ -14,51 +15,214 @@ use std::{
 /// a user and a port if they were given. Can only be made through [`Address::parse`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
-    /// `[user@]host`
+    /// `[user@]host`. With WebDAV the user is written as in the address of a web page.
     to: String,
     port: Option<u16>,
+    web: Option<Web>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Web {
+    tls: bool,
+    /// The folder that is offered, as it stands in the address: empty, or `/a/b%20c`.
+    base: String,
+}
+
+const SCHEMES: [(&str, bool); 4] = [
+    ("davs://", true),
+    ("https://", true),
+    ("dav://", false),
+    ("http://", false),
+];
+
+/// `[user@]host[:port]`, taken apart.
+type Parts<'a> = (Option<&'a str>, &'a str, Option<u16>);
+
+fn parts(t: &str) -> Result<Parts<'_>, &'static str> {
+    let (user, rest) = match t.rsplit_once('@') {
+        Some((u, r)) => (Some(u), r),
+        None => (None, t),
+    };
+    let (host, port) = match rest.strip_prefix('[').map(|r| r.split_once(']')) {
+        Some(Some((h, ""))) => (h, None),
+        Some(Some((h, p))) => (h, Some(p.strip_prefix(':').ok_or("Write [address]:port")?)),
+        Some(None) => return Err("The ] is missing"),
+        // With more than one colon it is an IPv6 number.
+        None => match rest.split_once(':') {
+            Some((h, p)) if !p.contains(':') => (h, Some(p)),
+            _ => (rest, None),
+        },
+    };
+    let port = match port.map(str::parse::<u16>) {
+        None => None,
+        Some(Ok(p)) if p > 0 => Some(p),
+        _ => return Err("The port is a number from 1 to 65535"),
+    };
+    if host.is_empty() || user == Some("") {
+        return Err("Type a server, for example me@example.org");
+    }
+    Ok((user, host, port))
+}
+
+/// Bytes as they stand in the address of a web page. `/` stays.
+pub(crate) fn escape(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b.is_ascii_alphanumeric() || b"-._~/@".contains(&b) {
+            true => s.push(b.into()),
+            false => s += &format!("%{b:02X}"),
+        }
+    }
+    s
+}
+
+/// Back from `escape`. A `%` that means nothing stays as it is.
+pub(crate) fn unescape(text: &str) -> Vec<u8> {
+    let (mut out, mut rest) = (vec![], text.as_bytes());
+    while let [b, after @ ..] = rest {
+        let digit = |i: usize| (*after.get(i)? as char).to_digit(16);
+        let code = digit(0).zip(digit(1)).filter(|_| *b == b'%');
+        out.push(code.map_or(*b, |(h, l)| (h * 16 + l) as u8));
+        rest = if code.is_some() { &after[2..] } else { after };
+    }
+    out
 }
 
 impl Address {
     /// Reads `[ssh://][user@]host[:port]`. The error is a text for the user.
     pub fn parse(text: &str) -> Result<Address, &'static str> {
         let t = text.trim();
+        for (scheme, tls) in SCHEMES {
+            let start = t.get(..scheme.len());
+            if start.is_some_and(|s| s.eq_ignore_ascii_case(scheme)) {
+                return Address::parse_web(tls, &t[scheme.len()..]);
+            }
+        }
         let t = t.strip_prefix("ssh://").unwrap_or(t);
         let t = t.strip_suffix('/').unwrap_or(t);
-        let (user, rest) = match t.rsplit_once('@') {
-            Some((u, r)) => (Some(u), r),
-            None => (None, t),
-        };
-        let (host, port) = match rest.strip_prefix('[').map(|r| r.split_once(']')) {
-            Some(Some((h, ""))) => (h, None),
-            Some(Some((h, p))) => (h, Some(p.strip_prefix(':').ok_or("Write [address]:port")?)),
-            Some(None) => return Err("The ] is missing"),
-            // With more than one colon it is an IPv6 number.
-            None => match rest.split_once(':') {
-                Some((h, p)) if !p.contains(':') => (h, Some(p)),
-                _ => (rest, None),
-            },
-        };
-        let port = match port.map(str::parse::<u16>) {
-            None => None,
-            Some(Ok(p)) if p > 0 => Some(p),
-            _ => return Err("The port is a number from 1 to 65535"),
-        };
-        if host.is_empty() || user == Some("") {
-            return Err("Type a server, for example me@example.org");
-        }
+        let (user, host, port) = parts(t)?;
         if [Some(host), user].into_iter().flatten().any(unsafe_name) {
             return Err("That can't be the name of a server");
         }
         let to = user.map_or(host.into(), |u| format!("{u}@{host}"));
-        Ok(Address { to, port })
+        Ok(Address {
+            to,
+            port,
+            web: None,
+        })
     }
 
-    /// Back from the text of `Display`. An alias may look like no address at all.
+    fn parse_web(tls: bool, rest: &str) -> Result<Address, &'static str> {
+        if rest.contains(['?', '#']) {
+            return Err("Leave out the ? or # and what comes after it");
+        }
+        let (server, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (user, host, port) = parts(server)?;
+        let user = user.map(unescape);
+        if user.as_ref().is_some_and(|u| u.contains(&b':')) {
+            return Err("Leave out the password. It is asked for when connecting");
+        }
+        let good = |b: u8| b.is_ascii_alphanumeric() || b"-.:_".contains(&b);
+        if host.starts_with('-') || !host.bytes().all(good) {
+            return Err("That can't be the name of a server");
+        }
+        let mut base = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            let name = unescape(part);
+            if matches!(&name[..], b"." | b"..") || name.iter().any(|b| matches!(b, 0 | b'/')) {
+                return Err("That can't be the address of a folder");
+            }
+            base += &format!("/{}", escape(&name));
+        }
+        // Said or not, it is the same server.
+        let port = port.filter(|p| *p != if tls { 443 } else { 80 });
+        let host = host.to_ascii_lowercase();
+        let to = user.map_or(host.clone(), |u| format!("{}@{host}", escape(&u)));
+        let web = Some(Web { tls, base });
+        Ok(Address { to, port, web })
+    }
+
+    /// Reached with WebDAV, not with `ssh`.
+    pub fn is_web(&self) -> bool {
+        self.web.is_some()
+    }
+
+    /// Everyone on the way can read what is sent.
+    pub fn is_plain(&self) -> bool {
+        self.web.as_ref().is_some_and(|w| !w.tls)
+    }
+
+    /// For WebDAV: whether it is encrypted, the host, the port and the folder that is offered.
+    pub(crate) fn web(&self) -> Option<(bool, &str, u16, &str)> {
+        let w = self.web.as_ref()?;
+        let port = self.port.unwrap_or(if w.tls { 443 } else { 80 });
+        Some((w.tls, self.names().1, port, &w.base))
+    }
+
+    /// The user as they are called, and the host.
+    pub(crate) fn names(&self) -> (Option<String>, &str) {
+        let (user, host) = match self.to.rsplit_once('@') {
+            Some((u, h)) => (Some(u), h),
+            None => (None, &*self.to),
+        };
+        let user = user.map(|u| match self.web {
+            Some(_) => String::from_utf8_lossy(&unescape(u)).into_owned(),
+            None => u.into(),
+        });
+        (user, host)
+    }
+
+    /// Without the folder that is offered, which can be long.
+    pub fn short(&self) -> String {
+        match self.web {
+            Some(_) => self.to.clone(),
+            None => self.to_string(),
+        }
+    }
+
+    /// The path in `inner` that this address leads to, if it is the same server for the same user.
+    pub(crate) fn below(&self, inner: &Address) -> Option<Vec<u8>> {
+        let (a, b) = (self.web.as_ref()?, inner.web.as_ref()?);
+        let rest = a.base.strip_prefix(&*b.base)?;
+        let same = (&self.to, self.port, a.tls) == (&inner.to, inner.port, b.tls);
+        (same && (rest.is_empty() || rest.starts_with('/'))).then(|| unescape(rest))
+    }
+
+    /// One part of a path that stands for this server. `ssh` never gets a name with a brace.
+    pub(crate) fn part(&self) -> String {
+        let all = self.to_string();
+        match all.split_once("://").filter(|_| self.is_web()) {
+            Some((scheme, rest)) => {
+                let rest = rest.replace('%', "%25").replace('/', "%2F");
+                format!("{{{scheme}}}{rest}")
+            }
+            None => all,
+        }
+    }
+
+    /// Back from `part`.
+    pub(crate) fn from_part(text: &str) -> Option<Address> {
+        let Some((scheme, rest)) = text.strip_prefix('{').and_then(|t| t.split_once('}')) else {
+            return Address::shown(text);
+        };
+        let rest = rest.replace("%2F", "/").replace("%25", "%");
+        Address::parse(&format!("{scheme}://{rest}")).ok()
+    }
+
+    /// Back from the text of `Display`, for `ssh`. An alias may look like no address at all.
     pub(crate) fn shown(text: &str) -> Option<Address> {
         let alias = || (!text.is_empty() && !unsafe_name(text)).then(|| text.into());
-        let alias = || alias().map(|to| Address { to, port: None });
-        Address::parse(text).ok().or_else(alias)
+        let alias = || {
+            alias().map(|to| Address {
+                to,
+                port: None,
+                web: None,
+            })
+        };
+        Address::parse(text)
+            .ok()
+            .filter(|a| !a.is_web())
+            .or_else(alias)
     }
 
     /// The end of a command line for `ssh`.
@@ -76,11 +240,16 @@ impl fmt::Display for Address {
             Some((u, h)) => (format!("{u}@"), h),
             None => (String::new(), &*self.to),
         };
+        if let Some(w) = &self.web {
+            f.write_str(if w.tls { "davs://" } else { "dav://" })?;
+        }
         match self.port {
+            None if host.contains(':') && self.is_web() => write!(f, "{user}[{host}]"),
             None => write!(f, "{}", self.to),
             Some(p) if host.contains(':') => write!(f, "{user}[{host}]:{p}"),
             Some(p) => write!(f, "{user}{host}:{p}"),
-        }
+        }?;
+        f.write_str(self.web.as_ref().map_or("", |w| &w.base))
     }
 }
 
@@ -162,7 +331,11 @@ fn read(file: &Path, dir: &Path, depth: u8, names: &mut Vec<Address>) {
                     continue;
                 }
                 // Not through `parse`: in an alias, `:` and `[` mean nothing.
-                let a = Address { to: w, port: None };
+                let a = Address {
+                    to: w,
+                    port: None,
+                    web: None,
+                };
                 if !names.contains(&a) {
                     names.push(a);
                 }
@@ -223,6 +396,15 @@ pub struct Settings {
 /// Asks `ssh`. May take up to ten seconds, and runs the user's `Match exec` commands.
 /// `config` is read in place of the usual files.
 pub fn settings(a: &Address, config: Option<&Path>) -> io::Result<Settings> {
+    if let Some((tls, host, port, _)) = a.web() {
+        return Ok(Settings {
+            // So that an answer kept for one way is never used for the other.
+            host: format!("{}://{host}", if tls { "davs" } else { "dav" }),
+            port: port.to_string(),
+            user: a.names().0.unwrap_or_default(),
+            ..Settings::default()
+        });
+    }
     // `timeout` also ends what `ssh` started.
     let mut c = Command::new("timeout");
     c.args(["-k", "2", "10", "ssh"]);
@@ -311,6 +493,58 @@ fn addresses() {
     ] {
         assert!(Address::parse(bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn addresses_of_the_web() {
+    for (text, shown) in [
+        ("davs://me@h", "davs://me@h"),
+        ("HTTPS://me@H:443/", "davs://me@h"),
+        ("http://h:80/dav//x/", "dav://h/dav/x"),
+        ("dav://h:443", "dav://h:443"),
+        ("https://a@b.org@h:5006/x", "davs://a@b.org@h:5006/x"),
+        ("davs://J%20D@h/f/J D/100%", "davs://J%20D@h/f/J%20D/100%25"),
+        ("davs://h/%c3%a4", "davs://h/%C3%A4"),
+        ("davs://h/ä", "davs://h/%C3%A4"),
+        ("davs://me@[::1]/x", "davs://me@[::1]/x"),
+        ("davs://[::1]:7", "davs://[::1]:7"),
+    ] {
+        let a = Address::parse(text).unwrap();
+        assert_eq!(a.to_string(), shown, "{text}");
+        assert_eq!(Address::parse(shown).as_ref(), Ok(&a));
+        let part = a.part();
+        assert!(!part.contains('/') && unsafe_name(&part), "{part}");
+        assert_eq!(Address::from_part(&part), Some(a));
+        assert_eq!(Address::shown(shown), None, "never for ssh");
+    }
+    for bad in [
+        "davs://",
+        "davs:///x",
+        "davs://me:secret@h",
+        "davs://me%3Asecret@h",
+        "davs://h/a/../b",
+        "davs://h/%2e%2E",
+        "davs://h/a%2Fb",
+        "davs://h/a%00",
+        "davs://h/a?b",
+        "davs://h/a#b",
+        "davs://-h",
+        "davs://h\r\nX: y/",
+        "davs://a b/",
+        "davs://h:0",
+    ] {
+        assert!(Address::parse(bad).is_err(), "{bad:?}");
+    }
+    let of = |t: &str| Address::parse(t).unwrap();
+    let below = |a: &str, b: &str| of(a).below(&of(b));
+    assert_eq!(
+        below("davs://h/a/b%20c", "davs://h/a"),
+        Some(b"/b c".to_vec())
+    );
+    assert_eq!(below("davs://h/ab", "davs://h/a"), None);
+    assert_eq!(below("davs://me@h/a", "davs://h/a"), None);
+    assert_eq!(below("dav://h/a", "davs://h/a"), None);
+    assert_eq!(settings(&of("davs://J%20D@h/x"), None).unwrap().user, "J D");
 }
 
 #[test]

@@ -7,7 +7,7 @@ use crate::{
 };
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
-use remote::{Address, Connection, End, Event, Failure, Question, Reply, Settings};
+use remote::{Address, Connection, End, Event, Failure, Question, Reply, Settings, Way};
 use std::{
     cell::{Cell, RefCell},
     ffi::OsString,
@@ -112,7 +112,11 @@ pub fn ask_add(app: &Rc<App>) {
         a.side_box.set_visible(true);
         a.say("Server added");
     });
-    entry.set_placeholder_text(Some("me@example.org or me@example.org:2222"));
+    entry.set_placeholder_text(Some("me@example.org, or davs://me@example.org/folder"));
+    entry.set_tooltip_text(Some(
+        "me@example.org or me@example.org:2222 for SSH.\nFor WebDAV the address its settings show, \
+         with your user name in front: davs://me@example.org/remote.php/dav/files/me",
+    ));
 }
 
 pub fn ask_remove(app: &Rc<App>, address: &Address) {
@@ -201,7 +205,7 @@ impl Links {
 
     /// What `ssh` needs for a terminal in this folder of a server. None if it isn't connected.
     pub fn terminal(&self, address: &Address, folder: &Path) -> Option<Vec<OsString>> {
-        let link = self.get(address)?;
+        let link = self.get(address).filter(|_| !address.is_web())?;
         let State::Ready(home) = &*link.state.borrow() else {
             return None;
         };
@@ -260,6 +264,11 @@ fn changed(app: &Rc<App>) {
     }
 }
 
+/// The certificates of servers with WebDAV that the user agreed to.
+fn certificates() -> PathBuf {
+    data_dir().join("certificates")
+}
+
 fn failure(name: &Address, f: Failure) -> String {
     match f {
         Failure::NoSuchName => format!("Couldn't find a server called {name}."),
@@ -315,7 +324,11 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
         .with_file_name("askpass");
     let (tx, mut rx) = futures_channel::mpsc::unbounded();
     let tell = move |e| drop(tx.unbounded_send(e));
-    match remote::connect(address, None, helper, tell) {
+    let started = match address.is_web() {
+        true => remote::connect_web(address, certificates(), tell),
+        false => remote::connect(address, None, helper, tell),
+    };
+    match started {
         Ok(c) => drop(link.connection.replace(Some(c))),
         Err(e) => return app.say(&format!("Couldn't connect to {address}: {e}")),
     }
@@ -379,8 +392,10 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
                         d.destroy();
                     }
                 }
-                Event::Ready(socket) => {
-                    link.socket.replace(socket.clone());
+                Event::Ready(way) => {
+                    if let Way::Ssh(socket) = &way {
+                        link.socket.replace(socket.clone());
+                    }
                     for (what, text) in link.to_keep.take() {
                         let app = app.clone();
                         glib::spawn_future_local(async move {
@@ -393,7 +408,11 @@ fn begin(app: &Rc<App>, address: &Address, then: Option<Goal>, tries: usize) {
                             }
                         });
                     }
-                    let open = gio::spawn_blocking(move || remote::Sftp::open(&socket)).await;
+                    let open = gio::spawn_blocking(move || match way {
+                        Way::Ssh(socket) => remote::Sftp::open(&socket),
+                        Way::Files(files) => Ok(*files),
+                    })
+                    .await;
                     if !app.links.get(name).is_some_and(|l| Rc::ptr_eq(&l, &link)) {
                         return; // ended meanwhile
                     }
@@ -532,12 +551,41 @@ fn ask(
             "Check that this fingerprint matches one from the server's owner:".to_owned(),
             "Trust and connect",
         ),
+        Question::Certificate {
+            host, why, changed, ..
+        } => (
+            match changed {
+                true => format!("{host} has another certificate than before"),
+                false => format!("Is this really {host}?"),
+            },
+            format!(
+                "Its certificate could not be verified: {why}. {}Check that this fingerprint \
+                 (SHA-256) matches one from the server's owner:",
+                if *changed {
+                    "It may have been renewed, or someone may be intercepting the connection. "
+                } else {
+                    "That is usual for a server at home. "
+                }
+            ),
+            "Trust and connect",
+        ),
         Question::Passphrase(key) => (
             "This key is locked".into(),
             format!("Type the passphrase of {key}"),
             "Unlock",
         ),
-        Question::Password(who) => (format!("Password for {who}"), String::new(), "Sign in"),
+        Question::Password(who) => (
+            format!("Password for {who}"),
+            match link.address.is_plain() {
+                true => {
+                    "This connection is not encrypted. Others on the way can read the password \
+                         and all files. If the server can do it, use davs:// instead of dav://."
+                        .into()
+                }
+                false => String::new(),
+            },
+            "Sign in",
+        ),
         Question::Server { who, text } => (
             format!("Signing in as {who}"),
             format!("The server asks:\n{text}"),
@@ -589,6 +637,18 @@ fn ask(
             if !others.is_empty() {
                 add(props::text(others).upcast_ref());
             }
+            d.set_default_response(gtk::ResponseType::Cancel);
+        }
+        Question::Certificate { fingerprint, .. } => {
+            // On two lines, so that it can be compared piece by piece.
+            let (a, b) = fingerprint
+                .split_at_checked(48)
+                .unwrap_or((fingerprint, ""));
+            let l = props::text(&format!("{a}\n{b}"));
+            l.add_css_class("monospace");
+            l.set_wrap(false);
+            l.set_max_width_chars(-1);
+            add(l.upcast_ref());
             d.set_default_response(gtk::ResponseType::Cancel);
         }
         Question::Note(_) => {}
@@ -647,8 +707,11 @@ fn ask(
     first.map(|w| w.grab_focus());
 }
 
-fn rows(s: Settings) -> Vec<(&'static str, String)> {
+fn rows(s: Settings, web: bool) -> Vec<(&'static str, String)> {
     let mut rows = vec![("Address", s.host), ("Port", s.port), ("User", s.user)];
+    if web {
+        return rows;
+    }
     rows.extend(s.jump.map(|j| ("Goes through", j)));
     rows.extend(s.command.map(|c| ("Connects with", c)));
     let keys = match s.keys.is_empty() {
@@ -737,7 +800,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
     });
     win.present();
     button.grab_focus();
-    let address = address.clone();
+    let (address, web) = (address.clone(), address.is_web());
     let app = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         let asked = gio::spawn_blocking(move || {
@@ -754,7 +817,7 @@ pub fn open(app: &Rc<App>, address: &Address) {
         let rows = match asked.await {
             Ok(Ok(s)) => {
                 kept = keep::all(&s);
-                rows(s)
+                rows(s, web)
             }
             Ok(Err(e)) => vec![("SSH settings", format!("Can't be used: {e}"))],
             Err(_) => vec![("SSH settings", "Can't be read".into())],

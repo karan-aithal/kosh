@@ -76,10 +76,12 @@ pub async fn what(server: &Address, q: &Question) -> Option<What> {
     match q {
         Question::Passphrase(key) => Some(passphrase(key)),
         Question::Password(who) => {
-            let server = server.clone();
+            let (server, web) = (server.clone(), server.is_web());
             let s = gio::spawn_blocking(move || remote::settings(&server, None)).await;
             let s = s.ok()?.ok()?;
-            (*who == format!("{}@{}", s.user, s.host)).then(|| password(&s))
+            // With WebDAV nothing lies on the way that could ask.
+            let own = web || *who == format!("{}@{}", s.user, s.host);
+            own.then(|| password(&s))
         }
         _ => None,
     }

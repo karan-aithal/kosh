@@ -32,10 +32,17 @@ pub enum Event {
     Ask(u64, u32, Question, Reply),
     /// Answered, or nobody waits for the answer any more.
     Over(u64),
-    /// Signed in. The socket others join through.
-    Ready(PathBuf),
+    /// Signed in.
+    Ready(Way),
     /// Always the last one.
     Ended(End),
+}
+
+/// How to get to the files.
+pub enum Way {
+    /// The socket others join through.
+    Ssh(PathBuf),
+    Files(Box<crate::Sftp>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -62,7 +69,7 @@ pub enum Failure {
 }
 
 /// Where the answer goes. Dropped without one, nothing was answered.
-pub struct Reply(UnixStream);
+pub struct Reply(pub(crate) UnixStream);
 
 impl Reply {
     /// The text is not kept.
@@ -83,8 +90,8 @@ impl Drop for Reply {
 /// Ends when dropped.
 pub struct Connection {
     /// The thread sees it close.
-    stop: UnixStream,
-    thread: JoinHandle<()>,
+    pub(crate) stop: UnixStream,
+    pub(crate) thread: JoinHandle<()>,
 }
 
 impl Connection {
@@ -106,6 +113,9 @@ pub fn connect(
     helper: PathBuf,
     mut tell: impl FnMut(Event) + Send + 'static,
 ) -> io::Result<Connection> {
+    if to.is_web() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     crate::no_dumps()?;
     let (mine, stop) = UnixStream::pair()?;
     let to = to.clone();
@@ -318,7 +328,7 @@ fn run(
         }
         if !ready && socket.exists() {
             ready = true;
-            tell(Event::Ready(socket.clone()));
+            tell(Event::Ready(Way::Ssh(socket.clone())));
         }
         if on[1] {
             ssh.end();

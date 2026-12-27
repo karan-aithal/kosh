@@ -19,7 +19,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bubblewrap openssh-client openssh-server build-essential pkg-config curl git ca-certificates \
-            libgtk-4-dev libadwaita-1-dev libsecret-1-dev gnome-keyring dbus procps ffmpeg less zip unzip p7zip-full zstd xz-utils bzip2 xvfb xauth adwaita-icon-theme fonts-dejavu-core restic
+            libgtk-4-dev libadwaita-1-dev libsecret-1-dev gnome-keyring dbus procps ffmpeg less zip unzip p7zip-full zstd xz-utils bzip2 xvfb xauth adwaita-icon-theme fonts-dejavu-core restic rclone glib-networking openssl
       - uses: actions/checkout@v4    # P0-08: replace the tag by its commit
         with:
           persist-credentials: false
@@ -35,6 +35,7 @@ jobs:
         env:
           FM_TEST_LOGIN: visitor:only-in-this-container
           FM_TEST_RESTIC: restic
+          FM_TEST_RCLONE: rclone
       - name: Test the keyring, with one that is made for this
         run: |
           dbus-run-session -- sh -c 'printf x | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&

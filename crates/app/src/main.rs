@@ -616,7 +616,7 @@ impl App {
                     }
                     let name = path
                         .file_name()
-                        .map_or("File System".into(), |n| n.to_string_lossy());
+                        .map_or("File System".into(), |_| remote::name(&path));
                     p.0.tab.set_text(&name);
                     p.0.tab.set_tooltip_text(Some(&remote::shown(&path)));
                     p.speak_as(&format!("Files in {name}"));
@@ -772,6 +772,9 @@ impl App {
         let pane = self.current();
         if act.needs_files() && pane.as_ref().is_some_and(|p| p.is_remote()) {
             return Some("not built yet for servers");
+        }
+        if act.touches_files() && pane.as_ref().is_some_and(|p| p.is_web()) {
+            return Some("not built yet for WebDAV");
         }
         if act.changes_files() && pane.is_some_and(|p| p.is_offline()) {
             return Some("not connected");

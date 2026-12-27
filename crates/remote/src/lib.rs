@@ -1,12 +1,16 @@
-//! Other computers, reached through the system's own `ssh`. No private key is read here.
+//! Other computers, reached through the system's own `ssh`, or with WebDAV. No private key is
+//! read here.
 mod connect;
+mod dav;
 mod hosts;
+mod http;
 mod place;
 mod question;
 mod sftp;
-pub use connect::{connect, joining, terminal, Connection, End, Event, Failure, Reply};
+pub use connect::{connect, joining, terminal, Connection, End, Event, Failure, Reply, Way};
+pub use dav::connect_web;
 pub use hosts::{from_config, settings, user_config, Address, Settings};
-pub use place::{above, at, on, shown, split, typed};
+pub use place::{above, at, name, on, shown, split, typed};
 pub use question::Question;
 pub use sftp::{
     count, find, for_copying, is_dir, is_open, read, set_open, size, there, Attrs, Inside, Kind,

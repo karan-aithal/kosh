@@ -82,6 +82,7 @@
 | P6-06 | done, see "Workspaces (P6-06)" at the end |
 | P6-07 | done, see "Command palette (P6-07)" at the end |
 | P6-08 | done, see "Encrypted backup (P6-08)" at the end; to a folder or drive, not to servers |
+| P6-09 | WebDAV: connecting and browsing done, see "WebDAV (P6-09)" at the end; reading and changing files next. S3 not started, the owner chose WebDAV first (2026-12-27) |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1203,3 +1204,20 @@ Ctrl+Shift+P lists every action with its shortcut. Menus, buttons, shortcuts and
 Tests: two in `app/src/keys.rs`: every action is found by its title, and menus and buttons name only actions that exist. All 98 test programs of both builds pass in a sandbox. Tried in a sandboxed window with demo files: 76 of the 78 commands started once each from the palette, without a crash or a serious warning (left out: the palette itself and the owner's own terminal program). The results were looked at for copying, cutting, trash, deleting, renaming, duplicating, links, archives, opening, sorting, terminals, and for pausing, cancelling and trying again.
 
 Not tested: the reasons "not connected" and "not built yet for servers" in a window with a real server, Orca, high contrast, Wayland. For most other commands only that the program goes on was checked, not every result.
+
+## WebDAV (P6-09)
+
+First part: connecting, browsing, searching for names, properties. "Add a server" also takes `davs://me@example.org/folder` (or `https://`), and without encryption `dav://`. So far one can only look: opening, copying and changing files says "not built yet for WebDAV".
+
+- The app's own SFTP client already works with anything that answers like an SFTP server. `remote/src/sftp/web.rs` does that inside this program and asks the WebDAV server, so the window, tabs and search needed almost no change. It refuses everything that reads or changes a file, so nothing that forgets to ask can do harm.
+- `http.rs` speaks HTTP/1.1 over the network and TLS of GIO, which the window uses anyway: the certificates are those of the whole desktop. Looked at: `ureq` with `rustls` has no way to agree to one certificate, which servers at home need. New direct dependencies of `remote`, all there before: `gio`, `glib`, `quick-xml`, `jiff`. TLS needs the package `glib-networking`, which every Ubuntu desktop has.
+- The folder in the address belongs to the server's name; one can't go above it. In paths the server is `{davs}me@host...`, which can never be one for `ssh`.
+- A certificate that the system does not trust is shown with its fingerprint and the reason, "Cancel" has the focus. What was agreed to is in `certificates` in the data folder. Another one later is asked about again, and the question says so.
+- The password is asked for only when the server wants one, at most three times, and can go into the keyring like those of SSH. Redirects are never followed, so it can't go elsewhere. With `dav://` the question says that others can read it.
+- Answers are measured and cut off if too long. Entries of other folders are passed over, names that can't be names left out, and an answer about another place is an error, not an empty folder.
+
+Limits: only the sign-in "Basic", not "Digest" or a web page. No permissions, no free space, no live updates (F5). All of a folder is read before the first row is shown, at most 256 MB of answer. That a server has gone is noticed at the next question to it, so the sidebar goes on saying "Connected". An address typed while not connected counts as a server of its own. Names of hosts with letters outside of ASCII have to be typed as `xn--...`.
+
+Tests: `remote/tests/web.rs`: `rclone` as a real server (odd names, 3,000 entries, wrong passwords, certificates agreed to and changed), and made-up servers that redirect, send nonsense, close without a word or never answer. Without `rclone` the first part is left out, but not on GitHub. Hostile answers in `dav.rs` and `http.rs`. All 100 test programs of both builds pass in a sandbox. In a sandboxed window with demo files: adding, the certificate, a wrong and the right password, folders, search, properties, what is refused, the server gone, disconnecting, a restart with such a tab.
+
+Not tested: Nextcloud, ownCloud, a NAS or any server elsewhere, a certificate the system trusts, "Remember", a proxy, IPv6, folders with more than 3,000 entries, Orca, high contrast, Wayland. Speed is measured at the end.

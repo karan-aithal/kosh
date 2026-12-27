@@ -21,6 +21,10 @@ fn uri(p: &Path) -> Option<String> {
     let Some((server, path)) = remote::split(p) else {
         return glib::filename_to_uri(p, None).ok().map(Into::into);
     };
+    // ponytail: until files can be copied from there.
+    if server.is_web() {
+        return None;
+    }
     let server = glib::Uri::escape_string(&server.to_string(), Some("@:[]"), false);
     let path = glib::Uri::escape_bytes(path.as_os_str().as_bytes(), Some("/"));
     Some(format!("sftp://{server}{path}"))

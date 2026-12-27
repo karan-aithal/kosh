@@ -1,6 +1,6 @@
 //! Against servers of our own on 127.0.0.1, with throwaway keys. Needs `openssh-server`
 //! installed; its service need not run. The user's own `~/.ssh` is not used.
-use remote::{connect, Address, Connection, End, Event, Failure, Question, Reply};
+use remote::{connect, Address, Connection, End, Event, Failure, Question, Reply, Way};
 use std::{
     fs,
     net::{TcpListener, TcpStream},
@@ -152,7 +152,8 @@ fn asked(rx: &Receiver<Event>) -> (Question, Reply) {
 #[track_caller]
 fn ready(rx: &Receiver<Event>) -> PathBuf {
     match next(rx) {
-        Event::Ready(p) => p,
+        Event::Ready(Way::Ssh(p)) => p,
+        Event::Ready(_) => panic!("not with ssh"),
         Event::Ask(_, _, q, _) => panic!("{q:?}"),
         Event::Ended(e) => panic!("{e:?}"),
         Event::Over(_) => unreachable!(),

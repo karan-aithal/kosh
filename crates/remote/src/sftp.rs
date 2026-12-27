@@ -12,7 +12,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
@@ -24,6 +24,7 @@ pub use transfer::{count, Inside, Kind, SAVE_EVERY};
 
 mod search;
 mod transfer;
+mod web;
 
 /// Requests under way at once, so a distant server is not waited for after each.
 const AT_ONCE: usize = 32;
@@ -70,12 +71,18 @@ struct Answer {
 
 /// `None` once the server has gone.
 type Waiting = Mutex<Option<HashMap<u32, Sender<Answer>>>>;
+/// Both directions of a session, and the program at the other end if there is one.
+struct Ends {
+    to: Box<dyn Write + Send>,
+    from: Box<dyn Read + Send>,
+    child: Option<Child>,
+}
 /// Starts one more session with the same server.
-type Start = Arc<dyn Fn() -> Command + Send + Sync>;
+type Start = Arc<dyn Fn() -> io::Result<Ends> + Send + Sync>;
 
 pub struct Sftp {
-    child: Child,
-    to: Mutex<ChildStdin>,
+    child: Option<Child>,
+    to: Mutex<Box<dyn Write + Send>>,
     waiting: Arc<Waiting>,
     next: AtomicU32,
     /// Where the user starts on this server.
@@ -93,8 +100,10 @@ pub struct Sftp {
 
 impl Drop for Sftp {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = &mut self.child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
@@ -251,6 +260,8 @@ fn status(body: &[u8]) -> io::Result<bool> {
             io::ErrorKind::PermissionDenied,
             "you don't have permission on the server",
         ),
+        // Our own words, see `web`. No server sends this number: it means that there is none.
+        7 => io::Error::other(said.into_owned()),
         _ => {
             let said: String = crate::question::plain(&said).chars().take(200).collect();
             io::Error::other(format!("the server says: {said}"))
@@ -351,16 +362,27 @@ impl Sftp {
 
     /// Speaks with a program that answers as an SFTP server on its output.
     pub fn over(start: impl Fn() -> Command + Send + Sync + 'static) -> io::Result<Sftp> {
-        Sftp::begin(Arc::new(start))
+        Sftp::begin(Arc::new(move || {
+            let mut c = start();
+            c.stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut child = c.stderr(Stdio::null()).spawn()?;
+            let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            };
+            Ok(Ends {
+                to: Box::new(to),
+                from: Box::new(from),
+                child: Some(child),
+            })
+        }))
     }
 
     fn begin(start: Start) -> io::Result<Sftp> {
-        let mut c = start();
-        c.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = c.stderr(Stdio::null()).spawn()?;
-        let (Some(to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        };
+        let Ends {
+            to,
+            mut from,
+            child,
+        } = start()?;
         let mut s = Sftp {
             child,
             to: Mutex::new(to),
@@ -514,6 +536,11 @@ pub fn set_open(server: &Address, files: Option<Arc<Sftp>>) {
     let mut all = lock(&OPEN);
     all.retain(|o| o.0 != *server);
     all.extend(files.map(|f| (server.clone(), f)));
+}
+
+/// The servers whose files can be reached now.
+pub(crate) fn all_open() -> Vec<Address> {
+    lock(&OPEN).iter().map(|o| o.0.clone()).collect()
 }
 
 pub fn is_open(server: &Address) -> bool {

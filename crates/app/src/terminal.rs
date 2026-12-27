@@ -261,6 +261,9 @@ fn shell() -> PathBuf {
 fn add(app: &Rc<App>, pane: &Pane) {
     let (mut run, mut args, mut folder, mut far) = (shell(), vec![], pane.path(), None);
     if let Some((server, there)) = remote::split(&folder) {
+        if server.is_web() {
+            return app.say("A server with WebDAV has files, but no terminal");
+        }
         let Some(join) = app.links.terminal(&server, &there) else {
             return app.say(&format!("Connect to {server} first"));
         };
