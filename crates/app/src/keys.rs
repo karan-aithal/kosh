@@ -39,11 +39,6 @@ impl Action {
         .contains(&self.id)
     }
 
-    /// Not built yet for WebDAV, where so far one can only look and read.
-    pub fn changes_web(&self) -> bool {
-        self.changes_files() || self.id == "send-move"
-    }
-
     /// It works with files of the open folder, more than looking at their names.
     pub fn needs_files(&self) -> bool {
         let looks = [

@@ -30,6 +30,8 @@ const REPLACE: &[u8] = b"posix-rename@openssh.com";
 /// Changes a link itself, never what it leads to.
 const LSETSTAT: &[u8] = b"lsetstat@openssh.com";
 const LIMITS: &[u8] = b"limits@openssh.com";
+/// Only `web` has it, which is no real server. As a request it is `replace`.
+pub(super) const WEB: &[u8] = b"webdav";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -179,9 +181,14 @@ impl Sftp {
         )
     }
 
+    /// Over WebDAV: no links, no permissions, and it may show a folder as it was a while ago.
+    pub fn is_web(&self) -> bool {
+        self.has(WEB)
+    }
+
     /// Can `replace` work?
     pub fn replaces(&self) -> bool {
-        self.has(REPLACE)
+        self.has(REPLACE) || self.is_web()
     }
 
     /// Can the server be told to save a file for good?
@@ -332,7 +339,10 @@ impl Sftp {
     ) -> io::Result<bool> {
         let mode = like.mode.unwrap_or(0o644) & 0o777;
         let how = Body::default().text(bytes(path)).u32(how);
+        let t = seconds(like.mtime);
         let how = match start {
+            // It has to be told the size before the first byte.
+            0 if self.is_web() => how.u32(1 | 4 | 8).u64(like.size).u32(mode).u32(t).u32(t),
             0 => how.u32(4).u32(mode),
             _ => how.u32(0),
         };
@@ -380,7 +390,6 @@ impl Sftp {
             if self.has(FSYNC) {
                 asked.push_back((self.ask(kind::EXTENDED, &[FSYNC, handle])?, None));
             }
-            let t = seconds(like.mtime);
             let what = Body::default().text(handle).u32(8).u32(t).u32(t);
             let timed = self.ask_with(kind::FSETSTAT, what)?;
             let now = self.ask(kind::FSTAT, &[handle])?;
@@ -498,16 +507,15 @@ impl Sftp {
     }
 
     /// Puts a file in the place of another, which is gone for good. In one step, so there is
-    /// always one of the two.
+    /// always one of the two; but not over WebDAV, where a server may remove the old one first.
+    /// If it stops then, the new one is still where it was.
     pub fn replace(&self, from: &Path, to: &Path, stop: &AtomicBool) -> io::Result<()> {
-        if !self.has(REPLACE) {
+        let what = if self.is_web() { WEB } else { REPLACE };
+        if !self.has(what) {
             let why = "this server can't replace a file safely; delete the old one first";
             return Err(io::Error::other(why));
         }
-        let how = Body::default()
-            .text(REPLACE)
-            .text(bytes(from))
-            .text(bytes(to));
+        let how = Body::default().text(what).text(bytes(from)).text(bytes(to));
         self.act(kind::EXTENDED, how, stop)
     }
 

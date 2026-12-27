@@ -368,6 +368,8 @@ struct Ctx<'a> {
     undoable: bool,
     replaced: Option<PathBuf>,
     skipped: u32,
+    /// Files whose time a server did not keep.
+    untimed: Vec<PathBuf>,
     /// The originals go away afterwards. Only used when one side is on a server.
     moving: bool,
     /// What a move has brought from a server so far, the inside of a folder before the folder.
@@ -1207,6 +1209,7 @@ impl Ops {
             undoable: true,
             replaced: None,
             skipped: 0,
+            untimed: vec![],
             moving: false,
             brought: Vec::new(),
             item: self.job.map(|j| j.1),

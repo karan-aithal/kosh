@@ -7,6 +7,7 @@ use std::{
     os::unix::net::UnixStream,
     rc::Rc,
     sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -14,6 +15,10 @@ use zeroize::Zeroizing;
 const CONNECT: u32 = 20;
 /// Some servers think for long about a large folder.
 const SILENT: u32 = 120;
+/// The same after a change: some put a large file together before they answer.
+const SILENT_AFTER: u32 = 600;
+/// Servers close a line that was not used for some seconds. A change is not sent on one that old.
+const FRESH: Duration = Duration::from_secs(2);
 const MOST_LINE: u64 = 16 << 10;
 const MOST_LINES: usize = 200;
 const BROKE_OFF: &str = "the server broke off in the middle";
@@ -145,6 +150,19 @@ impl Site {
         }
     }
 
+    /// As in the first lines of a request: without the usual number.
+    fn short(&self) -> String {
+        let name = self.name();
+        let usual = if self.tls { ":443" } else { ":80" };
+        name.strip_suffix(usual).unwrap_or(&name).to_owned()
+    }
+
+    /// The whole address of a path that is written as in one.
+    pub fn address(&self, path: &str) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://{}{path}", self.short())
+    }
+
     /// For the user, and for the file of certificates.
     pub fn name(&self) -> String {
         match self.host.contains(':') {
@@ -166,6 +184,8 @@ impl Read for In {
 struct Wire {
     out: gio::OutputStream,
     from: BufReader<In>,
+    socket: gio::Socket,
+    used: Instant,
     /// Closes when dropped.
     _all: gio::IOStream,
 }
@@ -313,6 +333,37 @@ fn head(from: &mut impl BufRead) -> io::Result<(Head, Left)> {
     Err(odd())
 }
 
+/// The start of a request with a body of `size` bytes, and that body if it is there already.
+fn request(
+    site: &Site,
+    method: &str,
+    path: &str,
+    more: &str,
+    size: u64,
+    body: &str,
+) -> io::Result<Zeroizing<String>> {
+    // Everything else could begin a line of its own.
+    if !path.starts_with('/') || path.contains(|c: char| !c.is_ascii_graphic()) {
+        return Err(odd());
+    }
+    let start = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: file-manager\r\n\
+         Accept-Encoding: identity\r\nContent-Length: {size}\r\n{more}",
+        site.short(),
+    );
+    let sign = lock(&site.sign).clone();
+    let sign = sign.as_ref().map_or("", |s| s.as_str());
+    let (before, after) = match sign {
+        "" => ("", "\r\n"),
+        _ => ("Authorization: Basic ", "\r\n\r\n"),
+    };
+    // Made large enough at once, so that no copy of the password stays in memory.
+    let parts = [&start, before, sign, after, body];
+    let mut all = Zeroizing::new(String::with_capacity(parts.iter().map(|p| p.len()).sum()));
+    parts.iter().for_each(|p| all.push_str(p));
+    Ok(all)
+}
+
 /// One line to the server. It is kept open from one question to the next.
 pub(crate) struct Line {
     stop: gio::Cancellable,
@@ -353,6 +404,8 @@ impl Line {
         Ok(Wire {
             out: all.output_stream(),
             from: BufReader::new(In(all.input_stream(), self.stop.clone())),
+            socket: plain.socket(),
+            used: Instant::now(),
             _all: all,
         })
     }
@@ -368,29 +421,7 @@ impl Line {
         body: &str,
         take: impl FnOnce(&Head, &mut dyn Read) -> io::Result<T>,
     ) -> Result<T, Fault> {
-        // Everything else could begin a line of its own.
-        if !path.starts_with('/') || path.contains(|c: char| !c.is_ascii_graphic()) {
-            return Err(odd().into());
-        }
-        let name = site.name();
-        let usual = if site.tls { ":443" } else { ":80" };
-        let start = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: file-manager\r\n\
-             Accept-Encoding: identity\r\nContent-Length: {}\r\n{more}",
-            name.strip_suffix(usual).unwrap_or(&name),
-            body.len()
-        );
-        let sign = lock(&site.sign).clone();
-        let sign = sign.as_ref().map_or("", |s| s.as_str());
-        let (before, after) = match sign {
-            "" => ("", "\r\n"),
-            _ => ("Authorization: Basic ", "\r\n\r\n"),
-        };
-        // Made large enough at once, so that no copy of the password stays in memory.
-        let parts = [&start, before, sign, after, body];
-        let mut all = Zeroizing::new(String::with_capacity(parts.iter().map(|p| p.len()).sum()));
-        parts.iter().for_each(|p| all.push_str(p));
-
+        let all = request(site, method, path, more, body.len() as u64, body)?;
         let old = self.wire.take();
         let used = old.is_some();
         let mut wire = match old {
@@ -404,6 +435,67 @@ impl Line {
             said = self.send(&mut wire, &all);
         }
         let (head, left) = said?;
+        self.finish(wire, head, left, take)
+    }
+
+    /// Asks for a change, with `size` bytes that `give` puts into the empty buffer it gets, some
+    /// at a time. It is sent once: if the line breaks, nobody knows whether it was done.
+    #[allow(clippy::too_many_arguments)]
+    pub fn change(
+        &mut self,
+        site: &Site,
+        method: &str,
+        path: &str,
+        more: &str,
+        size: u64,
+        mut give: impl FnMut(&mut Vec<u8>) -> io::Result<()>,
+        take: impl FnOnce(&Head) -> io::Result<()>,
+    ) -> Result<(), Fault> {
+        let all = request(site, method, path, more, size, "")?;
+        let old = self.wire.take().filter(|w| w.used.elapsed() < FRESH);
+        let mut wire = match old {
+            Some(w) => w,
+            None => self.open(site)?,
+        };
+        wire.socket.set_timeout(SILENT_AFTER);
+        let mut sent = self.write(&mut wire, all.as_bytes());
+        let (mut left, mut buf) = (size, vec![]);
+        while left > 0 && sent.is_ok() {
+            buf.clear();
+            give(&mut buf)?; // the line is dropped, so the server knows that it has not all
+            left = left.checked_sub(buf.len() as u64).ok_or_else(odd)?;
+            sent = self.write(&mut wire, &buf);
+        }
+        // A server that does not want it may say why and close before it has read all.
+        let (head, rest) = match (head(&mut wire.from), sent) {
+            (Ok(said), _) => said,
+            (Err(_), Err(e)) => return Err(e),
+            (Err(e), _) => return Err(e.into()),
+        };
+        if left > 0 && head.status < 300 {
+            return Err(odd().into());
+        }
+        self.finish(wire, head, rest, |head, _| take(head))
+    }
+
+    fn write(&self, wire: &mut Wire, all: &[u8]) -> Result<(), Fault> {
+        match wire.out.write_all(all, Some(&self.stop))?.1 {
+            Some(e) => Err(e.into()),
+            None => Ok(()),
+        }
+    }
+
+    pub fn stop(&self) -> gio::Cancellable {
+        self.stop.clone()
+    }
+
+    fn finish<T>(
+        &mut self,
+        mut wire: Wire,
+        head: Head,
+        left: Left,
+        take: impl FnOnce(&Head, &mut dyn Read) -> io::Result<T>,
+    ) -> Result<T, Fault> {
         let ends = matches!(left, Left::UntilClosed);
         let mut from = Body {
             from: &mut wire.from,
@@ -415,6 +507,8 @@ impl Line {
         let clean = rest.is_ok() && matches!(from.left, Left::Nothing) && !ends;
         let close = head.get("connection").unwrap_or_default();
         if clean && !close.to_ascii_lowercase().contains("close") {
+            wire.socket.set_timeout(SILENT);
+            wire.used = Instant::now();
             self.wire = Some(wire);
         }
         if self.stop.is_cancelled() {
@@ -424,10 +518,7 @@ impl Line {
     }
 
     fn send(&self, wire: &mut Wire, all: &str) -> Result<(Head, Left), Fault> {
-        let (_, failed) = wire.out.write_all(all.as_bytes(), Some(&self.stop))?;
-        if let Some(e) = failed {
-            return Err(e.into());
-        }
+        self.write(wire, all.as_bytes())?;
         Ok(head(&mut wire.from)?)
     }
 }

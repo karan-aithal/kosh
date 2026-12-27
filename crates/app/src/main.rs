@@ -773,9 +773,6 @@ impl App {
         if act.needs_files() && pane.as_ref().is_some_and(|p| p.is_remote()) {
             return Some("not built yet for servers");
         }
-        if act.changes_web() && pane.as_ref().is_some_and(|p| p.is_web()) {
-            return Some("not built yet for WebDAV");
-        }
         if act.changes_files() && pane.is_some_and(|p| p.is_offline()) {
             return Some("not connected");
         }
@@ -989,16 +986,6 @@ impl App {
     /// As `send`, when one side is on a server.
     async fn send_far(self: &Rc<Self>, kind: Kind, items: Vec<PathBuf>, dst: PathBuf) -> bool {
         let far = |p: &Path| remote::split(p).is_some();
-        let web = |p: &Path| remote::split(p).is_some_and(|s| s.0.is_web());
-        // ponytail: until writing over WebDAV is built. The server's side refuses it as well, but
-        // a move would find that out only after all was copied.
-        if web(&dst) || (kind == Kind::Move && items.iter().any(|i| web(i))) {
-            self.say(match web(&dst) {
-                true => "Nothing was copied: putting files on a WebDAV server is not built yet",
-                false => "Nothing was moved: a WebDAV server can only be copied from so far",
-            });
-            return false;
-        }
         let to_server = far(&dst);
         let done = match kind {
             Kind::Move => "moved",
@@ -1188,6 +1175,7 @@ impl App {
         let Some((server, _)) = items.first().and_then(|p| remote::split(p)) else {
             return;
         };
+        let web = server.is_web();
         let d = gtk::MessageDialog::builder()
             .transient_for(&self.win)
             .modal(true)
@@ -1218,7 +1206,13 @@ impl App {
                 if n.unread > 0 {
                     text += &format!(" {} folder(s) can't be read.", n.unread);
                 }
-                text += "\n\nThis server has no trash. They can't be brought back.";
+                text += match web {
+                    true => {
+                        "\n\nThey can't be brought back from here. Some servers keep deleted files \
+                         for a while, on their own web page."
+                    }
+                    false => "\n\nThis server has no trash. They can't be brought back.",
+                };
                 d.set_secondary_text(Some(&text));
                 d.set_response_sensitive(gtk::ResponseType::Accept, ready);
             }

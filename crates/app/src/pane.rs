@@ -971,11 +971,6 @@ impl Pane {
         remote::split(&self.0.state.borrow().path).is_some()
     }
 
-    /// The same for a server with WebDAV.
-    pub fn is_web(&self) -> bool {
-        remote::split(&self.0.state.borrow().path).is_some_and(|p| p.0.is_web())
-    }
-
     fn offline(&self, wanted: &Path) {
         if let Some(f) = &*self.0.on_offline.borrow() {
             f(wanted);

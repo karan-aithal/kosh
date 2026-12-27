@@ -195,7 +195,17 @@ pub(crate) fn failed(head: &Head) -> io::Error {
         ),
         403 => (io::ErrorKind::PermissionDenied, "you don't have permission"),
         404 | 410 => (io::ErrorKind::NotFound, "it is not there any more"),
+        409 => (
+            io::ErrorKind::Other,
+            "the folder it belongs in is not there",
+        ),
+        412 => (
+            io::ErrorKind::Other,
+            "something with that name is there already",
+        ),
+        413 => (io::ErrorKind::Other, "it is too large for this server"),
         423 => (io::ErrorKind::Other, "it is locked"),
+        507 => (io::ErrorKind::Other, "the server has no space left"),
         429 | 503 => (
             io::ErrorKind::Other,
             "the server is too busy, try again later",

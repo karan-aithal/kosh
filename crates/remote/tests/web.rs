@@ -59,15 +59,20 @@ fn rclone(dir: &Path, more: &[&str]) -> Option<Server> {
         return None;
     }
     for _ in 0..20 {
+        // One after the other: a program that starts holds for a moment what is open here, so the
+        // port of another test could still seem to answer.
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         drop(l);
         let mut c = Command::new(&program);
         c.args(["--config", "/dev/null", "serve", "webdav"])
             .arg(dir);
-        c.args(["--addr", &format!("127.0.0.1:{port}"), "--read-only"]);
+        c.args(["--addr", &format!("127.0.0.1:{port}")]);
         let c = c.args(["--user", "J D", "--pass", "gehäim:1"]).args(more);
         let mut s = Server(c.stderr(Stdio::null()).spawn().unwrap(), port);
+        drop(one);
         let end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end && s.0.try_wait().unwrap().is_none() {
             if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -162,7 +167,9 @@ fn folders_of_a_real_server() {
     let f = fs::File::open(tree.join("off/in ner/a b")).unwrap();
     f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(784_111_777))
         .unwrap();
-    let Some(s) = rclone(&tree, &[]) else { return };
+    let Some(s) = rclone(&tree, &["--read-only"]) else {
+        return;
+    };
     let to = format!("dav://J%20D@127.0.0.1:{}/off", s.1);
 
     let (_c, rx) = start(&to, &d.at("known"));
@@ -217,16 +224,15 @@ fn folders_of_a_real_server() {
     let e = files.part(Path::new("/no"), 0, 1, &NO).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
 
-    // So far nothing can be changed.
+    // This server lets nothing be changed, and that is said.
     let (p, a) = (Path::new("/in ner/a b"), a);
     let e = files.make_dir(Path::new("/new"), 0o755, &NO).unwrap_err();
-    assert!(e.to_string().contains("not built yet"), "{e}");
+    assert!(!e.to_string().is_empty());
     assert!(files.rename(p, Path::new("/new"), &NO).is_err());
     assert!(files.remove(p, &NO).is_err());
     assert!(files
         .send(Path::new("/n"), &a, 0, &NO, |_, _| Ok(()), |_| ())
         .is_err());
-    assert!(files.may_write(p, &NO).is_err());
     assert!(files.overwrite(p, &a, &NO, |_, _| Ok(())).is_err());
     assert_eq!(names(&files, "/in ner"), want);
 
@@ -590,7 +596,7 @@ fn files_of_a_real_server() {
 
 /// Looks like a file of `size` bytes from a certain time.
 fn file(size: usize) -> String {
-    let body = format!("<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/x/f</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{size}</D:getcontentlength><D:getlastmodified>Mon, 06 Nov 1994 08:49:37 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>");
+    let body = format!("<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/x/f</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{size}</D:getcontentlength><D:getlastmodified>Sun, 06 Nov 1994 08:49:37 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>");
     sent("207 Multi-Status", "", &body)
 }
 
@@ -680,4 +686,188 @@ fn partial(t: &str, at: usize, more: &str) -> String {
 
 fn start_at(port: u16, known: &Path) -> (Connection, Receiver<Event>) {
     start(&format!("dav://127.0.0.1:{port}/x"), known)
+}
+
+/// Everything here happens in the test's own folder.
+#[test]
+fn changes_on_a_real_server() {
+    let d = Dir::new("changes");
+    let tree = d.at("tree");
+    fs::create_dir_all(tree.join("off/keep/in")).unwrap();
+    fs::write(tree.join("off/keep/in/f"), "f").unwrap();
+    fs::write(tree.join("above"), "a").unwrap();
+    // It looks again each time, so what is changed here is seen at once.
+    let Some(s) = rclone(&tree, &["--dir-cache-time", "0s"]) else {
+        return;
+    };
+    let to = format!("dav://J%20D@127.0.0.1:{}/off", s.1);
+    let (_c, rx) = start(&to, &d.at("known"));
+    asked(&rx).1.answer("gehäim:1").unwrap();
+    let files = ready(&rx);
+    assert!(files.is_web() && files.replaces() && !files.saves());
+    let p = Path::new;
+    let like = |size: usize| Attrs {
+        size: size as u64,
+        mode: Some(0o600),
+        mtime: 784_111_777,
+        owner: None,
+    };
+    let send = |at: &str, data: &[u8]| {
+        let give = |from: u64, buf: &mut [u8]| {
+            let from = from as usize;
+            buf.copy_from_slice(&data[from..from + buf.len()]);
+            Ok(())
+        };
+        files.send(p(at), &like(data.len()), 0, &NO, give, |_| ())
+    };
+    let here = |f: &str| fs::read(tree.join("off").join(f)).unwrap();
+
+    let odd = "/a b%41#?&ä;<";
+    files.make_dir(p(odd), 0o700, &NO).unwrap();
+    let e = files.make_dir(p(odd), 0o700, &NO).unwrap_err();
+    assert!(e.to_string().contains("already"), "{e}");
+    let large = content((6 << 20) + 5);
+    for (name, data) in [("large", &large[..]), ("empty", b""), ("one", b"1")] {
+        send(&format!("{odd}/{name}"), data).unwrap();
+        assert!(here(&format!("{}/{name}", &odd[1..])) == data, "{name}");
+    }
+    // Never over another one, unless that is asked for.
+    let one = format!("{odd}/one");
+    let e = send(&one, b"2").unwrap_err();
+    assert!(e.to_string().contains("already"), "{e}");
+    assert!(send(odd, b"2").is_err(), "a folder");
+    assert!(send("/no/x", b"2").is_err());
+    files.may_write(p(&one), &NO).unwrap();
+    assert_eq!(here("a b%41#?&ä;</one"), b"1");
+    let give = |_: u64, buf: &mut [u8]| {
+        buf.fill(b'3');
+        Ok(())
+    };
+    files.overwrite(p(&one), &like(3), &NO, give).unwrap();
+    assert_eq!(here("a b%41#?&ä;</one"), b"333");
+    let e = files.overwrite(p("/no"), &like(3), &NO, give).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+    // Names, of files and folders.
+    assert!(files.rename(p(&one), p("/two %"), &NO).unwrap());
+    assert!(!files.rename(p("/two %"), p("/keep"), &NO).unwrap());
+    assert!(files.rename(p(odd), p("/dir"), &NO).unwrap());
+    assert!(here("dir/large") == large);
+    let e = files.rename(p("/gone"), p("/x"), &NO).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    files.replace(p("/two %"), p("/dir/large"), &NO).unwrap();
+    assert_eq!(here("dir/large"), b"333");
+    for (from, to) in [("/dir/large", "/keep"), ("/keep", "/dir/large")] {
+        let e = files.replace(p(from), p(to), &NO).unwrap_err();
+        assert!(e.to_string().contains("only a file"), "{e}");
+    }
+
+    // Cancelled in the middle: nothing hangs, and the next one works.
+    let stop = AtomicBool::new(false);
+    let half = |at: u64, buf: &mut [u8]| {
+        buf.fill(1);
+        stop.store(at > 2 << 20, Ordering::Relaxed);
+        Ok(())
+    };
+    let e = files.send(p("/half"), &like(9 << 20), 0, &stop, half, |_| ());
+    assert_eq!(e.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    send("/after", b"x").unwrap();
+    // The one who gives it fails.
+    let fails = |_: u64, _: &mut [u8]| Err(std::io::Error::other("no more"));
+    let e = files.send(p("/half2"), &like(9), 0, &NO, fails, |_| ());
+    assert_eq!(e.unwrap_err().to_string(), "no more");
+
+    // A folder with something in it is not taken for an empty one.
+    let folder = files.stat(p("/keep/in"), &NO).unwrap();
+    let e = files.remove_same(&[("/keep/in".into(), folder)], &NO);
+    assert!(e.unwrap_err().to_string().contains("not empty"));
+    for top in ["/", "/..", "/dir/.."] {
+        let e = files.make_dir(p(top), 0o700, &NO).unwrap_err();
+        assert!(e.to_string().contains("whole server"), "{e}");
+        assert!(files.rename(p("/dir"), p(top), &NO).is_ok_and(|r| !r));
+        assert!(files.rename(p(top), p("/new"), &NO).is_err());
+    }
+    files.remove(p("/dir"), &NO).unwrap();
+    assert!(!tree.join("off/dir").exists());
+    assert_eq!(here("keep/in/f"), b"f");
+    assert_eq!(fs::read(tree.join("above")).unwrap(), b"a");
+    // What it can't do is said, and nothing happens.
+    let link = std::ffi::OsStr::new("x");
+    assert!(files.make_link(link, p("/link"), &NO).is_err());
+    assert!(files.set_modes(&[("/after".into(), 0o600)], &NO)[0].is_err());
+}
+
+#[test]
+fn changes_are_sent_once() {
+    let d = Dir::new("once");
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (h, silent) = (heard.clone(), Arc::new(AtomicBool::new(true)));
+    let quiet = silent.clone();
+    let port = made_up(move |q, _| {
+        let what = q.split(' ').next().unwrap().to_owned();
+        if what == "PROPFIND" {
+            return match q.split(' ').nth(1).unwrap() {
+                "/x/f" => file(3),
+                p if p.contains("new") => sent("404 N", "", ""),
+                p => folder(p, &[]),
+            };
+        }
+        h.lock().unwrap().push(q.to_owned());
+        if quiet.load(Ordering::Relaxed) {
+            return String::new(); // the line closes without a word
+        }
+        match what.as_str() {
+            "PUT" => sent("507 No", "", ""),
+            "DELETE" => sent("207 M", "", ""),
+            "MOVE" => sent("412 No", "", ""),
+            _ => sent("423 No", "", ""),
+        }
+    });
+    let (_c, rx) = start_at(port, &d.at("known"));
+    let files = ready(&rx);
+    let p = Path::new;
+    let like = files.stat(p("/f"), &NO).unwrap();
+    let try_all = || {
+        let give = |_: u64, _: &mut [u8]| Ok(());
+        let all = [
+            files.make_dir(p("/new"), 0, &NO),
+            files.send(p("/new"), &like, 0, &NO, give, |_| ()).map(drop),
+            files.remove(p("/f"), &NO),
+            files.rename(p("/f"), p("/new"), &NO).map(drop),
+        ];
+        let all: Vec<_> = all
+            .into_iter()
+            .map(|r| r.unwrap_err().to_string())
+            .collect();
+        let mut asked = std::mem::take(&mut *heard.lock().unwrap());
+        asked.sort();
+        (all, asked)
+    };
+    let (why, asked) = try_all();
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(
+        why.iter().all(|w| w.contains("may have been done")),
+        "{why:?}"
+    );
+    let has = |i: usize, t: &str| assert!(asked[i].contains(t), "{}", asked[i]);
+    has(0, "DELETE /x/f HTTP");
+    has(1, "MKCOL /x/new/ HTTP");
+    has(2, "MOVE /x/f HTTP");
+    has(
+        2,
+        &format!("Destination: http://127.0.0.1:{port}/x/new\r\nOverwrite: F\r\n"),
+    );
+    has(3, "PUT /x/new HTTP");
+    has(3, "Content-Length: 3\r\n");
+    has(3, "X-OC-Mtime: 784111777\r\nIf-None-Match: *\r\n");
+    silent.store(false, Ordering::Relaxed);
+    let (why, asked) = try_all();
+    assert_eq!(asked.len(), 4);
+    for (w, want) in why
+        .iter()
+        .zip(["locked", "no space", "not do all", "already"])
+    {
+        assert!(w.contains(want), "{w}");
+    }
+    assert!(rx.try_recv().is_err(), "the connection goes on");
 }

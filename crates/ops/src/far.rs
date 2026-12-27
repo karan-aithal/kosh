@@ -101,6 +101,9 @@ fn same(
 /// computer, or both can share a drive, and names do not tell. So a new folder of our own is made
 /// in the destination, and looked for in the source.
 fn apart(near: &OwnedFd, files: &Sftp, far: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    if files.is_web() {
+        return apart_web(files, far, cancel, |n| Ok(present(near, n)));
+    }
     let name = format!("{STAGE}{}", random_hex()?);
     rfs::mkdirat(near, &*name, Mode::from_raw_mode(0o700))?;
     let same = files.exists(&far.join(&name), cancel);
@@ -111,8 +114,38 @@ fn apart(near: &OwnedFd, files: &Sftp, far: &Path, cancel: &AtomicBool) -> io::R
     }
 }
 
+/// As `apart`, the other way round: made in the source, a folder over WebDAV, and looked for in the
+/// destination. Such a server can go on for minutes with what it knew of a folder, so it would not
+/// see what we made there. If nothing can be made in it, nothing could be taken away either.
+fn apart_web(
+    from: &Sftp,
+    dir: &Path,
+    cancel: &AtomicBool,
+    seen: impl FnOnce(&OsStr) -> io::Result<bool>,
+) -> io::Result<()> {
+    let name = format!("{STAGE}{}", random_hex()?);
+    let there = dir.join(&name);
+    from.make_dir(&there, 0o700, cancel)?;
+    let same = seen(OsStr::new(&name));
+    let folder = Attrs {
+        mode: Some(0o040_700),
+        ..Attrs::default()
+    };
+    from.remove_same(&[(there, folder)], &AtomicBool::new(false))?;
+    match same? {
+        true => Err(same_place()),
+        false => Ok(()),
+    }
+}
+
 /// As `apart`, with the destination `into` on a server.
 fn apart_far(ctx: &Ctx, from: &Folder, files: &Sftp, into: &Path) -> io::Result<()> {
+    if let Folder::Far(source, dir) = from {
+        if source.is_web() {
+            let seen = |n: &OsStr| files.exists(&into.join(n), ctx.cancel);
+            return apart_web(source, dir, ctx.cancel, seen);
+        }
+    }
     let name = format!("{STAGE}{}", random_hex()?);
     let there = into.join(&name);
     files.make_dir(&there, 0o700, ctx.cancel)?;
@@ -259,6 +292,10 @@ fn bring(
         let ours = ctx.stage.as_ref().map(|s| from.with_file_name(&s.1));
         if ours.map_or(Ok(false), |o| files.exists(&o, ctx.cancel))? {
             return Err(same_place());
+        }
+        if files.is_web() {
+            let above = from.parent().unwrap_or(from);
+            apart_web(files, above, ctx.cancel, |n| Ok(present(dst.dir, n)))?;
         }
     }
     let placed = down(ctx, files, from, a, dst, shown, 0)?;
@@ -671,7 +708,8 @@ fn up_one(
     };
     let sort = like.kind();
     let folder = sort == Sort::Folder;
-    if sort == Sort::Other {
+    // WebDAV knows no links.
+    if sort == Sort::Other || (sort == Sort::Link && files.is_web()) {
         not_regular(ctx, shown);
         return Ok(None);
     }
@@ -780,9 +818,7 @@ fn up_one(
                 _ => return Err(changed(shown)),
             };
             if !timed {
-                let what = remote::shown(shown);
-                ctx.warnings
-                    .push(format!("{what}: the server did not keep its time"));
+                ctx.untimed.push(shown.to_owned());
             }
         }
     }
@@ -978,6 +1014,11 @@ fn send(
     if let Src::Far(files, p, a) = src {
         if let Some(placed) = move_there(ctx, yard, files, p, a, into, shown)? {
             return Ok(placed);
+        }
+        if files.is_web() && !std::ptr::eq(*files, yard.files) {
+            let above = p.parent().unwrap_or(p);
+            let seen = |n: &OsStr| yard.files.exists(&into.join(n), ctx.cancel);
+            apart_web(files, above, ctx.cancel, seen)?;
         }
     }
     let placed = up(ctx, yard, src, into, shown)?;
@@ -1418,6 +1459,17 @@ impl Ops {
         let kept = yard.made && files.saves() && r.as_ref().is_err_and(|e| ctx.keeps(e));
         let clean = !kept && (!yard.made || remove_stage(&dst_dir.join(&stage)));
         let mut warnings = ctx.warnings;
+        match ctx.untimed.as_slice() {
+            [] => {}
+            [one] => warnings.push(format!(
+                "{}: the server did not keep its time",
+                remote::shown(one)
+            )),
+            all => warnings.push(format!(
+                "The server did not keep the times of {} files",
+                all.len()
+            )),
+        }
         match r {
             Ok(placed) => {
                 if !clean {
