@@ -60,7 +60,7 @@
 | P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
 | P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
 | P4-13 | done, see "Sorting: learning from corrections (P4-13)" at the end. Files that already lie in a folder do not serve as examples yet |
-| P4-14 | done, see "Sorting: Ollama (P4-14)" at the end. Not yet tried with a real Ollama |
+| P4-14 | done, with LM Studio or llama.cpp in place of Ollama, see "Sorting: LM Studio or llama.cpp (P4-14)" at the end. Not yet tried with a real LM Studio |
 | P5-01, 02 | done, see "Preview: panel, quick view, text (P5-01, P5-02)" at the end; files on servers have no preview yet |
 | P5-03 | done, see "Preview: pictures (P5-03)" at the end; HEIC, AVIF and camera raw only as the desktop's small copy |
 | P5-04 | done, see "Preview: PDF pages (P5-04)" at the end; files over 50 MB have no preview |
@@ -847,22 +847,28 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Tried in the window in a sandbox: teaching with three recipes, after which the other recipes were suggested; undo, forgetting one and all.
 - Not tested: two real drives side by side in the window (only in the database test), hundreds of lessons, a screen reader, an upgrade of a real database (only of made-up ones).
 
-## Sorting: Ollama (P4-14)
+## Sorting: LM Studio or llama.cpp (P4-14)
 
-2026-12-25. Off until the user turns it on in the window "Language model for sorting", which says what is passed to Ollama. The app never starts Ollama and asks it nothing, not even for its models, while the switch is off.
+2026-12-27. The owner wanted these in place of Ollama, which is gone from the program; its old lines in `settings.toml` are ignored, and a yes to Ollama is no yes to these. Off until the user turns it on in the window "Language model for sorting", which says what is passed on, and chooses the program and one of its models. The app never starts either program and asks them nothing, not even for their models, while the switch is off.
 
 - Asked are only documents that the rules and our own model leave open. It works without our own model too. One document at a time: name, name of the folder, the beginning of the text, and what the folders are for.
-- `classify/src/ollama.rs`, about 230 lines on the standard library, no new packages. HTTP 1.0 to a number of this computer: no names, no proxy, no redirect. The address can only be changed in `settings.toml` (`[ai] ollama_url`), and any other than a loopback number is reported and not used.
-- Cloud models: known by `remote_host` or `remote_model`, by a tag that is `cloud` or ends in `-cloud`, or by a size below 1 MB (read in the source of Ollama 0.40.25). They are not offered, the list is checked again before each run, and an answer from another computer ends the asking. That last check comes too late for the one text, which would only matter if a model became a cloud model in the middle of a run.
-- The answer has to be one of `c0`, `c1`, ... or `none`; three that make no sense end the asking. Suggestions say "Suggested by Ollama (experimental)" and have no tick. If it can't help, the review window says why and the rest goes on.
+- `classify/src/local.rs`, on the standard library, no new packages. One way to ask both: `/v1/models` and `/v1/chat/completions` with a `json_schema`. HTTP 1.0 to a number of this computer: no names, no proxy, no redirect. LM Studio is expected at port 1234, llama.cpp at 8080; another address goes into `settings.toml` (`[ai] local_url`), and any other than a loopback number is reported and not used.
+- **Models on other computers can't be recognised.** LM Studio can run a model on another computer of the user (LM Link) and its interface does not say so; llama.cpp can also be started to use others (`--rpc`). The window says it for LM Studio.
+- Not supported: a program that wants a key (`--api-key`, "Require Authentication"). It then says so. A key would have to go into the keyring.
+- The answer has to be one of `c0`, `c1`, ... or `none`. Three answers in all that make no sense, come to no end or are refusals, such as for a text too long for the model, end the asking. Suggestions say "Local model (experimental)" and have no tick. If it can't help, the review window says why and the rest goes on.
+- Models that think first: llama.cpp is told not to let them. For LM Studio no way is documented, so an answer may be 2,000 pieces long before it is given up.
+- The file stands before the list of folders in the question. With the list first, Qwen3 1.7B chose right for 7 of 12 short made-up texts, with the file first for 11 of the same 12. That is too few to say how good it is.
 - ponytail: no limit for the time of a whole run. 180 seconds for one answer, and the user can stop at any time, but then the whole look at the files is lost. Turning the switch off counts from the next look on.
-- Known: any program of any user on this computer could listen at that address while Ollama is not running. The app can't tell.
-- `--label-report` asks Ollama too if it is on, and counts what it chose.
-- Tests: `classify/src/ollama/tests.rs`, against a stand-in. Sixteen protections switched off one at a time; fifteen were noticed at once, the limit for the size of a reply after its test was sharpened. All suites pass in both builds, except the three of `listing` that need more inotify instances.
-- Tried in the window in a sandbox with the stand-in and 58 demo files: switch, choice of a model, with and without our own model, orders in a text, Ollama not running, closing during a slow answer.
-- Not tested: **this code with a real Ollama**, so nothing is known about how good or how fast its suggestions are. Also not: the report with Ollama on, real files, a screen reader.
+- Known: any program of any user on this computer could listen at that address while the chosen one is not running. The app can't tell.
+- `--label-report` asks it too if it is on, and counts what it chose.
+- Tests: `classify/src/local/tests.rs`, against a stand-in; one more, only on request, against a real program (`FM_LOCAL`, see there).
+- Tried with a real llama.cpp (b13171, Qwen3 1.7B Q4_K_M) without network: the test on request, a text too long for the model, and in the window with eight demo files: six in the right folder without a tick, one with orders in it and one that fits nowhere left to the rules.
+- Not tested: **a real LM Studio**, a program that wants a key, real files, a screen reader.
+- `a_terminal_uses_the_connection` in `remote/tests/connect.rs` failed on the owner's computer on this day in both builds ("lost, not 42ok"), and passes on GitHub. Nothing here touches that code. The reason is not known.
 
 ## Gate of phase 4
+
+Done while P4-14 still asked Ollama; not repeated with what took its place.
 
 2026-12-25, with bd56762. In a sandbox, with demo files only, nothing on the owner's drives. **Not passed yet: one of five points needs the owner's labels.**
 

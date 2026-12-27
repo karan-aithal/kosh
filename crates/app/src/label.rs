@@ -333,8 +333,8 @@ fn compare() -> io::Result<String> {
     let mut sums = [Score::default(); 4];
     let mut with_model = sums;
     let mut its_own = Score::default();
-    let mut by_ollama = its_own;
-    let ollama = prefs::load(&prefs::file()).map_or(None, |(p, _)| p.ollama());
+    let mut by_local = its_own;
+    let local = prefs::load(&prefs::file()).map_or(None, |(p, _)| p.local());
     let model = classify::model::stand(&language::folder()) == classify::model::Stand::Ready;
     let mut drives: Vec<_> = all.iter().map(|l| &l.drive).collect();
     drives.sort();
@@ -366,7 +366,7 @@ fn compare() -> io::Result<String> {
         let mut better = picks.clone();
         let with = With {
             lessons: &[],
-            ollama: ollama.clone(),
+            local: local.clone(),
         };
         let silent = suggest::add(
             &on,
@@ -394,8 +394,8 @@ fn compare() -> io::Result<String> {
             if matches!(b, Pick::To(_, Reason::Contents)) {
                 its_own.count(truth, b);
             }
-            if matches!(b, Pick::To(_, Reason::Ollama)) {
-                by_ollama.count(truth, b);
+            if matches!(b, Pick::To(_, Reason::Local)) {
+                by_local.count(truth, b);
             }
             if let Pick::To(place, _) = p {
                 by[place.category].count(truth, p);
@@ -428,7 +428,7 @@ fn compare() -> io::Result<String> {
         }
     };
     table("By rules alone:", sums);
-    match model || ollama.is_some() {
+    match model || local.is_some() {
         true => {
             table("With the language model:", with_model);
             let (right, all) = (its_own.right, its_own.suggested);
@@ -436,9 +436,9 @@ fn compare() -> io::Result<String> {
         }
         false => out += "\nThe language model is not here, so it was not asked.\n",
     }
-    if by_ollama.suggested > 0 {
-        let (right, all) = (by_ollama.right, by_ollama.suggested);
-        out += &format!("  Chosen by Ollama: {all}, {right} of these right\n");
+    if by_local.suggested > 0 {
+        let (right, all) = (by_local.right, by_local.suggested);
+        out += &format!("  Chosen by your local model: {all}, {right} of these right\n");
     }
     Ok(out.trim_end().into())
 }

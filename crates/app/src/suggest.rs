@@ -1,12 +1,12 @@
 //! Where the language model joins in: documents that the rules can't place are read by the worker
 //! in its box, and the helper of `classify`, in another, says which of the user's folders the text
-//! is most like. If the user turned it on, Ollama is asked about those that are still open. Each
-//! only ever chooses one of the folders, and the review window shows it as a suggestion.
+//! is most like. If the user turned it on, LM Studio or llama.cpp is asked about those that are
+//! still open. Each only ever chooses one of the folders, and the review window shows it as a suggestion.
 use crate::{language, review::Going};
 use classify::{
     accept, describe,
+    local::{self, Local},
     model::{stand, Stand},
-    ollama::{self, Ollama},
     Helper, Trouble, LEAD, MOST_TEXT,
 };
 use organizer::{sample::needs_reading, Category, Drive, Item, Note, Pick, Reason, Takes};
@@ -26,7 +26,7 @@ use std::{
 /// When the helper has broken off so many times, it is not started again.
 const TRIES: usize = 3;
 
-/// Where Ollama is, and its model.
+/// Where the local model program is, and its model.
 pub type Which = (SocketAddr, String);
 
 /// What it may use besides our own model.
@@ -34,7 +34,7 @@ pub struct With<'a> {
     /// Documents the user has sorted on this drive. They serve as examples.
     pub lessons: &'a [ops::Lesson],
     /// If it is to be asked.
-    pub ollama: Option<Which>,
+    pub local: Option<Which>,
 }
 
 enum State {
@@ -76,7 +76,7 @@ pub fn add(
     worker: &Path,
     going: &Going,
 ) -> io::Result<Option<String>> {
-    let With { lessons, ollama } = with;
+    let With { lessons, local } = with;
     let model = language::folder();
     let open: Vec<_> = cats.iter().filter(|c| takes_documents(c)).collect();
     // The user has put it there.
@@ -91,7 +91,7 @@ pub fn add(
         return Ok(None);
     }
     let ready = stand(&model) == Stand::Ready;
-    if !ready && ollama.is_none() {
+    if !ready && local.is_none() {
         return Ok(None);
     }
     let about: Vec<_> = open.iter().map(|c| meant(c)).collect();
@@ -118,14 +118,15 @@ pub fn add(
     };
     let begin = || start().map_or_else(State::Over, State::Works);
     let state = if ready { begin() } else { State::Absent };
-    let ollama = ollama.map(|(at, model)| Ollama::start(at, &model, &about, &stop));
+    let program = local.as_ref().map_or("", |(at, _)| local::name(*at));
+    let local = local.map(|(at, model)| Local::start(at, &model, &about, &stop));
     if stop() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    if !matches!(state, State::Works(_)) && !matches!(ollama, Some(Ok(_))) {
-        return Ok(silent(&state, &ollama));
+    if !matches!(state, State::Works(_)) && !matches!(local, Some(Ok(_))) {
+        return Ok(silent(&state, program, &local));
     }
-    let (state, ollama) = (Mutex::new(state), Mutex::new(ollama));
+    let (state, local) = (Mutex::new(state), Mutex::new(local));
     going.all.fetch_add(asked.len(), Relaxed);
     let broken = AtomicUsize::new(0);
     let ask = |text: &str| {
@@ -149,9 +150,9 @@ pub fn add(
         }
     };
     let odd = AtomicUsize::new(0);
-    let ask_ollama = |name: &OsStr, folder: &OsStr, text: &str| {
+    let ask_local = |name: &OsStr, folder: &OsStr, text: &str| {
         // One question at a time, however many threads there are.
-        let mut now = ollama.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now = local.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(Ok(o)) = &*now else {
             return None;
         };
@@ -162,7 +163,12 @@ pub fn add(
             &stop,
         ) {
             Ok(c) => c,
-            Err(ollama::Trouble::Odd) if odd.fetch_add(1, Relaxed) + 1 < TRIES => None,
+            // It can be this one text, such as one too long for the model.
+            Err(local::Trouble::Odd | local::Trouble::NoEnd | local::Trouble::Refused(_))
+                if odd.fetch_add(1, Relaxed) + 1 < TRIES =>
+            {
+                None
+            }
             Err(e) => {
                 *now = Some(Err(e));
                 None
@@ -182,7 +188,7 @@ pub fn add(
             let folder = folder.unwrap_or_default();
             match ask(&describe(name, folder, &text)) {
                 Some(c) => Some((i, c, Reason::Contents)),
-                None => Some((i, ask_ollama(name, folder, &text)?, Reason::Ollama)),
+                None => Some((i, ask_local(name, folder, &text)?, Reason::Local)),
             }
         });
         if let Some(c) = choice {
@@ -204,18 +210,22 @@ pub fn add(
         }
     }
     let state = state.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let ollama = ollama.into_inner().unwrap_or_else(PoisonError::into_inner);
-    Ok(silent(&state, &ollama))
+    let local = local.into_inner().unwrap_or_else(PoisonError::into_inner);
+    Ok(silent(&state, program, &local))
 }
 
 /// Why one of them, or both, did not help to the end.
-fn silent(state: &State, ollama: &Option<Result<Ollama, ollama::Trouble>>) -> Option<String> {
+fn silent(
+    state: &State,
+    program: &str,
+    local: &Option<Result<Local, local::Trouble>>,
+) -> Option<String> {
     let mut why = vec![];
     if let State::Over(e) = state {
         why.push(format!("The language model could not help: {e}."));
     }
-    if let Some(Err(e)) = ollama {
-        why.push(format!("Ollama could not help: {e}."));
+    if let Some(Err(e)) = local {
+        why.push(format!("{program} could not help: {e}."));
     }
     (!why.is_empty()).then(|| why.join("\n"))
 }

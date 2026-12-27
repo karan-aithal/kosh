@@ -7,8 +7,8 @@
 //!
 //! This knows nothing of files on the drive, and nothing here can move one: the app asks, and the
 //! user decides.
+pub mod local;
 pub mod model;
-pub mod ollama;
 
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},

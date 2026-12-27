@@ -2,7 +2,7 @@
 //! A wrong value falls back alone, unknown keys and comments are kept, and a file that is not
 //! TOML at all is set aside, never overwritten.
 use crate::{look, pane::View, App};
-use classify::ollama;
+use classify::local;
 use gtk::{gio, glib, prelude::*};
 use std::{
     fs,
@@ -95,9 +95,9 @@ const FLAGS: [(&str, &str, bool); 5] = [
 pub struct Prefs {
     picks: [usize; PICKS.len()],
     flags: [bool; FLAGS.len()],
-    /// Section "ai": whether Ollama is asked, which of its models, and where it listens. The
-    /// last is only changed in the file.
-    ollama: bool,
+    /// Section "ai": whether LM Studio or llama.cpp is asked, which of its models, and where it
+    /// listens. An address other than the usual two is only set in the file.
+    local: bool,
     model: String,
     at: SocketAddr,
 }
@@ -107,9 +107,9 @@ impl Default for Prefs {
         Prefs {
             picks: [0; PICKS.len()],
             flags: FLAGS.map(|f| f.2),
-            ollama: false,
+            local: false,
             model: String::new(),
-            at: ollama::USUAL,
+            at: local::PROGRAMS[0].1,
         }
     }
 }
@@ -151,9 +151,13 @@ impl Prefs {
     pub fn results_as_tree(&self) -> bool {
         self.flags[3]
     }
-    /// Where Ollama is, and its model. Nothing if it is not to be asked.
-    pub fn ollama(&self) -> Option<(SocketAddr, String)> {
-        self.ollama.then(|| (self.at, self.model.clone()))
+    /// Where the local model program is, and its model. Nothing if it is not to be asked.
+    pub fn local(&self) -> Option<(SocketAddr, String)> {
+        self.local.then(|| (self.at, self.model.clone()))
+    }
+    /// Also when it is off.
+    pub fn at(&self) -> SocketAddr {
+        self.at
     }
     /// Also when it is off.
     pub fn model(&self) -> &str {
@@ -199,9 +203,11 @@ impl Prefs {
         let ai = doc.get("ai").and_then(Item::as_table_like);
         for (key, item) in ai.iter().flat_map(|v| v.iter()) {
             let known = match key {
-                "ollama" => item.as_bool().map(|v| p.ollama = v),
-                "ollama_model" => item.as_str().map(|v| p.model = v.into()),
-                "ollama_url" => item.as_str().and_then(ollama::address).map(|v| p.at = v),
+                "local" => item.as_bool().map(|v| p.local = v),
+                "local_model" => item.as_str().map(|v| p.model = v.into()),
+                "local_url" => item.as_str().and_then(local::address).map(|v| p.at = v),
+                // From versions that asked Ollama. A yes to that is no yes to another program.
+                "ollama" | "ollama_model" | "ollama_url" => continue,
                 _ => {
                     wrong.push(format!("\"ai.{key}\" is not known"));
                     continue;
@@ -248,11 +254,14 @@ impl Prefs {
                 set("view", f.0, self.flags[i].into());
             }
         }
-        if self.ollama != old.ollama {
-            set("ai", "ollama", self.ollama.into());
+        if self.local != old.local {
+            set("ai", "local", self.local.into());
+        }
+        if self.at != old.at {
+            set("ai", "local_url", format!("http://{}", self.at).into());
         }
         if self.model != old.model {
-            set("ai", "ollama_model", self.model.as_str().into());
+            set("ai", "local_model", self.model.as_str().into());
         }
         Ok(doc.to_string())
     }
@@ -459,9 +468,9 @@ impl App {
         self.save_prefs();
     }
 
-    pub fn set_ollama(self: &Rc<Self>, on: bool, model: &str) {
+    pub fn set_local(self: &Rc<Self>, on: bool, at: SocketAddr, model: &str) {
         let mut p = self.prefs.borrow().clone();
-        (p.ollama, p.model) = (on, model.into());
+        (p.local, p.at, p.model) = (on, at, model.into());
         self.use_prefs(p);
         self.save_prefs();
     }
@@ -726,15 +735,21 @@ mod tests {
             assert_eq!(fs::read(kept).unwrap(), broken);
             assert_eq!(load(&f).unwrap(), (p.clone(), String::new()));
         }
-        let far = "[ai]\nollama = true\nollama_url = \"http://192.168.1.4:11434\"\n";
+        let far = "[ai]\nollama = false\nlocal = true\nlocal_url = \"http://192.168.1.4:11434\"\n";
         fs::write(&f, far).unwrap();
         let (mut got, note) = load(&f).unwrap();
-        assert_eq!(got.ollama(), Some((ollama::USUAL, String::new())));
-        assert!(note.contains("ai.ollama_url"), "{note}");
-        (got.ollama, got.model) = (false, "a \"b\"".into());
+        assert_eq!(got.local(), Some((local::PROGRAMS[0].1, String::new())));
+        assert!(
+            note.contains("ai.local_url") && !note.contains("more"),
+            "{note}"
+        );
+        (got.local, got.at) = (false, local::PROGRAMS[1].1);
+        got.model = "a \"b\"".into();
         assert_eq!(save(&got, &f).unwrap(), None);
         assert_eq!(load(&f).unwrap().0, got);
-        assert_eq!(got.ollama(), None);
+        assert_eq!(got.local(), None);
+        fs::write(&f, "[ai]\nollama = true\nollama_model = \"x\"\n").unwrap();
+        assert_eq!(load(&f).unwrap(), (Prefs::default(), String::new()));
         fs::remove_dir_all(d).unwrap();
     }
 }

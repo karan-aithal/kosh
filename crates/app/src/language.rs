@@ -1,11 +1,11 @@
 //! The window that fetches the language model for sorting, and takes it away again. It says where
 //! the model comes from, how large it is and under which licence before anything is fetched. The
-//! download goes on when the window is closed, and ends with the program. Below it Ollama can be
-//! turned on, which is off until then.
+//! download goes on when the window is closed, and ends with the program. Below it LM Studio
+//! or llama.cpp can be turned on, which is off until then.
 use crate::{data_dir, look, props, App};
 use classify::{
+    local::{self, Trouble, PROGRAMS},
     model::{self, Stand},
-    ollama::{self, Trouble},
 };
 use gtk::{gio, glib, prelude::*};
 use std::{
@@ -103,10 +103,11 @@ impl Win {
     }
 }
 
-/// The switch for Ollama, and which of its models. Nothing is asked while it is off.
+/// The switch for a local model program, which one, and which of its models. Nothing is asked while it is off.
 struct Other {
     app: Weak<App>,
     on: gtk::Switch,
+    program: gtk::DropDown,
     choice: gtk::DropDown,
     state: gtk::Label,
     /// The list is being changed, not by the user.
@@ -114,32 +115,40 @@ struct Other {
 }
 
 impl Other {
-    /// The models that are on this computer, after "Choose a model".
+    /// The models it has, after "Choose a model".
     async fn fill(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let which = app.prefs.borrow().ollama();
+        let which = app.prefs.borrow().local();
+        self.program.set_visible(which.is_some());
         self.choice.set_visible(false);
         self.state.set_visible(which.is_some());
         let Some((at, chosen)) = which else {
             return;
         };
-        self.state.set_text("Asking Ollama for its models…");
-        let work = gio::spawn_blocking(move || ollama::models(at, &|| false)).await;
-        if !self.on.is_active() {
+        let name = local::name(at);
+        self.state
+            .set_text(&format!("Asking {name} for its models…"));
+        let work = gio::spawn_blocking(move || local::models(at, &|| false)).await;
+        // Turned off, or another program was chosen in the meantime.
+        if app.prefs.borrow().local().is_none_or(|(now, _)| now != at) {
             return;
         }
         let names = match work.unwrap_or(Err(Trouble::Odd)) {
             Ok(names) => names,
             Err(e) => {
-                let more = match e {
-                    Trouble::NotRunning => " Start it, then turn this off and on again.",
+                let more = match (e == Trouble::NotRunning, at == PROGRAMS[0].1) {
+                    (true, true) => {
+                        " Start its server, in LM Studio under “Developer”, then turn this off \
+                         and on again."
+                    }
+                    (true, false) => " Start it, then turn this off and on again.",
                     _ => "",
                 };
                 return self
                     .state
-                    .set_text(&format!("Ollama could not be asked: {e}.{more}"));
+                    .set_text(&format!("{name} could not be asked: {e}.{more}"));
             }
         };
         let at = names.iter().position(|n| *n == chosen);
@@ -153,9 +162,9 @@ impl Other {
         self.choice.set_visible(!names.is_empty());
         self.state.set_visible(names.is_empty() || at.is_none());
         self.state.set_text(&match (names.is_empty(), &chosen[..]) {
-            (true, _) => "Ollama has no model on this computer that can answer questions.".into(),
-            (_, "") => "Until a model is chosen, Ollama is not asked.".into(),
-            (_, gone) => format!("“{gone}” is not on this computer any more. Choose another one."),
+            (true, _) => format!("{name} has no model that can answer questions."),
+            (_, "") => UNCHOSEN.into(),
+            (_, gone) => format!("{name} no longer has “{gone}”. Choose another one."),
         });
     }
 
@@ -166,28 +175,40 @@ impl Other {
     }
 }
 
+const UNCHOSEN: &str = "Until a model is chosen, nothing is asked.";
+
 /// Works as long as the result is kept.
 fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
     let now = app.prefs.borrow().clone();
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let title = gtk::Label::builder()
-        .label("Ask Ollama as well")
+        .label("Ask LM Studio or llama.cpp as well")
         .xalign(0.0)
         .hexpand(true)
         .css_classes(["heading"])
         .build();
     let on = gtk::Switch::builder()
-        .active(now.ollama().is_some())
+        .active(now.local().is_some())
         .valign(gtk::Align::Center)
         .build();
-    look::name(&on, "Ask Ollama as well");
+    look::name(&on, "Ask LM Studio or llama.cpp as well");
+    // An address from the settings file is a choice too.
+    let own = now.at().to_string();
+    let mut names: Vec<&str> = PROGRAMS.iter().map(|p| p.0).collect();
+    let nth = PROGRAMS.iter().position(|p| p.1 == now.at());
+    if nth.is_none() {
+        names.push(&own);
+    }
+    let program = gtk::DropDown::from_strings(&names);
+    program.set_selected(nth.unwrap_or(PROGRAMS.len()) as u32);
     let choice = gtk::DropDown::from_strings(&[]);
-    look::name(&choice, "Model for Ollama");
-    if let Some(inner) = choice.first_child() {
-        look::spoken(&inner, "Model for Ollama"); // this part takes the focus
+    for (d, name) in [(&program, "Program"), (&choice, "Its model")] {
+        look::name(d, name);
+        if let Some(inner) = d.first_child() {
+            look::spoken(&inner, name); // this part takes the focus
+        }
     }
     row.append(&title);
-    row.append(&choice);
     row.append(&on);
     page.append(&row);
     let words = |t: &str| {
@@ -198,20 +219,29 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
         l
     };
     words(
-        "Ollama is a separate program that runs larger language models. When this is on, the \
-         name, the folder's name and the beginning of the text of each document that is still \
-         unsure are given to it, on this computer. What Ollama does with them is up to that \
-         program. Models that it runs in the cloud are refused.",
+        "These are separate programs that run larger language models. When this is on, the name, \
+         the folder's name and the beginning of the text of each document that is still unsure \
+         are given to the one you choose, on this computer. What it does with them is up to that \
+         program.",
+    );
+    words(
+        "LM Studio can use models on your other computers (LM Link), and does not tell this app. \
+         If the texts must stay on this computer, turn LM Link off there.",
     );
     words(
         "It is asked about one document at a time, and each can take many seconds. Its \
          suggestions are marked too and have no tick.",
     );
+    let picks = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    picks.append(&program);
+    picks.append(&choice);
+    page.append(&picks);
     let state = words("");
     state.add_css_class("dim-label");
     let o = Rc::new(Other {
         app: Rc::downgrade(app),
         on,
+        program,
         choice,
         state,
         filling: Cell::new(false),
@@ -228,11 +258,23 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
         };
         let name = o.chosen().unwrap_or_default();
         o.state.set_visible(name.is_empty());
-        o.state
-            .set_text("Until a model is chosen, Ollama is not asked.");
+        o.state.set_text(UNCHOSEN);
         if let Some(app) = o.app.upgrade() {
-            app.set_ollama(true, &name);
+            let at = app.prefs.borrow().at();
+            app.set_local(true, at, &name);
         }
+    });
+    let (w, own) = (Rc::downgrade(&o), now.at());
+    o.program.connect_selected_notify(move |p| {
+        let Some(o) = w.upgrade() else {
+            return;
+        };
+        if let Some(app) = o.app.upgrade() {
+            // The other one has other models.
+            let at = PROGRAMS.get(p.selected() as usize).map_or(own, |p| p.1);
+            app.set_local(true, at, "");
+        }
+        fill(&o);
     });
     let w = Rc::downgrade(&o);
     o.on.connect_active_notify(move |on| {
@@ -240,8 +282,8 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
             return;
         };
         if let Some(app) = o.app.upgrade() {
-            let model = app.prefs.borrow().model().to_owned();
-            app.set_ollama(on.is_active(), &model);
+            let now = app.prefs.borrow().clone();
+            app.set_local(on.is_active(), now.at(), now.model());
         }
         fill(&o);
     });

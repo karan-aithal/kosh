@@ -96,7 +96,7 @@ fn stopped() -> io::Error {
 }
 
 /// Goes through the folders, asks the rules, and then the language models if they are there
-/// and `read` is given: ours, and the Ollama in it if the user wants that. Changes nothing, and blocks for long.
+/// and `read` is given: ours, and the one in it if the user wants that. Changes nothing, and blocks for long.
 fn look_through(
     drive: &organizer::Found,
     places: &[PathBuf],
@@ -146,9 +146,9 @@ fn look_through(
     };
     let mut picks = rules.picks(&d, &groups, &going.stop)?;
     let silent = match read {
-        Some(ollama) => {
+        Some(local) => {
             let lessons = &kept.lessons(&drive.uuid)?;
-            let with = With { lessons, ollama };
+            let with = With { lessons, local };
             suggest::add(&d, &cats, &groups, &mut picks, with, &worker, going)?
         }
         None => None,
@@ -904,7 +904,7 @@ impl Win {
         let (drive, home) = (self.known.borrow().drive.clone(), glib::home_dir());
         let (quick, w) = (app.quick.clone(), Rc::downgrade(self));
         // Labels are there to judge it by, so it has no say in which files are asked about.
-        let read = (!label::on()).then(|| app.prefs.borrow().ollama());
+        let read = (!label::on()).then(|| app.prefs.borrow().local());
         glib::spawn_future_local(async move {
             let work = gio::spawn_blocking(move || {
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();

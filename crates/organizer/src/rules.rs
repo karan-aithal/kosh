@@ -58,8 +58,8 @@ pub enum Reason {
     Tags,
     /// The language model chose it, by the text of the file. The app asks it, not this program.
     Contents,
-    /// The same from Ollama, a program of its own that the user turned on for this.
-    Ollama,
+    /// The same from LM Studio or llama.cpp, programs of their own. The user turned that on.
+    Local,
     /// For documents this is only a last resort: whatever looks into them has to be asked before.
     Kind(Takes),
 }
@@ -67,7 +67,7 @@ pub enum Reason {
 impl Reason {
     /// A language model said so. How often that is right isn't known, so the user has to say yes.
     pub fn is_guess(&self) -> bool {
-        matches!(self, Reason::Contents | Reason::Ollama)
+        matches!(self, Reason::Contents | Reason::Local)
     }
 
     /// Stands beside the name of the file.
@@ -79,7 +79,7 @@ impl Reason {
             Reason::NamedScreenshot => "Named like a screenshot".into(),
             Reason::ScreenSize => "As large as a screen, and not from a camera".into(),
             Reason::Contents => "Judged by its text (experimental)".into(),
-            Reason::Ollama => "Suggested by Ollama (experimental)".into(),
+            Reason::Local => "Local model (experimental)".into(),
             Reason::Tags => "Artist and album in the file".into(),
             Reason::Kind(t) => format!("Is {}", noun(*t)),
         }
