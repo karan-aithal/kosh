@@ -60,7 +60,7 @@
 | P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
 | P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
 | P4-13 | done, see "Sorting: learning from corrections (P4-13)" at the end. Files that already lie in a folder do not serve as examples yet |
-| P4-14 | done, with LM Studio or llama.cpp in place of Ollama, see "Sorting: LM Studio or llama.cpp (P4-14)" at the end. Not yet tried with a real LM Studio |
+| P4-14 | done, with LM Studio or llama.cpp in place of Ollama, see "Sorting: LM Studio or llama.cpp (P4-14)" at the end. In the window not yet tried with a real LM Studio |
 | P5-01, 02 | done, see "Preview: panel, quick view, text (P5-01, P5-02)" at the end; files on servers have no preview yet |
 | P5-03 | done, see "Preview: pictures (P5-03)" at the end; HEIC, AVIF and camera raw only as the desktop's small copy |
 | P5-04 | done, see "Preview: PDF pages (P5-04)" at the end; files over 50 MB have no preview |
@@ -860,7 +860,8 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - A program that wants a key (llama.cpp with `--api-key` or `--api-key-file`, LM Studio with "Require Authentication"): the window says so and shows a place for it, which the button "Key" opens too. The key goes along as `Authorization: Bearer`, only to the loopback address it was entered for. It is kept in memory until the program ends, or, only with "Remember" ticked and only once the program has accepted it, in the system's keyring (`keep::local`, by address). Never in settings, arguments, environment or messages; what the program says with a refusal (401, 403) is not shown, as it could repeat the key. A refused key is dropped, so it does not stand before one in the keyring.
 - Known: whatever listens at that address gets the key. Older versions of llama.cpp give out the list of models without one, so there a wrong key is only noticed while sorting, and "Remember" keeps it unproven.
 - The answer has to be one of `c0`, `c1`, ... or `none`. Three answers in all that make no sense, come to no end or are refusals, such as for a text too long for the model, end the asking. Suggestions say "Local model (experimental)" and have no tick. If it can't help, the review window says why and the rest goes on.
-- Models that think first: llama.cpp is told not to let them. For LM Studio no way is documented, so an answer may be 2,000 pieces long before it is given up.
+- Models that think first are kept from it: llama.cpp by `chat_template_kwargs`, which LM Studio ignores, and LM Studio by `reasoning_effort` "none", which it follows (seen with Qwen3 0.6B and Qwen3.5 4B). One that thinks all the same is given up after 2,000 pieces.
+- Only the chosen model may answer. LM Studio lets a loaded model answer for a name it can't load, also for one that does not exist, and only says so in `model` of the answer. Another name there ends the asking at once, but the one text has been read by the other model by then. LM Studio also lists models that can't answer questions, such as one for speech, and its list does not tell them apart.
 - The file stands before the list of folders in the question. With the list first, Qwen3 1.7B chose right for 7 of 12 short made-up texts, with the file first for 11 of the same 12. That is too few to say how good it is.
 - ponytail: no limit for the time of a whole run. 180 seconds for one answer, and the user can stop at any time, but then the whole look at the files is lost. Turning the switch off counts from the next look on.
 - Known: any program of any user on this computer could listen at that address while the chosen one is not running. The app can't tell.
@@ -868,7 +869,8 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Tests: `classify/src/local/tests.rs`, against a stand-in; one more, only on request, against a real program (`FM_LOCAL`, see there).
 - Tried with a real llama.cpp (b13171, Qwen3 1.7B Q4_K_M) without network: the test on request, a text too long for the model, and in the window with eight demo files: six in the right folder without a tick, one with orders in it and one that fits nowhere left to the rules.
 - The key was tried in the window with the same llama.cpp and a keyring made for it, in a sandbox: none, a wrong one, the right one with "Remember", sorting after a new start, forgetting, and no keyring at all. The key was in no readable file, nor in the arguments or environment of the app.
-- Not tested: **a real LM Studio**, its keys, a locked keyring, `--label-report` with a key, real files, a screen reader.
+- Tried with a real LM Studio, the test on request only: Qwen3 0.6B and Qwen3.5 4B chose right for all five made-up texts, and a model for speech was noticed as "another model answered".
+- Not tested: LM Studio in the window, its keys, a model there that can't think, a locked keyring, `--label-report` with a key, real files, a screen reader.
 
 ## Gate of phase 4
 

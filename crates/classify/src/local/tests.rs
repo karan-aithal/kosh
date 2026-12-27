@@ -24,7 +24,7 @@ fn says(content: &str) -> String {
 
 fn ended(content: &str, how: &str) -> String {
     let one = json!({ "message": { "content": content }, "finish_reason": how });
-    ok(&json!({ "choices": [one] }).to_string())
+    ok(&json!({ "model": "small:1b", "choices": [one] }).to_string())
 }
 
 /// Gives these answers, one to each question, and passes on the first line and body of each. A line
@@ -92,6 +92,9 @@ fn asks_as_planned_and_takes_only_the_number_of_a_folder() {
         (&json!("small:1b"), &json!(false))
     );
     assert_eq!(q["temperature"], 0);
+    // Both ways to keep a model from thinking first: each program knows only one.
+    assert_eq!(q["chat_template_kwargs"]["enable_thinking"], false);
+    assert_eq!(q["reasoning_effort"], "none");
     let form = &q["response_format"];
     assert_eq!(form["type"], "json_schema");
     let choice = &form["json_schema"]["schema"]["properties"]["category"]["enum"];
@@ -147,6 +150,18 @@ fn an_odd_answer_is_none() {
     for part in ["", r#"{"category":"c0"}"#] {
         assert_eq!(after(ended(part, "length")), Err(Trouble::NoEnd));
     }
+}
+
+#[test]
+fn only_the_chosen_model_may_answer() {
+    let good = says(r#"{"category":"c0"}"#);
+    assert_eq!(after(good.clone()), Ok(Some(0)));
+    let other = good.replace("small:1b", "big\\n:9b");
+    let said = Err(Trouble::Another("big :9b".into()));
+    assert_eq!(after(other), said);
+    let unsaid = good.replace(r#""model":"small:1b""#, r#""object":"x""#);
+    assert_ne!(unsaid, good);
+    assert_eq!(after(unsaid), Err(Trouble::Odd));
 }
 
 #[test]
@@ -253,7 +268,7 @@ fn waits_no_longer_than_it_should() {
 }
 
 /// With a real one: `FM_LOCAL=http://127.0.0.1:8080 cargo test -p classify real -- --ignored
-/// --nocapture`. Asks its first model about made-up texts and shows what it says.
+/// --nocapture`. Asks its first model, or `FM_MODEL`, about made-up texts and shows what it says.
 #[test]
 #[ignore = "needs a running LM Studio or llama.cpp"]
 fn a_real_one_answers() {
@@ -273,7 +288,8 @@ fn a_real_one_answers() {
         "Travel: tickets, hotels, plans for trips".to_owned(),
         "Recipes: cooking and baking".to_owned(),
     ];
-    let l = Local::start(door(at), &all[0], &folders, &go).unwrap();
+    let model = std::env::var("FM_MODEL").unwrap_or_else(|_| all[0].clone());
+    let l = Local::start(door(at), &model, &folders, &go).unwrap();
     let long = "Boil the pasta, add the sauce and grated cheese. ".repeat(400);
     for (name, text) in [
         (
@@ -297,6 +313,6 @@ fn a_real_one_answers() {
         let begun = Instant::now();
         let said = l.ask(name, "Downloads", text, &go);
         println!("{name}: {said:?} after {:.1?}", begun.elapsed());
-        assert!(said.is_ok());
+        assert!(said.is_ok(), "{said:?}");
     }
 }
