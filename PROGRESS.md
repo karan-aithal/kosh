@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. **Next task:** the next tool of phase 6, which the owner chooses. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Next task:** the owner chooses: S3, or phase 7. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -1245,6 +1245,28 @@ Limits: only the sign-in "Basic", not "Digest" or a web page. No permissions, no
 
 Tests: `remote/tests/web.rs`: `rclone` as a real server (odd names, 3,000 entries, wrong passwords, certificates agreed to and changed), and made-up servers that redirect, send nonsense, close without a word or never answer. Without `rclone` the first part is left out, but not on GitHub. Hostile answers in `dav.rs` and `http.rs`. Reading: a real server with 12 files open by turns, one stopped in the middle, one that changed, the server ended in the middle; made-up ones that ignore the place, break off, send another version, length or place. Changing: odd names, taken names, replacing, stopping in the middle, each change sent only once when the line breaks, and what made-up servers refuse. `ops/tests/web.rs`: copying and moving both ways, renaming, deleting, saving an opened file that somebody else changed too, and moving a folder onto itself while the server gives old answers. All 102 test programs of both builds pass in a sandbox. In a sandboxed window with demo files: adding, the certificate, a wrong and the right password, folders, search, properties, what is refused, the server gone, disconnecting, a restart with such a tab; opening a file and saving it, searching inside, copying four items, and a copy that went on after the server had gone and come back; a new folder, renaming, saving an opened file, the questions before replacing and deleting, deleting, moving a folder there and a file back, and moving a file there while the server went away and came back.
 
-Not tested: dragging with the mouse, pasting into GNOME Files, copying or moving between WebDAV and a server with SSH, a server that keeps the times, one that is full, files above 1 GB, Nextcloud, ownCloud, a NAS or any server elsewhere, a certificate the system trusts, "Remember", a proxy, IPv6, folders with more than 3,000 entries, Orca, high contrast, Wayland. Speed is measured at the end.
+Not tested: dragging with the mouse, pasting into GNOME Files, copying or moving between WebDAV and a server with SSH, a server that keeps the times, one that is full, files above 1 GB, Nextcloud, ownCloud, a NAS or any server elsewhere, a certificate the system trusts, "Remember", a proxy, IPv6, folders with more than 100,000 entries, Orca, high contrast, Wayland. Speed is measured at the end.
 
 Seen on the way and repaired: after renaming (F2), also on this computer, the keyboard was no longer in the list of files until one was clicked. Tried in a sandboxed window, here and on a WebDAV server; there is no automatic test for it.
+
+## Gate of phase 6, 2026-12-27: passed except for the frame times
+
+| Point | Result |
+|---|---|
+| What is shown is what happens, on random trees | passed. Renaming: 400 rounds. Sync: 60. New in `ops/tests/gate.rs`: duplicates and disk usage, 40 rounds each, with odd names; also that as much room is free as the window said. Backup: 400 random items come back |
+| Undo or a question first | passed: undo, redo and undo again bring the same files back, by their number on the drive. Deleting on a server can't be undone and always asks |
+| 100,000 entries | works in all of them. **Frame times not measured**, that is for the end of all phases |
+
+- With 100,000 files, on ext4, each run once: a circle of 100,000 new names, 75,000 duplicates to the trash, 50 folders with 1,000 files each to the trash, a sync of 30,000 steps, each with undo. These four take minutes and run only by hand: `cargo test --release -p ops --test gate -- --ignored --nocapture`.
+- A WebDAV folder with 100,000 files, in a test (also by hand, `a_hundred_thousand_in_one_folder`) and in the window. The backup with 100,000 files was tried when it was built, not again. Its tests need `restic`, which is not installed on this machine; they ran on GitHub.
+
+Found and repaired:
+
+- **The window stood still while many files of the folder in it came or went.** With 20,000 selected files put in the trash it did not answer for more than a minute; the files were safe. GTK was told of each file by itself and drew all rows each time. More than 20 changes at once are now told as one stretch (`FileModel::apply`), and the row on top stays where it is. Test: `what_gtk_hears_is_what_changed`, 300 random lists. Tried in a sandboxed window with 20,000 and 100,000 files going, and 200 coming in above.
+- Undo and redo of many items said nothing until they were done, about a minute for 75,000. After a second the window now says "Undo is under way…". There is no count and no way to stop it.
+
+Limits: with more than 5,000 selected items, a change of more than 20 files at once can end the selection of those in between. In the grid the view can still jump then.
+
+All 104 test programs of both builds pass in a sandbox.
+
+Not tested: Wayland, FAT and NTFS drives, a turning disk, Orca.

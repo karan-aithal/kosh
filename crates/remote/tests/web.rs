@@ -244,6 +244,31 @@ fn folders_of_a_real_server() {
     );
 }
 
+/// By hand: `cargo test --release -p remote --test web -- --ignored --nocapture`
+#[test]
+#[ignore = "takes long"]
+fn a_hundred_thousand_in_one_folder() {
+    let d = Dir::new("many");
+    let tree = d.at("tree");
+    fs::create_dir(&tree).unwrap();
+    let mut want: Vec<OsString> = (0..100_000).map(|i| format!("ü {i}").into()).collect();
+    for n in &want {
+        fs::write(tree.join(n), "").unwrap();
+    }
+    want.sort();
+    let s = rclone(&tree, &["--read-only"]).expect("needs rclone");
+    let to = format!("dav://J%20D@127.0.0.1:{}/", s.1);
+    let (_c, rx) = start(&to, &d.at("known"));
+    asked(&rx).1.answer("").unwrap();
+    asked(&rx).1.answer("gehäim:1").unwrap();
+    let files = ready(&rx);
+    for _ in 0..2 {
+        let start = Instant::now();
+        assert!(names(&files, "/") == want);
+        eprintln!("list: {:.1} s", start.elapsed().as_secs_f32());
+    }
+}
+
 #[test]
 fn wrong_passwords_end_soon() {
     let d = Dir::new("wrong");

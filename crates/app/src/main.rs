@@ -1445,10 +1445,21 @@ impl App {
     ) {
         let ops = self.quick.clone();
         let app = self.clone();
+        // With many items it takes a while. This stays until the result takes its place.
+        let slow = glib::spawn_future_local(glib::clone!(
+            #[strong]
+            app,
+            async move {
+                glib::timeout_future_seconds(1).await;
+                app.say(&format!("{what} is under way…"));
+                app.said.set(app.said.get().wrapping_add(1));
+            }
+        ));
         glib::spawn_future_local(async move {
             let r =
                 gio::spawn_blocking(move || f(&mut ops.lock().unwrap_or_else(|e| e.into_inner())))
                     .await;
+            slow.abort();
             match r {
                 Ok(Ok(m)) => app.say(&m),
                 Ok(Err(e)) => app.say(&format!("{what} failed: {}", ops::why(&e))),

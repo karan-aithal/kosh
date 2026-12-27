@@ -5,7 +5,7 @@ use crate::{
     find::{split, Find},
     lines::Lines,
     look,
-    model::{FileModel, RowObject},
+    model::{FileModel, RowObject, ONE_BY_ONE},
     preview::Aim,
     sides::{self, Side},
     thumbs,
@@ -1297,7 +1297,19 @@ impl Pane {
                     pane.reload();
                     return;
                 }
-                pane.keep_selection(|m| batch.iter().for_each(|d| m.apply(d)));
+                // Many come as one stretch of rows, in which GTK would lose its place.
+                let many = batch.len() > ONE_BY_ONE && pane.0.scroll.is_mapped();
+                let top = many.then(|| pane.top_row()).flatten();
+                let focused = pane.focused_name();
+                pane.keep_selection(|m| m.apply(&batch));
+                let Some(top) = top else { continue };
+                // Not waited for here: a window out of sight draws nothing.
+                glib::spawn_future_local(async move {
+                    pane.back_to(top).await;
+                    if let Some(name) = focused {
+                        pane.focus_again(name);
+                    }
+                });
             }
         });
     }
@@ -1425,6 +1437,12 @@ impl Pane {
         cell_of(&row).map(|c| c.1)
     }
 
+    fn focused_name(&self) -> Option<Vec<u8>> {
+        let row = self.focused_row()? as usize;
+        let list = self.0.model.list();
+        (has_focus_inside(&self.0.scroll) && row < list.len()).then(|| list.name(row).to_vec())
+    }
+
     /// Without a focused row, Enter and the arrow keys would do nothing after a refresh. Only
     /// if the row is in sight: focusing another one would scroll the list.
     fn focus_again(&self, name: Vec<u8>) {
@@ -1464,12 +1482,7 @@ impl Pane {
         } else {
             vec![]
         };
-        let focused = self
-            .focused_row()
-            .filter(|_| has_focus_inside(&self.0.scroll));
-        let focused = focused
-            .filter(|i| (*i as usize) < model.list().len())
-            .map(|i| model.list().name(i as usize).to_vec());
+        let focused = self.focused_name();
         self.keep_focus(|| change(model));
         if let Some(name) = focused {
             self.focus_again(name);
@@ -1496,20 +1509,7 @@ impl Pane {
     /// at the top, so rows arriving above it do not make the list jump.
     async fn complete(&self, mut all: listing::Listing) {
         let model = &self.0.model;
-        let n = model.list().len();
-        let adj = self.0.scroll.vadjustment();
-        // ponytail: not for the grid, whose lines hold several files; it may jump once if someone
-        // scrolls while a large folder is still being read.
-        let lines = self.0.shown_as.get() != View::Grid;
-        let anchor = (lines && adj.value() > 0.0 && n > 0).then(|| {
-            let row_h = adj.upper() / n as f64;
-            let idx = ((adj.value() / row_h) as usize).min(n - 1);
-            (
-                model.list().name(idx).to_vec(),
-                adj.value() - idx as f64 * row_h,
-                row_h,
-            )
-        });
+        let top = (self.0.scroll.vadjustment().value() > 0.0).then(|| self.top_row());
         {
             let st = self.0.state.borrow();
             all.close_as(&model.list());
@@ -1518,13 +1518,35 @@ impl Pane {
         }
         self.keep_selection(|m| m.replace(all));
         self.arrive(false);
-        if let Some((name, off, row_h)) = anchor {
-            let pos = model.list().position_of(&name);
-            if let Some(pos) = pos {
-                next_frame(&self.0.scroll).await; // wait for the new height
-                adj.set_value(pos as f64 * row_h + off);
-            }
+        if let Some(top) = top.flatten() {
+            self.back_to(top).await;
         }
+    }
+
+    /// The name of the row at the top of the view, and how much of it is out of sight.
+    fn top_row(&self) -> Option<(Vec<u8>, f64)> {
+        let list = self.0.model.list();
+        let adj = self.0.scroll.vadjustment();
+        // ponytail: not for the grid, whose lines hold several files; it may jump if someone
+        // scrolls while a large folder is still being read, or many files come at once.
+        if self.0.shown_as.get() == View::Grid || list.is_empty() {
+            return None;
+        }
+        let row_h = adj.upper() / list.len() as f64;
+        let at = ((adj.value() / row_h) as usize).min(list.len() - 1);
+        Some((list.name(at).to_vec(), adj.value() - at as f64 * row_h))
+    }
+
+    async fn back_to(&self, (name, off): (Vec<u8>, f64)) {
+        next_frame(&self.0.scroll).await; // wait for the new height
+        let list = self.0.model.list();
+        let Some(at) = list.position_of(&name) else {
+            return;
+        };
+        let adj = self.0.scroll.vadjustment();
+        let row_h = adj.upper() / list.len() as f64;
+        drop(list);
+        adj.set_value(at as f64 * row_h + off);
     }
 
     /// Reads a folder off the UI thread: the first screen appears at once, then

@@ -4,6 +4,9 @@
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 use std::cell::{Ref, RefCell};
 
+/// Up to so many live changes GTK is told of each by itself.
+pub const ONE_BY_ONE: usize = 20;
+
 mod imp {
     use super::*;
     #[derive(Default)]
@@ -61,23 +64,38 @@ impl FileModel {
         *self.imp().list.borrow_mut() = l;
         self.items_changed(0, old, self.n_items());
     }
-    /// Applies one live change and tells GTK exactly which row appeared,
-    /// vanished or changed, so selection and scroll position stay put.
-    pub fn apply(&self, d: &listing::Delta) {
+    /// Applies live changes and tells GTK which rows appeared, vanished or changed, so selection
+    /// and scroll position stay put. GTK draws every row on the screen again each time it is told
+    /// something, so of many changes it hears at once, as the stretch from the first to the last.
+    pub fn apply(&self, all: &[listing::Delta]) {
         use listing::Change::{Changed, Inserted, Removed};
-        let old = self.n_items();
-        let changes = self.imp().list.borrow_mut().apply(d);
-        match changes.as_slice() {
-            [] => {}
-            [Inserted(p)] => self.items_changed(*p as u32, 0, 1),
-            [Removed(p)] => self.items_changed(*p as u32, 1, 0),
-            [Changed(p)] => self.items_changed(*p as u32, 1, 1),
-            // One row moved: GTK must not see a half state, so report the stretch between.
-            [Removed(a), Inserted(b)] => {
-                let (lo, n) = (*a.min(b) as u32, a.abs_diff(*b) as u32 + 1);
-                self.items_changed(lo, n, n);
+        let at_once = if all.len() > ONE_BY_ONE { all.len() } else { 1 };
+        for part in all.chunks(at_once) {
+            let old = self.n_items();
+            // So many rows at the start and at the end are as before.
+            let (mut now, mut start, mut end) = (old, old, old);
+            let mut any = false;
+            for change in part
+                .iter()
+                .flat_map(|d| self.imp().list.borrow_mut().apply(d))
+            {
+                let (p, after) = match change {
+                    Inserted(p) => {
+                        now += 1;
+                        (p as u32, now - 1 - p as u32)
+                    }
+                    Removed(p) => {
+                        now -= 1;
+                        (p as u32, now - p as u32)
+                    }
+                    Changed(p) => (p as u32, now - 1 - p as u32),
+                };
+                (start, end) = (start.min(p), end.min(after));
+                any = true;
             }
-            _ => self.items_changed(0, old, self.n_items()),
+            if any {
+                self.items_changed(start, old - start - end, now - start - end);
+            }
         }
     }
     /// Opens or closes a folder of a tree. Its own row stays, so it keeps focus and selection.
@@ -137,5 +155,75 @@ impl Rows {
     pub fn set(&self, n: u32) {
         let old = self.imp().0.replace(n);
         self.items_changed(n.min(old), old.saturating_sub(n), n.saturating_sub(old));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use listing::{Delta, Listing, Order, SortBy};
+    use std::rc::Rc;
+
+    /// Somebody who only hears what GTK hears has the same list in the end, and is told once.
+    #[test]
+    fn what_gtk_hears_is_what_changed() {
+        let mut seed = 9u64;
+        let mut any = move |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for round in 0..300 {
+            let model = FileModel::new();
+            let mut l = Listing::default();
+            for i in 0..any(80) {
+                l.push(format!("n{i}").as_bytes(), any(5) == 0, any(9) as u64, 0);
+            }
+            l.sort_by_name();
+            let by = [SortBy::Name, SortBy::Size][any(2)];
+            l.set_order(Order {
+                by,
+                descending: any(2) == 0,
+            });
+            l.set_view(true, ["", "1"][any(2)]);
+            model.replace(l);
+            let look = |m: &FileModel| -> Vec<_> {
+                let l = m.list();
+                let row = |i| (l.name(i).to_vec(), l.row(i).is_dir, l.row(i).size);
+                (0..l.len()).map(row).collect()
+            };
+            let heard = Rc::new(RefCell::new((look(&model), 0)));
+            let h = heard.clone();
+            // With one change at a time the rows are right at every step.
+            model.connect_items_changed(move |m, at, gone, new| {
+                let now = look(m);
+                let (at, gone, new) = (at as usize, gone as usize, new as usize);
+                let mut h = h.borrow_mut();
+                let rows = now[at..at + new].to_vec();
+                h.0.splice(at..at + gone, rows);
+                h.1 += 1;
+                assert!(h.0 == now, "round {round}");
+            });
+            for _ in 0..4 {
+                let n = [1, 5, ONE_BY_ONE, ONE_BY_ONE + 1, 60][any(5)];
+                let batch: Vec<Delta> = (0..n)
+                    .map(|_| match (format!("n{}", any(120)).into_bytes(), any(2)) {
+                        (name, 0) => Delta::Remove(name),
+                        (name, _) => Delta::Upsert {
+                            name,
+                            is_dir: any(5) == 0,
+                            size: any(9) as u64,
+                            mtime: 0,
+                        },
+                    })
+                    .collect();
+                heard.borrow_mut().1 = 0;
+                model.apply(&batch);
+                assert!(heard.borrow().0 == look(&model));
+                let most = if n > ONE_BY_ONE { 1 } else { n };
+                assert!(heard.borrow().1 <= most);
+            }
+        }
     }
 }

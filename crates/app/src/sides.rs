@@ -180,7 +180,7 @@ impl Side {
                     *s.watch.borrow_mut() = None;
                     return s.read();
                 }
-                batch.iter().for_each(|d| s.model.apply(d));
+                s.model.apply(&batch);
                 s.show_mark(false);
                 s.note(s.model.list().is_empty().then_some("Nothing to show"));
             }
