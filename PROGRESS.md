@@ -561,6 +561,7 @@ Moved to the end: time to the first hit, frames with 100,000 hits, 100 ms to sto
 - Known limit: SFTP works with paths. Someone who may write to the same folder on the server could swap a folder for a link during a delete. Locally that is prevented, here it cannot be.
 - Known limit: rename and new wait for the server without a way to cancel, up to 45 seconds if the line is dead. The window goes on, other renames wait.
 - **Tests that delete:** the test server is this computer with the rights of the user. Only ever delete inside the test's own folder, never test the refusal of `/` against a server, and run such tests with everything else read-only: `bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp <test program>`.
+- In that sandbox `a_terminal_uses_the_connection` fails with "lost, not 42ok", which says nothing about the program: the test server wants to give the terminal to the group `tty`, and only the user's own group exists in there. A list of groups without it helps: `grep -v '^tty:' /etc/group > /some/folder/group`, and `--ro-bind /some/folder/group /etc/group` for `bwrap`. With that it passed three times in each build.
 - Tests: `new_renamed_and_deleted` in `crates/ops/tests/far.rs`. In the window: rename, a taken name, new folder, delete with Enter (nothing happens) and with the button, undo.
 - Not tested: a folder that takes long to count, losing the connection during a delete, a server that ignores case.
 
@@ -864,7 +865,6 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Tests: `classify/src/local/tests.rs`, against a stand-in; one more, only on request, against a real program (`FM_LOCAL`, see there).
 - Tried with a real llama.cpp (b13171, Qwen3 1.7B Q4_K_M) without network: the test on request, a text too long for the model, and in the window with eight demo files: six in the right folder without a tick, one with orders in it and one that fits nowhere left to the rules.
 - Not tested: **a real LM Studio**, a program that wants a key, real files, a screen reader.
-- `a_terminal_uses_the_connection` in `remote/tests/connect.rs` failed on the owner's computer on this day in both builds ("lost, not 42ok"), and passes on GitHub. Nothing here touches that code. The reason is not known.
 
 ## Gate of phase 4
 
