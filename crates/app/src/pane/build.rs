@@ -553,10 +553,10 @@ fn toolbar() -> gtk::Box {
     ));
     b.append(&gtk::Box::builder().hexpand(true).build());
     let sort = [
-        ("Name", "win.sort('name')"),
-        ("Size", "win.sort('size')"),
-        ("Type", "win.sort('type')"),
-        ("Modified", "win.sort('date')"),
+        ("Name", "win.by-name"),
+        ("Size", "win.by-size"),
+        ("Type", "win.by-type"),
+        ("Modified", "win.by-date"),
     ];
     b.append(&look::menu_button(
         "fm-arrow-up-down-symbolic",

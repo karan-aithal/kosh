@@ -113,6 +113,15 @@ pub fn toggle(app: &Rc<App>) {
     }
 }
 
+/// One more, also when those there are hidden.
+pub fn another(app: &Rc<App>) {
+    let Some(pane) = app.current() else { return };
+    if let Some(set) = app.terminals.of(&pane) {
+        set.shown.set(true);
+    }
+    add(app, &pane);
+}
+
 /// Moves the keyboard into the terminal, if one is to be seen here.
 pub fn focus(app: &App) -> bool {
     let set = app.current().and_then(|p| app.terminals.of(&p));

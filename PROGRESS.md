@@ -80,6 +80,7 @@
 | P6-04 | done, see "Comparing two folders (P6-04)" at the end; not on servers |
 | P6-05 | done, see "One-way sync (P6-05)" at the end; not on servers |
 | P6-06 | done, see "Workspaces (P6-06)" at the end |
+| P6-07 | done, see "Command palette (P6-07)" at the end |
 | P6-08 | done, see "Encrypted backup (P6-08)" at the end; to a folder or drive, not to servers |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -1189,3 +1190,16 @@ Tests: seven in `backup/tests/restic.rs` with the real `restic`: 400 random item
 Not tested: "Remember" in this window (the keyring code is that of the servers, which is tested on GitHub), real USB, FAT, exFAT and NTFS drives, a full drive, a drive pulled out, newer versions of `restic`, the message after a restore without any problem (the sandbox could not set one owner), Orca, high contrast, Wayland. Speed is measured at the end.
 
 The test of tidying `a_drive_that_is_away_is_waited_for` failed about once in 50 runs: another test's child process still had the journal's lock for a moment. The test waits for that now; the program opens its journal only at its start and was not affected.
+
+## Command palette (P6-07)
+
+Ctrl+Shift+P lists every action with its shortcut. Menus, buttons, shortcuts and the palette now all use the one list in `app/src/keys.rs`; the menus had two private actions of their own (open, sort), which are gone.
+
+- New in the list, and so open to a shortcut of one's own: open, sort by name, size, type and date, another terminal, pause or go on, cancel, and try again for the running job.
+- Typing: every word has to be in the title, in any order. The exact title comes first, then titles that begin with what was typed.
+- An action that can't be used now stays in the list and says why at the side: "not built yet for servers", "not connected", "there is only one tab", "nothing is running", "nothing failed". Choosing it, or pressing its shortcut, says the same in the window.
+- Actions that did nothing without a word now say "Nothing is selected" (trash, delete, copy and move to the other pane, open in new tab) or "No folder was open there" (back, forward).
+
+Tests: two in `app/src/keys.rs`: every action is found by its title, and menus and buttons name only actions that exist. All 98 test programs of both builds pass in a sandbox. Tried in a sandboxed window with demo files: 76 of the 78 commands started once each from the palette, without a crash or a serious warning (left out: the palette itself and the owner's own terminal program). The results were looked at for copying, cutting, trash, deleting, renaming, duplicating, links, archives, opening, sorting, terminals, and for pausing, cancelling and trying again.
+
+Not tested: the reasons "not connected" and "not built yet for servers" in a window with a real server, Orca, high contrast, Wayland. For most other commands only that the program goes on was checked, not every result.

@@ -1200,6 +1200,8 @@ impl Pane {
             let (p, dir) = (self.clone(), place.dir.clone());
             *self.0.arrival.borrow_mut() = Some(place);
             glib::spawn_future_local(async move { p.load(dir, Go::To(i)).await });
+        } else {
+            self.message("No folder was open there");
         }
     }
     pub fn up(&self) {

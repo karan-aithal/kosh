@@ -6,6 +6,7 @@ use gtk::{
     glib::{self, translate::IntoGlib},
     prelude::*,
 };
+use listing::SortBy;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -41,6 +42,7 @@ impl Action {
     /// It works with files of the open folder, more than looking at their names.
     pub fn needs_files(&self) -> bool {
         let looks = [
+            "open",
             "undo",
             "redo",
             "copy",
@@ -81,6 +83,7 @@ const fn act(
 /// Defaults are written the way GTK names them (Shift before Control before Alt).
 #[rustfmt::skip]
 pub const ACTIONS: &[Action] = &[
+    act("open", "Open", "", true, |a| a.with_pane(|p| p.open_selected())),
     act("copy", "Copy", "<Control>c", true, |a| a.copy_sel(false)),
     act("cut", "Cut", "<Control>x", true, |a| a.copy_sel(true)),
     act("paste", "Paste", "<Control>v", true, App::paste),
@@ -120,6 +123,10 @@ pub const ACTIONS: &[Action] = &[
     act("view-list", "Show as a list", "<Control>1", false, |a| a.with_pane(|p| p.choose_view(View::List))),
     act("view-grid", "Show as a grid", "<Control>2", false, |a| a.with_pane(|p| p.choose_view(View::Grid))),
     act("view-columns", "Show as columns", "<Control>3", false, |a| a.with_pane(|p| p.choose_view(View::Columns))),
+    act("by-name", "Sort by name", "", false, |a| a.with_pane(|p| p.sort_by(SortBy::Name))),
+    act("by-size", "Sort by size", "", false, |a| a.with_pane(|p| p.sort_by(SortBy::Size))),
+    act("by-type", "Sort by type", "", false, |a| a.with_pane(|p| p.sort_by(SortBy::Kind))),
+    act("by-date", "Sort by date modified", "", false, |a| a.with_pane(|p| p.sort_by(SortBy::Modified))),
     act("trash-open", "Open the trash", "", false, crate::trash::open),
     act("sort-review", "Tidy up this drive", "", false, crate::review::open),
     act("sort-folders", "Folders to sort into", "", false, crate::sorting::open),
@@ -147,6 +154,10 @@ pub const ACTIONS: &[Action] = &[
     act("preview", "Show or hide the preview", "<Alt>p", false, |a| a.toggle_preview()),
     act("terminal-panel", "Show or hide the terminal of this tab", "<Control>j", false, crate::terminal::toggle),
     act("terminal-go", "Take the terminal to this folder", "<Shift><Control>g", false, crate::terminal::go),
+    act("terminal-new", "Another terminal for this tab", "", false, crate::terminal::another),
+    act("job-hold", "Pause the running job, or let it go on", "", false, App::hold_or_resume),
+    act("job-stop", "Cancel the running job, or clear what failed", "", false, App::cancel_or_dismiss),
+    act("job-retry", "Try again what failed", "", false, |a| a.with_queue(|q| q.retry())),
     act("palette", "Find a command", "<Shift><Control>p", false, open_palette),
     act("settings", "Settings", "<Control>comma", false, crate::prefs::open),
     act("keys", "Keyboard shortcuts", "F1", false, open),
@@ -154,7 +165,7 @@ pub const ACTIONS: &[Action] = &[
 
 /// Built into the lists by GTK; shown for information.
 const FIXED: &[(&str, &str)] = &[
-    ("Open", "Enter"),
+    ("Open, in the file list", "Enter"),
     ("Parent folder", "Backspace"),
     ("Select all", "Ctrl+A"),
     ("Tab 1 to 9", "Alt+1 to Alt+9"),
@@ -227,6 +238,14 @@ impl Keys {
 
     pub fn get(&self, i: usize) -> &str {
         &self.0[i]
+    }
+
+    /// The key to show in menus. Enter opens files whatever key "Open" has.
+    pub fn shown(&self, i: usize) -> &str {
+        match self.get(i) {
+            "" if ACTIONS[i].id == "open" => "Return",
+            key => key,
+        }
     }
 
     /// Which other action uses this key.
@@ -314,23 +333,37 @@ pub fn trigger(key: &str) -> gtk::ShortcutTrigger {
     gtk::ShortcutTrigger::parse_string(key).unwrap_or_else(|| gtk::NeverTrigger::get().upcast())
 }
 
+/// The actions whose title has every word of `q` in it, best first: the one called exactly
+/// that, then those that begin with it.
+fn hits(q: &str) -> Vec<usize> {
+    let q = q.trim().to_lowercase();
+    let fits = |&i: &usize| {
+        let what = ACTIONS[i].what.to_lowercase();
+        ACTIONS[i].id != "palette" && q.split_whitespace().all(|w| what.contains(w))
+    };
+    let mut hits: Vec<usize> = (0..ACTIONS.len()).filter(fits).collect();
+    if !q.is_empty() {
+        hits.sort_by_key(|&i| {
+            let what = ACTIONS[i].what.to_lowercase();
+            (what != q, !what.starts_with(&q))
+        });
+    }
+    hits
+}
+
 /// Ctrl+Shift+P: type part of what you want done.
 fn open_palette(app: &Rc<App>) {
     let shown = Rc::new(RefCell::new(Vec::<usize>::new()));
     let (keep, a) = (shown.clone(), app.clone());
     let find = move |q: &str, show: &crate::picker::Show| {
-        let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
-        let fits = |a: &Action| {
-            let what = a.what.to_lowercase();
-            a.id != "palette" && words.iter().all(|w| what.contains(w.as_str()))
-        };
-        let hits: Vec<usize> = (0..ACTIONS.len()).filter(|&i| fits(&ACTIONS[i])).collect();
+        let hits = hits(q);
         let keys = a.keys.borrow();
         let row = |&i: &usize| {
-            let key = Some(keys.get(i)).filter(|k| !k.is_empty());
+            let key = Some(keys.shown(i)).filter(|k| !k.is_empty());
+            let why = a.why_not(&ACTIONS[i]);
             crate::picker::Row {
                 text: ACTIONS[i].what.to_owned(),
-                side: key.map_or(String::new(), pretty),
+                side: why.map_or_else(|| key.map_or(String::new(), pretty), str::to_owned),
                 marks: vec![],
             }
         };
@@ -376,7 +409,7 @@ impl Editor {
         self.wanted.take();
         self.take.set_visible(false);
         for (i, b) in self.buttons.iter().enumerate() {
-            let key = pretty(self.app.keys.borrow().get(i));
+            let key = pretty(self.app.keys.borrow().shown(i));
             b.set_label(&key);
             crate::look::spoken(b, &format!("{}: {key}", ACTIONS[i].what));
         }
@@ -595,6 +628,64 @@ mod tests {
 
         let refused = Keys::parse("copy F9", |_, _| Err("no".into()));
         assert_eq!(refused, Keys::defaults());
+    }
+
+    #[test]
+    fn the_palette_finds_every_action_by_its_title() {
+        for (i, a) in ACTIONS
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.id != "palette")
+        {
+            assert_eq!(hits(a.what).first(), Some(&i), "{}", a.what);
+            assert_eq!(hits(&a.what.to_uppercase()).first(), Some(&i));
+            assert_eq!(at(a.id), i, "{} is there twice", a.id);
+        }
+        assert_eq!(hits("").len(), ACTIONS.len() - 1);
+        assert_eq!(hits("folder new"), [at("new-folder")]);
+        assert_eq!(hits("sort by")[0], at("by-name"));
+        assert!(hits("no such thing").is_empty());
+        // In the right-click menu of a server too, and to look at what is still shown there.
+        let open = &ACTIONS[at("open")];
+        assert!(!open.needs_files() && !open.changes_files());
+    }
+
+    /// A menu item or button with a wrong name would be missing, or do nothing.
+    #[test]
+    fn menus_and_buttons_only_name_actions_that_exist() {
+        let known = |id: &str| ACTIONS.iter().any(|a| a.id == id);
+        for id in crate::MENU.iter().copied().flatten() {
+            assert!(known(id), "{id}");
+        }
+        for n in 0..32 {
+            let on = |bit: usize| n >> bit & 1 == 1;
+            let groups = crate::menu_groups(on(0), on(1), on(2), on(3), on(4));
+            for id in groups.iter().copied().flatten() {
+                assert!(known(id), "{id}");
+            }
+        }
+        let (mut folders, mut seen) = (vec![format!("{}/src", env!("CARGO_MANIFEST_DIR"))], 0);
+        while let Some(dir) = folders.pop() {
+            for f in std::fs::read_dir(dir).unwrap() {
+                let f = f.unwrap().path();
+                if f.is_dir() {
+                    folders.push(f.display().to_string());
+                    continue;
+                }
+                let text = std::fs::read_to_string(&f).unwrap();
+                // Not written as one, or it would find this line.
+                for part in text.split(&format!("{}win.", '"')).skip(1) {
+                    let id = part.split('"').next().unwrap();
+                    // Put together while the program runs, or with a number: the tabs.
+                    if id.contains(['{', '(', ')']) {
+                        continue;
+                    }
+                    assert!(known(id), "{id} in {}", f.display());
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 30, "only {seen} found");
     }
 
     #[test]

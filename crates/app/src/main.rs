@@ -389,6 +389,9 @@ impl App {
     fn open_in_tabs(self: &Rc<Self>) {
         let Some(p) = self.current() else { return };
         let items = p.aimed();
+        if items.is_empty() {
+            return self.say("Nothing is selected");
+        }
         let app = self.clone();
         glib::spawn_future_local(async move {
             let dirs = gio::spawn_blocking(move || {
@@ -430,56 +433,16 @@ impl App {
         let menu = gio::Menu::new();
         let here = any && !pane.is_remote();
         let packed = here && pane.selected().iter().all(|p| archives::is_archive(p));
-        let groups: [&[&str]; 6] = [
-            if holder {
-                &["open", "open-tab", "reveal"]
-            } else if any && pane.has_results() {
-                &["open", "open-with", "open-tab", "reveal"]
-            } else if any {
-                &["open", "open-with", "open-tab"]
-            } else {
-                &[]
-            },
-            if holder {
-                &["copy-path", "terminal"]
-            } else if any {
-                &["cut", "copy", "paste", "copy-path"]
-            } else {
-                &["paste", "copy-path"]
-            },
-            if holder {
-                &[]
-            } else if any {
-                &["rename", "duplicate", "link", "new-folder", "new-file"]
-            } else {
-                &[
-                    "new-folder",
-                    "new-file",
-                    "terminal",
-                    "terminal-go",
-                    "undo",
-                    "redo",
-                    "refresh",
-                    "hidden",
-                ]
-            },
-            if packed {
-                &["extract", "extract-some"]
-            } else if here {
-                &["compress"]
-            } else {
-                &[]
-            },
-            if any { &["trash", "delete"] } else { &[] },
-            &["properties"],
-        ];
+        let groups = menu_groups(any, holder, pane.has_results(), here, packed);
         for ids in groups {
             let part = gio::Menu::new();
             for id in ids {
-                let known = keys::ACTIONS.iter().position(|a| a.id == *id);
-                let what = known.map_or("Open", |i| keys::ACTIONS[i].what);
+                let Some(i) = keys::ACTIONS.iter().position(|a| a.id == *id) else {
+                    continue; // never: a test looks at every name
+                };
+                let what = keys::ACTIONS[i].what;
                 let item = gio::MenuItem::new(Some(what), Some(&format!("win.{id}")));
-                let key = known.map_or("Return".into(), |i| self.keys.borrow().get(i).to_owned());
+                let key = self.keys.borrow().shown(i).to_owned();
                 if !key.is_empty() {
                     item.set_attribute_value("accel", Some(&key.to_variant()));
                 }
@@ -595,9 +558,10 @@ impl App {
             return self.say("Press F3 to open a second pane first");
         };
         let items = from.selected();
-        if !items.is_empty() {
-            self.paste_into(items, cut, to.path());
+        if items.is_empty() {
+            return self.say("Nothing is selected");
         }
+        self.paste_into(items, cut, to.path());
     }
 
     fn make_pane(self: &Rc<Self>, path: &Path) -> Pane {
@@ -801,18 +765,33 @@ impl App {
         self.sync();
     }
 
-    /// Runs an action, unless it would need the files of a server here.
-    fn run(self: &Rc<Self>, act: &keys::Action) {
+    /// Why an action cannot do anything now, if that is known without looking at files.
+    fn why_not(&self, act: &keys::Action) -> Option<&'static str> {
         // ponytail: until the tasks after P3-07 are done. Without this list the actions would
         // fail as well: the path of a folder on a server cannot be used here, see `remote::at`.
-        let far = self.current().is_some_and(|p| p.is_remote());
-        if far && act.needs_files() {
-            return self.say(&format!("“{}” isn't built yet for servers", act.what));
+        let pane = self.current();
+        if act.needs_files() && pane.as_ref().is_some_and(|p| p.is_remote()) {
+            return Some("not built yet for servers");
         }
-        if act.changes_files() && self.current().is_some_and(|p| p.is_offline()) {
-            return self.say("Not connected. Nothing can be changed here until it is again");
+        if act.changes_files() && pane.is_some_and(|p| p.is_offline()) {
+            return Some("not connected");
         }
-        (act.run)(self);
+        let (button, why) = match act.id {
+            "next-tab" if self.half().book.n_pages() < 2 => return Some("there is only one tab"),
+            "job-hold" => (&self.hold, "nothing is running"),
+            "job-stop" => (&self.stop, "nothing is running"),
+            "job-retry" => (&self.retry, "nothing failed"),
+            _ => return None,
+        };
+        (!button.get_visible()).then_some(why)
+    }
+
+    /// Runs an action, or says why it cannot.
+    fn run(self: &Rc<Self>, act: &keys::Action) {
+        match self.why_not(act) {
+            Some(why) => self.say(&format!("“{}” can't be used now: {why}", act.what)),
+            None => (act.run)(self),
+        }
     }
 
     fn with_pane(&self, f: impl FnOnce(&Pane)) {
@@ -1116,7 +1095,7 @@ impl App {
         if let Some(p) = self.current() {
             let items = p.selected();
             if items.is_empty() {
-                return;
+                return self.say("Nothing is selected");
             }
             if p.is_remote() {
                 return self.ask_delete_far(items); // there is no trash
@@ -1146,9 +1125,11 @@ impl App {
 
     fn delete_sel(self: &Rc<Self>) {
         let items = self.current().map_or(vec![], |p| p.selected());
-        if self.current().is_some_and(|p| p.is_remote()) && !items.is_empty() {
+        if items.is_empty() {
+            self.say("Nothing is selected");
+        } else if self.current().is_some_and(|p| p.is_remote()) {
             self.ask_delete_far(items);
-        } else if !items.is_empty() {
+        } else {
             self.ask_delete(
                 &self.win,
                 &format!("Permanently delete {} item(s)?", items.len()),
@@ -2180,29 +2161,87 @@ fn bad_names_are_noticed() {
     }
 }
 
+/// The menu of the window.
+const MENU: &[&[&str]] = &[
+    &["new-folder", "new-file"],
+    &["undo", "redo", "history", "reopen-tab"],
+    &[
+        "hidden",
+        "refresh",
+        "goto",
+        "jump",
+        "workspaces",
+        "trash-open",
+    ],
+    &[
+        "sort-review",
+        "sort-folders",
+        "sort-rules",
+        "sort-learned",
+        "sort-model",
+    ],
+    &["usage", "copies", "compare", "backup"],
+    &["palette", "keys", "settings"],
+];
+
+/// What the right-click menu offers. `any`: something is selected; `holder`: the folder only
+/// holds what a search found; `found`: the list shows results; `here`: selected on this
+/// computer; `packed`: only archives.
+fn menu_groups(
+    any: bool,
+    holder: bool,
+    found: bool,
+    here: bool,
+    packed: bool,
+) -> [&'static [&'static str]; 6] {
+    [
+        if holder {
+            &["open", "open-tab", "reveal"]
+        } else if any && found {
+            &["open", "open-with", "open-tab", "reveal"]
+        } else if any {
+            &["open", "open-with", "open-tab"]
+        } else {
+            &[]
+        },
+        if holder {
+            &["copy-path", "terminal"]
+        } else if any {
+            &["cut", "copy", "paste", "copy-path"]
+        } else {
+            &["paste", "copy-path"]
+        },
+        if holder {
+            &[]
+        } else if any {
+            &["rename", "duplicate", "link", "new-folder", "new-file"]
+        } else {
+            &[
+                "new-folder",
+                "new-file",
+                "terminal",
+                "terminal-go",
+                "undo",
+                "redo",
+                "refresh",
+                "hidden",
+            ]
+        },
+        if packed {
+            &["extract", "extract-some"]
+        } else if here {
+            &["compress"]
+        } else {
+            &[]
+        },
+        if any { &["trash", "delete"] } else { &[] },
+        &["properties"],
+    ]
+}
+
 fn header_bar() -> (gtk::HeaderBar, gtk::Button, gtk::Button) {
     let menu = gio::Menu::new();
-    for ids in [
-        &["new-folder", "new-file"][..],
-        &["undo", "redo", "history", "reopen-tab"],
-        &[
-            "hidden",
-            "refresh",
-            "goto",
-            "jump",
-            "workspaces",
-            "trash-open",
-        ],
-        &[
-            "sort-review",
-            "sort-folders",
-            "sort-rules",
-            "sort-learned",
-            "sort-model",
-        ],
-        &["usage", "copies", "compare", "backup"],
-        &["palette", "keys", "settings"],
-    ] {
+    for ids in MENU {
         let part = gio::Menu::new();
         for a in ids
             .iter()
@@ -2327,14 +2366,6 @@ fn add_actions(state: &Rc<App>) {
         });
         state.win.add_action(&action);
     }
-    let action = gio::SimpleAction::new("open", None);
-    let s = Rc::downgrade(state);
-    action.connect_activate(move |_, _| {
-        if let Some(a) = s.upgrade() {
-            a.with_pane(|p| p.open_selected());
-        }
-    });
-    state.win.add_action(&action);
     let action = gio::SimpleAction::new("tab", Some(glib::VariantTy::INT32));
     let s = Rc::downgrade(state);
     action.connect_activate(move |_, i| {
@@ -2345,15 +2376,6 @@ fn add_actions(state: &Rc<App>) {
         if i < book.n_pages() as i32 {
             book.set_current_page(Some(i as u32));
             a.with_pane(|p| p.focus_list()); // or a toolbar button would get the keys
-        }
-    });
-    state.win.add_action(&action);
-    let action = gio::SimpleAction::new("sort", Some(glib::VariantTy::STRING));
-    let s = Rc::downgrade(state);
-    action.connect_activate(move |_, by| {
-        let order = by.and_then(|b| listing::Order::parse(b.str()?));
-        if let (Some(a), Some(order)) = (s.upgrade(), order) {
-            a.with_pane(|p| p.sort_by(order.by));
         }
     });
     state.win.add_action(&action);
