@@ -1,5 +1,5 @@
 //! Typing an address: what the text means, and folders suggested while typing.
-use crate::{look, pane::has_focus_inside};
+use crate::look;
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -234,7 +234,12 @@ impl Address {
             };
             let text = a.entry.text().to_string();
             let (shown, path) = here();
-            if text.is_empty() || text == shown || !has_focus_inside(&a.entry) {
+            // Not while another window is in front.
+            let typing = a
+                .entry
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN);
+            if text.is_empty() || text == shown || !typing {
                 return a.hide();
             }
             if a.known.borrow().is_empty() {

@@ -1247,4 +1247,4 @@ Tests: `remote/tests/web.rs`: `rclone` as a real server (odd names, 3,000 entrie
 
 Not tested: dragging with the mouse, pasting into GNOME Files, copying or moving between WebDAV and a server with SSH, a server that keeps the times, one that is full, files above 1 GB, Nextcloud, ownCloud, a NAS or any server elsewhere, a certificate the system trusts, "Remember", a proxy, IPv6, folders with more than 3,000 entries, Orca, high contrast, Wayland. Speed is measured at the end.
 
-Seen on the way, older than this and not repaired: after renaming (F2), also on this computer, the keyboard is no longer in the list of files until one is clicked.
+Seen on the way and repaired: after renaming (F2), also on this computer, the keyboard was no longer in the list of files until one was clicked. Tried in a sandboxed window, here and on a WebDAV server; there is no automatic test for it.

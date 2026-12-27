@@ -1749,8 +1749,11 @@ impl Pane {
     }
 }
 
+/// Also while another window is in front, such as the question for a new name. GTK's own mark for
+/// it is gone then, and the focus would be lost if its row goes away meanwhile.
 pub fn has_focus_inside(w: &impl IsA<gtk::Widget>) -> bool {
-    w.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
+    let focus = w.as_ref().root().and_then(|r| r.focus());
+    focus.is_some_and(|f| f == *w.as_ref() || f.is_ancestor(w))
 }
 
 /// Resolves after the next frame has been laid out and painted.
