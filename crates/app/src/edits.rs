@@ -438,11 +438,16 @@ async fn bring(app: &Rc<App>, items: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
             }
             let from = far.clone();
             let e = away(move || Edit::fetch(&root(), &from, &s, &b)).await?;
-            app.say(&format!(
-                "What you save in {} is uploaded to {}",
-                name(far),
-                server(far)
-            ));
+            let (what, to) = (name(far), server(far));
+            // ponytail: until writing over WebDAV is built. What is saved is kept here, and shown
+            // as not uploaded.
+            app.say(&match remote::split(far).is_some_and(|s| s.0.is_web()) {
+                true => format!(
+                    "What you save in {what} stays on this computer: uploading to a WebDAV server \
+                     is not built yet"
+                ),
+                false => format!("What you save in {what} is uploaded to {to}"),
+            });
             files.push(app.edits.add(app, e, State::Same, None).file.clone());
         }
         Ok(())

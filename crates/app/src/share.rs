@@ -21,17 +21,21 @@ fn uri(p: &Path) -> Option<String> {
     let Some((server, path)) = remote::split(p) else {
         return glib::filename_to_uri(p, None).ok().map(Into::into);
     };
-    // ponytail: until files can be copied from there.
+    let path = glib::Uri::escape_bytes(path.as_os_str().as_bytes(), Some("/"));
     if server.is_web() {
-        return None;
+        return Some(format!("{server}{path}"));
     }
     let server = glib::Uri::escape_string(&server.to_string(), Some("@:[]"), false);
-    let path = glib::Uri::escape_bytes(path.as_os_str().as_bytes(), Some("/"));
     Some(format!("sftp://{server}{path}"))
 }
 
 /// Back from `uri`. `None` for an address that is not of a server.
 fn on_server(uri: &str) -> Option<PathBuf> {
+    if uri.starts_with("davs://") || uri.starts_with("dav://") {
+        // Without a connection it is not known which part is the server's. That gives its root.
+        let p = remote::typed(uri)?;
+        return Some(p).filter(|p| remote::split(p).is_some_and(|s| s.1.file_name().is_some()));
+    }
     let (server, path) = uri.strip_prefix("sftp://")?.split_once('/')?;
     let server = glib::Uri::unescape_string(server, None::<&str>)?;
     let path = glib::Uri::unescape_bytes(path, None::<&str>).ok()?;
@@ -270,6 +274,17 @@ fn addresses_of_files() {
         );
         assert_eq!(parse(&text, gnome).files, files);
     }
+    // One with WebDAV, whose own folder is part of the address.
+    let dav = remote::Address::parse("davs://J%20D@nas:81/d%C3%A4v/me").unwrap();
+    let file = remote::at(&dav, odd);
+    let text = String::from_utf8(encode(std::slice::from_ref(&file), false)[1].1.clone()).unwrap();
+    assert!(text.ends_with("/me/a%20b/%2541%23%3F%0A%FF\r\n"), "{text}");
+    assert_eq!(parse(&text, false).other, 1, "not connected");
+    let files = remote::Sftp::over(|| std::process::Command::new("/usr/lib/openssh/sftp-server"));
+    remote::set_open(&dav, Some(std::sync::Arc::new(files.unwrap())));
+    assert_eq!(parse(&text, false).files, [file]);
+    assert_eq!(parse("https://nas:81/d%C3%A4v/me/x\n", false).other, 1);
+    remote::set_open(&dav, None);
     let bad =
         "sftp://web\nsftp:///etc/x\nsftp://-x/etc/y\nsftp://web/\nhttp://web/x\nsftp://web/a%00b\n";
     let bad = parse(bad, false);

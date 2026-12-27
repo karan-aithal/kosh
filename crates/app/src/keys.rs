@@ -39,16 +39,9 @@ impl Action {
         .contains(&self.id)
     }
 
-    /// Not built yet for WebDAV, where so far one can only look.
-    pub fn touches_files(&self) -> bool {
-        let more = [
-            "copy",
-            "open-with",
-            "send-copy",
-            "send-move",
-            "search-inside",
-        ];
-        self.changes_files() || more.contains(&self.id)
+    /// Not built yet for WebDAV, where so far one can only look and read.
+    pub fn changes_web(&self) -> bool {
+        self.changes_files() || self.id == "send-move"
     }
 
     /// It works with files of the open folder, more than looking at their names.

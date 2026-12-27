@@ -260,7 +260,8 @@ fn status(body: &[u8]) -> io::Result<bool> {
             io::ErrorKind::PermissionDenied,
             "you don't have permission on the server",
         ),
-        // Our own words, see `web`. No server sends this number: it means that there is none.
+        // Our own words, see `web`. No server sends these numbers: they mean that there is none.
+        6 => io::Error::new(io::ErrorKind::NotConnected, said.into_owned()),
         7 => io::Error::other(said.into_owned()),
         _ => {
             let said: String = crate::question::plain(&said).chars().take(200).collect();

@@ -773,7 +773,7 @@ impl App {
         if act.needs_files() && pane.as_ref().is_some_and(|p| p.is_remote()) {
             return Some("not built yet for servers");
         }
-        if act.touches_files() && pane.as_ref().is_some_and(|p| p.is_web()) {
+        if act.changes_web() && pane.as_ref().is_some_and(|p| p.is_web()) {
             return Some("not built yet for WebDAV");
         }
         if act.changes_files() && pane.is_some_and(|p| p.is_offline()) {
@@ -989,6 +989,16 @@ impl App {
     /// As `send`, when one side is on a server.
     async fn send_far(self: &Rc<Self>, kind: Kind, items: Vec<PathBuf>, dst: PathBuf) -> bool {
         let far = |p: &Path| remote::split(p).is_some();
+        let web = |p: &Path| remote::split(p).is_some_and(|s| s.0.is_web());
+        // ponytail: until writing over WebDAV is built. The server's side refuses it as well, but
+        // a move would find that out only after all was copied.
+        if web(&dst) || (kind == Kind::Move && items.iter().any(|i| web(i))) {
+            self.say(match web(&dst) {
+                true => "Nothing was copied: putting files on a WebDAV server is not built yet",
+                false => "Nothing was moved: a WebDAV server can only be copied from so far",
+            });
+            return false;
+        }
         let to_server = far(&dst);
         let done = match kind {
             Kind::Move => "moved",

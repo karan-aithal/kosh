@@ -3,7 +3,8 @@
 use gio::prelude::*;
 use std::{
     cell::RefCell,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
     rc::Rc,
     sync::{Mutex, MutexGuard, PoisonError},
 };
@@ -15,6 +16,7 @@ const CONNECT: u32 = 20;
 const SILENT: u32 = 120;
 const MOST_LINE: u64 = 16 << 10;
 const MOST_LINES: usize = 200;
+const BROKE_OFF: &str = "the server broke off in the middle";
 
 /// Where the server is, and what it is told and trusted with.
 pub(crate) struct Site {
@@ -27,6 +29,8 @@ pub(crate) struct Site {
     sign: Mutex<Option<Zeroizing<String>>>,
     /// The certificate that the user agreed to, if the system does not trust it.
     pub trusted: Mutex<Option<String>>,
+    /// Hears that the server is gone, see `lost`.
+    pub gone: Mutex<Option<UnixStream>>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -68,7 +72,7 @@ impl From<glib::Error> for Fault {
             Some(ConnectionRefused | TimedOut | HostUnreachable | NetworkUnreachable) => {
                 Fault::NoAnswer
             }
-            _ => Fault::Other(io::Error::other(e.message().to_owned())),
+            _ => Fault::Other(aborted(e.message())),
         }
     }
 }
@@ -79,12 +83,17 @@ impl From<Fault> for io::Error {
             Fault::Certificate(_) => {
                 io::Error::other("its certificate has changed; disconnect and connect again")
             }
-            Fault::NoSuchName => io::Error::other("the server can't be found; is there a network?"),
-            Fault::NoAnswer => io::Error::other("the server doesn't answer"),
+            Fault::NoSuchName => aborted("the server can't be found; is there a network?"),
+            Fault::NoAnswer => aborted("the server doesn't answer"),
             Fault::Stopped => io::ErrorKind::Interrupted.into(),
             Fault::Other(e) => e,
         }
     }
+}
+
+/// It is the network or the server that failed, not the question.
+fn aborted(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, why)
 }
 
 pub(crate) fn odd() -> io::Error {
@@ -119,6 +128,7 @@ impl Site {
             base: base.into(),
             sign: Mutex::default(),
             trusted: Mutex::default(),
+            gone: Mutex::default(),
         })
     }
 
@@ -126,6 +136,13 @@ impl Site {
         let mut both = Zeroizing::new(String::with_capacity(user.len() + 1 + password.len()));
         [user, ":", password].iter().for_each(|t| both.push_str(t));
         *lock(&self.sign) = Some(base64(both.as_bytes()));
+    }
+
+    /// Ends the connection, so that the user hears of it and it is made again.
+    pub fn lost(&self) {
+        if let Some(mut to) = lock(&self.gone).take() {
+            let _ = to.write_all(b"x");
+        }
     }
 
     /// For the user, and for the file of certificates.
@@ -186,8 +203,10 @@ struct Body<R> {
 fn line(from: &mut impl BufRead) -> io::Result<String> {
     let mut l = vec![];
     from.take(MOST_LINE).read_until(b'\n', &mut l)?;
-    if l.pop() != Some(b'\n') {
-        return Err(odd());
+    match l.pop() {
+        Some(b'\n') => {}
+        None => return Err(aborted(BROKE_OFF)),
+        _ => return Err(odd()),
     }
     if l.last() == Some(&b'\r') {
         l.pop();
@@ -237,7 +256,7 @@ impl<R: BufRead> Read for Body<R> {
         let most = buf.len().min(usize::try_from(*left).unwrap_or(usize::MAX));
         let n = self.from.read(&mut buf[..most])?;
         if n == 0 {
-            return Err(io::Error::other("the server broke off in the middle"));
+            return Err(aborted(BROKE_OFF));
         }
         *left -= n as u64;
         if matches!(self.left, Left::Bytes(0)) {

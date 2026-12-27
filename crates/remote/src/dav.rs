@@ -187,7 +187,7 @@ pub(crate) fn read(from: impl Read, asked: &str) -> io::Result<(Item, Vec<Item>)
 }
 
 /// What a status means that is not the answer hoped for.
-fn failed(head: &Head) -> io::Error {
+pub(crate) fn failed(head: &Head) -> io::Error {
     let (kind, why) = match head.status {
         401 => (
             io::ErrorKind::Other,
@@ -444,9 +444,15 @@ fn run(
             Err(f) => return Err(f),
         }
     }
+    let (mut heard, gone) = UnixStream::pair()?;
+    *lock(&site.gone) = Some(gone);
     let files = Sftp::web(Arc::new(site))?;
     tell(Event::Ready(Way::Files(Box::new(files))));
-    // ponytail: that the server is gone is only noticed by the next question to it, which fails.
+    // ponytail: that the server is gone is only noticed when a file is being read. When looking at
+    // a folder the question fails, and the next one is tried again.
+    if !wait(&[stop, &heard])?[0] && heard.read(&mut [0])? > 0 {
+        return Ok(End::Lost("the server doesn't answer".into()));
+    }
     wait(&[stop])?;
     Ok(End::Stopped)
 }

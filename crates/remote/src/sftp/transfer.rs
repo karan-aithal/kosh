@@ -51,7 +51,7 @@ impl Attrs {
     }
 }
 
-fn changed() -> io::Error {
+pub(super) fn changed() -> io::Error {
     io::Error::other("it changed on the server while it was copied")
 }
 

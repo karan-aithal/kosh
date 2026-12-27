@@ -82,7 +82,7 @@
 | P6-06 | done, see "Workspaces (P6-06)" at the end |
 | P6-07 | done, see "Command palette (P6-07)" at the end |
 | P6-08 | done, see "Encrypted backup (P6-08)" at the end; to a folder or drive, not to servers |
-| P6-09 | WebDAV: connecting and browsing done, see "WebDAV (P6-09)" at the end; reading and changing files next. S3 not started, the owner chose WebDAV first (2026-12-27) |
+| P6-09 | WebDAV: connecting, browsing, opening files, copying from there and searching inside done, see "WebDAV (P6-09)" at the end; changing files next. S3 not started, the owner chose WebDAV first (2026-12-27) |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1209,17 +1209,26 @@ Not tested: the reasons "not connected" and "not built yet for servers" in a win
 
 ## WebDAV (P6-09)
 
-First part: connecting, browsing, searching for names, properties. "Add a server" also takes `davs://me@example.org/folder` (or `https://`), and without encryption `dav://`. So far one can only look: opening, copying and changing files says "not built yet for WebDAV".
+First part: connecting, browsing, searching for names, properties. "Add a server" also takes `davs://me@example.org/folder` (or `https://`), and without encryption `dav://`.
 
-- The app's own SFTP client already works with anything that answers like an SFTP server. `remote/src/sftp/web.rs` does that inside this program and asks the WebDAV server, so the window, tabs and search needed almost no change. It refuses everything that reads or changes a file, so nothing that forgets to ask can do harm.
+- The app's own SFTP client already works with anything that answers like an SFTP server. `remote/src/sftp/web.rs` does that inside this program and asks the WebDAV server, so the window, tabs and search needed almost no change. It refuses everything that changes something, so nothing that forgets to ask can do harm.
 - `http.rs` speaks HTTP/1.1 over the network and TLS of GIO, which the window uses anyway: the certificates are those of the whole desktop. Looked at: `ureq` with `rustls` has no way to agree to one certificate, which servers at home need. New direct dependencies of `remote`, all there before: `gio`, `glib`, `quick-xml`, `jiff`. TLS needs the package `glib-networking`, which every Ubuntu desktop has.
 - The folder in the address belongs to the server's name; one can't go above it. In paths the server is `{davs}me@host...`, which can never be one for `ssh`.
 - A certificate that the system does not trust is shown with its fingerprint and the reason, "Cancel" has the focus. What was agreed to is in `certificates` in the data folder. Another one later is asked about again, and the question says so.
 - The password is asked for only when the server wants one, at most three times, and can go into the keyring like those of SSH. Redirects are never followed, so it can't go elsewhere. With `dav://` the question says that others can read it.
 - Answers are measured and cut off if too long. Entries of other folders are passed over, names that can't be names left out, and an answer about another place is an error, not an empty folder.
 
-Limits: only the sign-in "Basic", not "Digest" or a web page. No permissions, no free space, no live updates (F5). All of a folder is read before the first row is shown, at most 256 MB of answer. That a server has gone is noticed at the next question to it, so the sidebar goes on saying "Connected". An address typed while not connected counts as a server of its own. Names of hosts with letters outside of ASCII have to be typed as `xn--...`.
+Second part: opening files, copying them to this computer or to a server with SSH, searching inside files.
 
-Tests: `remote/tests/web.rs`: `rclone` as a real server (odd names, 3,000 entries, wrong passwords, certificates agreed to and changed), and made-up servers that redirect, send nonsense, close without a word or never answer. Without `rclone` the first part is left out, but not on GitHub. Hostile answers in `dav.rs` and `http.rs`. All 100 test programs of both builds pass in a sandbox. In a sandboxed window with demo files: adding, the certificate, a wrong and the right password, folders, search, properties, what is refused, the server gone, disconnecting, a restart with such a tab.
+- A file is asked for once and answered in pieces, as the questions follow each other. If they jump, or after a break, it is asked for from that place on. A server that then sends all of it is read up to there.
+- If the line breaks and the server can still be reached, it goes on by itself. If not, the connection counts as lost: the half file stays, and the copy goes on after signing in again. A server that only cuts off one file does not end the connection.
+- The length, the place and the server's mark for the version (`ETag`) have to fit the file that was looked at, and it is looked at again at the end. Otherwise "it changed on the server while it was copied".
+- WebDAV says nothing about permissions, so copies get the usual ones.
+- What is saved in an opened file stays on this computer, and the program says so. Cut, paste, moving there or from there, and everything else that changes files says that it is not built yet.
+- On the clipboard and when dragged, files have the address `davs://...`, which GNOME Files knows too. It is understood only while the server is connected.
 
-Not tested: Nextcloud, ownCloud, a NAS or any server elsewhere, a certificate the system trusts, "Remember", a proxy, IPv6, folders with more than 3,000 entries, Orca, high contrast, Wayland. Speed is measured at the end.
+Limits: only the sign-in "Basic", not "Digest" or a web page. No permissions, no free space, no live updates (F5). All of a folder is read before the first row is shown, at most 256 MB of answer. While looking at folders, a server that has gone is only noticed at the next question, and the sidebar goes on saying "Connected". A change of a file with the same length within the same second is seen only if the server sends an `ETag`. At most four files are read at once in each session. An address typed while not connected counts as a server of its own. Names of hosts with letters outside of ASCII have to be typed as `xn--...`.
+
+Tests: `remote/tests/web.rs`: `rclone` as a real server (odd names, 3,000 entries, wrong passwords, certificates agreed to and changed), and made-up servers that redirect, send nonsense, close without a word or never answer. Without `rclone` the first part is left out, but not on GitHub. Hostile answers in `dav.rs` and `http.rs`. Reading: a real server with 12 files open by turns, one stopped in the middle, one that changed, the server ended in the middle; made-up ones that ignore the place, break off, send another version, length or place. `ops/tests/web.rs`: a folder copied from there, and nothing changed there. All 102 test programs of both builds pass in a sandbox. In a sandboxed window with demo files: adding, the certificate, a wrong and the right password, folders, search, properties, what is refused, the server gone, disconnecting, a restart with such a tab; opening a file and saving it, searching inside, copying four items, and a copy that went on after the server had gone and come back.
+
+Not tested: dragging with the mouse, pasting into GNOME Files, copying from WebDAV to a server with SSH, files above 1 GB, Nextcloud, ownCloud, a NAS or any server elsewhere, a certificate the system trusts, "Remember", a proxy, IPv6, folders with more than 3,000 entries, Orca, high contrast, Wayland. Speed is measured at the end.

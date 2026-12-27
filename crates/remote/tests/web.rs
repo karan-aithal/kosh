@@ -1,7 +1,9 @@
 //! Against servers with WebDAV on 127.0.0.1: `rclone`, a real one, and one of our own that
 //! misbehaves. Where `rclone` is not installed that part is left out, unless `FM_TEST_RCLONE`
 //! names it: then it has to be there.
-use remote::{connect_web, Address, Connection, End, Event, Failure, Question, Reply, Sftp, Way};
+use remote::{
+    connect_web, Address, Attrs, Connection, End, Event, Failure, Question, Reply, Sftp, Way,
+};
 use std::{
     ffi::OsString,
     fs,
@@ -199,7 +201,23 @@ fn folders_of_a_real_server() {
     }
     assert!(files.list(Path::new("/in ner/a b"), &NO).is_err());
 
-    // So far one can only look.
+    // What they hold: each has its own name in it.
+    for n in odd {
+        let p = Path::new("/in ner").join(n);
+        let a = files.stat(&p, &NO).unwrap();
+        assert_eq!(fetched(&files, &p, &a, 0).unwrap(), n.as_bytes(), "{n}");
+        assert_eq!(
+            files.part(&p, 1, n.len() - 1, &NO).unwrap(),
+            &n.as_bytes()[1..]
+        );
+    }
+    let folder = Path::new("/in ner");
+    let e = files.part(folder, 0, 1, &NO).unwrap_err();
+    assert!(e.to_string().contains("folder"), "{e}");
+    let e = files.part(Path::new("/no"), 0, 1, &NO).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+
+    // So far nothing can be changed.
     let (p, a) = (Path::new("/in ner/a b"), a);
     let e = files.make_dir(Path::new("/new"), 0o755, &NO).unwrap_err();
     assert!(e.to_string().contains("not built yet"), "{e}");
@@ -208,7 +226,8 @@ fn folders_of_a_real_server() {
     assert!(files
         .send(Path::new("/n"), &a, 0, &NO, |_, _| Ok(()), |_| ())
         .is_err());
-    assert!(files.part(p, 0, 1, &NO).is_err());
+    assert!(files.may_write(p, &NO).is_err());
+    assert!(files.overwrite(p, &a, &NO, |_, _| Ok(())).is_err());
     assert_eq!(names(&files, "/in ner"), want);
 
     drop(s);
@@ -330,6 +349,9 @@ fn certificates_are_asked_about_once() {
     assert_eq!(now, format!("a:1 x\n127.0.0.1:{} {two}\n", s.1));
 }
 
+/// At the end of an answer: the line is closed after it.
+const CUT: &str = "\u{1}";
+
 /// Gives each question to `answer`, with its number on this line, and sends what it says. An empty
 /// text closes the line.
 fn made_up(answer: impl Fn(&str, usize) -> String + Send + Sync + 'static) -> u16 {
@@ -355,7 +377,9 @@ fn made_up(answer: impl Fn(&str, usize) -> String + Send + Sync + 'static) -> u1
                     }
                     from.read_exact(&mut vec![0; n]).unwrap();
                     let said = answer(&head, nth);
-                    if said.is_empty() || s.write_all(said.as_bytes()).is_err() {
+                    let cut = said.strip_suffix(CUT);
+                    let sent = s.write_all(cut.unwrap_or(&said).as_bytes());
+                    if said.is_empty() || cut.is_some() || sent.is_err() {
                         return drop(s.shutdown(std::net::Shutdown::Both));
                     }
                 }
@@ -461,4 +485,199 @@ fn lines_that_close_and_answers_that_never_come() {
     Connection::finish(vec![c]);
     assert!(matches!(next(&rx), Event::Ended(End::Stopped)));
     assert!(begun.elapsed() < Duration::from_secs(2));
+}
+
+/// All from `start` on, put together by the places the parts say.
+fn fetched(files: &Sftp, p: &Path, a: &Attrs, start: u64) -> std::io::Result<Vec<u8>> {
+    let mut all = vec![0; (a.size - start) as usize];
+    files.fetch(p, a, start, &NO, |at, data| {
+        let at = (at - start) as usize;
+        all[at..at + data.len()].copy_from_slice(data);
+        Ok(())
+    })?;
+    Ok(all)
+}
+
+/// Bytes that differ from place to place.
+fn content(n: usize) -> Vec<u8> {
+    (0..n as u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect()
+}
+
+#[test]
+fn files_of_a_real_server() {
+    let d = Dir::new("files");
+    fs::create_dir(d.at("tree")).unwrap();
+    let large = content((9 << 20) + 17);
+    fs::write(d.at("tree/large"), &large).unwrap();
+    fs::write(d.at("tree/empty"), "").unwrap();
+    for i in 0..12 {
+        fs::write(d.at(&format!("tree/{i}")), &large[i..200_000]).unwrap();
+    }
+    let gone = fs::File::create(d.at("tree/gone")).unwrap();
+    gone.set_len(1 << 30).unwrap();
+    let Some(s) = rclone(&d.at("tree"), &[]) else {
+        return;
+    };
+    let (_c, rx) = start(&format!("dav://J%20D@127.0.0.1:{}", s.1), &d.at("known"));
+    asked(&rx).1.answer("gehäim:1").unwrap();
+    let files = ready(&rx);
+    let (p, stat) = (Path::new("/large"), |p| files.stat(p, &NO).unwrap());
+    let a = stat(p);
+    for start in [0, 1, 5 << 20, large.len() - 1] {
+        let got = fetched(&files, p, &a, start as u64).unwrap();
+        assert!(got == large[start..], "{start}");
+    }
+    assert!(files.part(p, 4_000_001, 100_000, &NO).unwrap() == large[4_000_001..4_100_001]);
+    let e = Path::new("/empty");
+    assert!(fetched(&files, e, &stat(e), 0).unwrap().is_empty());
+
+    // More open at once than there are lines, and read by turns.
+    let names: Vec<_> = (0..12).map(|i| PathBuf::from(format!("/{i}"))).collect();
+    let mut open: Vec<_> = names
+        .iter()
+        .map(|n| files.reader(n, &NO).unwrap())
+        .collect();
+    let mut got = vec![vec![]; 12];
+    let begun = Instant::now();
+    while (0..12).any(|i| got[i].len() < 200_000 - i) {
+        for (i, (r, _)) in open.iter_mut().enumerate() {
+            let mut buf = [0; 50_000];
+            let n = r.read(&mut buf).unwrap();
+            got[i].extend_from_slice(&buf[..n]);
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "they wait for each other"
+        );
+    }
+    assert!(got.iter().enumerate().all(|(i, g)| *g == large[i..200_000]));
+    drop(open);
+
+    // Stopped in the middle, and the next one does not suffer from it.
+    let stop = AtomicBool::new(false);
+    let halt = |_: u64, _: &[u8]| {
+        stop.store(true, Ordering::Relaxed);
+        Ok(())
+    };
+    let g = Path::new("/gone");
+    let e = files.fetch(g, &stat(g), 0, &stop, halt).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(files.part(p, 0, 3, &NO).unwrap(), large[..3]);
+
+    // It changed since it was looked at. `rclone` still sends the old length for a while. That is
+    // no reason to end the connection.
+    fs::write(d.at("tree/large"), &large[1..]).unwrap();
+    let e = fetched(&files, p, &a, 0).unwrap_err();
+    let why = e.to_string();
+    assert!(why.contains("changed") || why.contains("broke off"), "{e}");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(files.part(&names[0], 0, 3, &NO).unwrap(), large[..3]);
+
+    // The server ends in the middle: that is a lost connection, for the file and for the user.
+    let (a, mut s, mut n) = (stat(g), Some(s), 0);
+    let e = files.fetch(g, &a, 0, &NO, |_, data| {
+        n += data.len();
+        drop(s.take());
+        Ok(())
+    });
+    let e = e.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::NotConnected, "{e}");
+    assert!(n > 0 && n < 1 << 30);
+    assert!(matches!(next(&rx), Event::Ended(End::Lost(_))));
+}
+
+/// Looks like a file of `size` bytes from a certain time.
+fn file(size: usize) -> String {
+    let body = format!("<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/x/f</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{size}</D:getcontentlength><D:getlastmodified>Mon, 06 Nov 1994 08:49:37 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>");
+    sent("207 Multi-Status", "", &body)
+}
+
+#[test]
+fn odd_ways_to_send_a_file() {
+    let d = Dir::new("ways");
+    let text: String = (0..60_000).map(|i| format!("{i:06}\n")).collect();
+    // What it is asked for from where, and how it sends that.
+    type How = fn(&str, usize, usize) -> String;
+    let try_it = |how: How, start: u64| {
+        let (t, asked) = (text.clone(), Arc::new(Mutex::new(0)));
+        let port = made_up(move |q, _| {
+            if q.starts_with("PROPFIND /x/ ") {
+                return folder("/x/", &["f"]);
+            }
+            if q.starts_with("PROPFIND") {
+                return file(t.len());
+            }
+            let from = q.split("Range: bytes=").nth(1);
+            let from = from.map_or(0, |r| r.split('-').next().unwrap().parse().unwrap());
+            let mut nth = asked.lock().unwrap();
+            *nth += 1;
+            how(&t, from, *nth)
+        });
+        let (_c, rx) = start_at(port, &d.at("known"));
+        let files = ready(&rx);
+        let p = Path::new("/f");
+        let a = files.stat(p, &NO).unwrap();
+        fetched(&files, p, &a, start).map(|got| {
+            assert!(got == text.as_bytes()[start as usize..], "wrong content");
+        })
+    };
+    let ranged: How = |t, at, _| match at {
+        0 => sent("200 OK", "ETag: \"1\"\r\n", t),
+        _ => partial(t, at, "ETag: \"1\"\r\n"),
+    };
+    try_it(ranged, 0).unwrap();
+    try_it(ranged, 100_000).unwrap();
+    // It gives all, whatever was asked for.
+    try_it(|t, _, _| sent("200 OK", "", t), 300_000).unwrap();
+    // Breaks off now and then, and is asked for the rest.
+    let breaks: How = |t, at, _| {
+        let all = match at {
+            0 => sent("200 OK", "", t),
+            _ => partial(t, at, ""),
+        };
+        let most = all.len().min(100_000);
+        format!("{}{CUT}", &all[..most])
+    };
+    try_it(breaks, 0).unwrap();
+    // Never gives more than its first words.
+    let never: How = |t, _, _| format!("{}{CUT}", &sent("200 OK", "", t)[..60]);
+    let e = try_it(never, 0).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Other, "{e}");
+
+    // Another file comes after the break, or another length, or another place.
+    let bad: [(How, &str); 6] = [
+        (
+            |t, at, nth| match at {
+                0 => format!("{}{CUT}", &sent("200 OK", "ETag: \"1\"\r\n", t)[..99_000]),
+                _ => partial(t, at, &format!("ETag: \"{nth}\"\r\n")),
+            },
+            "changed",
+        ),
+        (|t, _, _| sent("200 OK", "", &t[1..]), "changed"),
+        (|t, _, _| sent("200 OK", "", &format!("{t}x")), "changed"),
+        (|t, _, _| partial(t, 7, ""), "no sense"),
+        (|_, _, _| sent("206 P", "", "x"), "no sense"),
+        (
+            |_, _, _| sent("302 F", "Location: http://evil.example/\r\n", ""),
+            "302",
+        ),
+    ];
+    for (i, (how, why)) in bad.into_iter().enumerate() {
+        let e = try_it(how, 0).unwrap_err();
+        assert!(e.to_string().contains(why), "{i}: {e}");
+    }
+    let e = try_it(|_, _, _| sent("403 No", "", ""), 0).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+fn partial(t: &str, at: usize, more: &str) -> String {
+    let n = t.len();
+    let range = format!("{more}Content-Range: bytes {at}-{}/{n}\r\n", n - 1);
+    sent("206 Partial Content", &range, &t[at..])
+}
+
+fn start_at(port: u16, known: &Path) -> (Connection, Receiver<Event>) {
+    start(&format!("dav://127.0.0.1:{port}/x"), known)
 }
