@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.karan_aithal.kosh</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Kosh</name>
+  <summary>Browse, find and organise files</summary>
+  <developer_name>The Kosh developers</developer_name>
+  <description>
+    <p>Kosh is a file manager for people who work with many files, on this computer and on servers.</p>
+    <ul>
+      <li>Two folders side by side, tabs, and a terminal that follows the folder</li>
+      <li>Search by name and inside files, PDF and Office documents included</li>
+      <li>Servers over SSH and WebDAV</li>
+      <li>Undo for copying, moving, renaming and the trash on this computer</li>
+      <li>Tools for renaming many files, finding duplicates, comparing folders and encrypted backup</li>
+      <li>Suggestions for sorting files, made on this computer and only carried out after you have ticked them</li>
+    </ul>
+    <p>It has no telemetry. It uses the network only for servers you open, for a model you choose to download, and for a local language model if you turn that on.</p>
+  </description>
+  <launchable type="desktop-id">io.github.karan_aithal.kosh.desktop</launchable>
+  <url type="homepage">https://github.com/karan-aithal/kosh</url>
+  <url type="bugtracker">https://github.com/karan-aithal/kosh/issues</url>
+  <provides>
+    <binary>kosh</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

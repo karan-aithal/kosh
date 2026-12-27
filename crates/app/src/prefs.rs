@@ -131,7 +131,7 @@ impl Prefs {
         if PICTURES {
             ICONS[self.picks[ICON]]
         } else {
-            "system-file-manager"
+            crate::ID
         }
     }
     /// In bytes. 0 is nothing.
@@ -358,7 +358,7 @@ fn icon_in_menu(icon: &str) -> io::Result<()> {
         return Ok(());
     }
     let data = glib::user_data_dir();
-    let entry = data.join("applications/filemanager-dev.desktop");
+    let entry = data.join(format!("applications/{}.desktop", crate::ID));
     let text = read(&entry)?;
     let old = text.lines().find(|l| l.starts_with("Icon="));
     let new = format!("Icon={icon}");

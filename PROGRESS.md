@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Next task:** the owner chooses: S3, or phase 7. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** the owner confirms the name (P7-01), then the folders of the settings get it too, and P7-03, the `.deb`. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -83,6 +83,8 @@
 | P6-07 | done, see "Command palette (P6-07)" at the end |
 | P6-08 | done, see "Encrypted backup (P6-08)" at the end; to a folder or drive, not to servers |
 | P6-09 | WebDAV done, see "WebDAV (P6-09)" at the end: connecting, browsing, opening and saving files, copying and moving both ways, new folders, renaming, replacing, deleting, searching inside. S3 not started, the owner chose WebDAV first (2026-12-27) |
+| P7-01 | searched, the owner has not decided yet, see "Name (P7-01)" at the end |
+| P7-02 | done, see "Menu entry, icon, description (P7-02)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1270,3 +1272,29 @@ Limits: with more than 5,000 selected items, a change of more than 20 files at o
 All 104 test programs of both builds pass in a sandbox.
 
 Not tested: Wayland, FAT and NTFS drives, a turning disk, Orca.
+
+## Name (P7-01)
+
+Searched on 2026-12-28 for "Kosh". This is not legal advice.
+
+| Where | Found |
+|---|---|
+| GitHub | `Atechchatterjee/kosh`, "A modern cross platform file manager", TypeScript, 1 star, last change July 2024. `fennec-support/kosh`, a shell, 41 stars, active. Several others that have nothing to do with files |
+| crates.io, PyPI | taken: a shell, last changed 2023, and a Python package. Only matters if we wanted to publish there |
+| Debian, Ubuntu 22.04 | no package of that name |
+| Flathub, Snap | no program of that name; Snap has the password manager "rahasyakosh" |
+| Trademarks (web search only, not the registers themselves) | "KOSH SOLUTIONS", United States, listed as registered, for computer services. "KOSH" for software for small loans, dead |
+| Other | "KOSH" on SourceForge, a password vault for Windows |
+
+A command called `kosh` could clash with one of the two shells on a computer that has both.
+
+## Menu entry, icon, description (P7-02)
+
+- The ID is `io.github.karan_aithal.kosh`, after the address of the public repository. It stands in `ID` in `main.rs`, in `build.rs`, in `install-launcher.sh` and in the files in `packaging/`. The ID can be changed freely until the first release, not after.
+- The icon, a drawer with three sheets, is drawn for this project and has the licence of the project. The public build now has it instead of the system's icon. The four pictures of unknown licence still are only in builds on the owner's computer and must never be in a package.
+- `desktop-file-validate` and `appstreamcli validate` pass, also on GitHub from now on. `appstreamcli --pedantic` only misses the list of releases, which comes with the first one. There is no screenshot in the description yet.
+- `install-launcher.sh` puts the new entry in place of the old `filemanager-dev.desktop`. A copy installed by hand needs its entry changed as well, or the desktop shows its window with a general icon.
+- The folders of the settings, the history and the cache are still called `filemanager-dev`. They get the final name before the first release; what is in them has to come along.
+- The entry does not offer the program for folders yet. That is P7-04.
+
+Tried in a sandbox with a made-up home: the script installs, replaces the old entry and removes everything again; the window has the new ID and hands the new icon to the desktop. The 43 tests of the crate `app` pass. Not tested: a real GNOME dock, Wayland.

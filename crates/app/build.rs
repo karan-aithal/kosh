@@ -1,8 +1,12 @@
 //! Packs the icons into the program with GLib's own tool (part of libgtk-4-dev).
 use std::{env, fs, path::Path, process::Command};
 
+/// As `ID` in `main.rs`.
+const ID: &str = "io.github.karan_aithal.kosh";
+
 fn main() {
     println!("cargo:rerun-if-changed=icons");
+    println!("cargo:rerun-if-changed=../../packaging");
     let dir = "icons/scalable/actions";
     let mut names: Vec<String> = fs::read_dir(dir)
         .expect("icons folder")
@@ -25,6 +29,9 @@ fn main() {
         .map(|n| format!("scalable/actions/{n}"))
         .chain(pictures)
         .map(|f| format!("<file>{f}</file>"))
+        .chain([format!(
+            "<file alias=\"scalable/apps/{ID}.svg\">{ID}.svg</file>"
+        )])
         .collect();
     let out = env::var("OUT_DIR").expect("OUT_DIR");
     let xml = Path::new(&out).join("icons.xml");
@@ -34,7 +41,7 @@ fn main() {
     )
     .expect("write icons.xml");
     let ok = Command::new("glib-compile-resources")
-        .arg("--sourcedir=icons")
+        .args(["--sourcedir=icons", "--sourcedir=../../packaging"])
         .arg(format!("--target={out}/icons.gresource"))
         .arg(&xml)
         .status()

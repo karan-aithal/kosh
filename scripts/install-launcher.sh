@@ -4,7 +4,10 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-entry=$data/applications/filemanager-dev.desktop
+id=io.github.karan_aithal.kosh
+entry=$data/applications/$id.desktop
+# As it was called before.
+old=$data/applications/filemanager-dev.desktop
 # An old icon cache hides icons added or removed after it was made.
 refresh_icons() {
     d=$data/icons/hicolor
@@ -15,7 +18,8 @@ refresh_icons() {
     fi
 }
 if [ "${1:-}" = remove ]; then
-    rm -f "$entry" "$data"/icons/hicolor/*/apps/filemanager-dev*.png
+    rm -f "$entry" "$old" "$data"/icons/hicolor/*/apps/filemanager-dev*.png \
+        "$data/icons/hicolor/scalable/apps/$id.svg"
     refresh_icons
     echo "Removed."
     exit
@@ -24,22 +28,24 @@ fi
 icon=filemanager-dev
 for s in 32 48 128 256; do
     # The pictures are not in the public source.
-    [ -f "$here/crates/app/icons/${s}x$s/apps/filemanager-dev.png" ] || { icon=system-file-manager; break; }
+    [ -f "$here/crates/app/icons/${s}x$s/apps/filemanager-dev.png" ] || { icon=$id; break; }
     install -Dm644 "$here/crates/app/icons/${s}x$s/apps/filemanager-dev.png" \
         "$data/icons/hicolor/${s}x$s/apps/filemanager-dev.png"
 done
+install -Dm644 "$here/packaging/$id.svg" "$data/icons/hicolor/scalable/apps/$id.svg"
 refresh_icons
 mkdir -p "$data/applications"
+rm -f "$old"
 cat >"$entry" <<END
 [Desktop Entry]
 Type=Application
-Name=File Manager (development)
+Name=Kosh
 Comment=Browse and organise files
 Exec="$here/target/release/app"
 Icon=$icon
 Terminal=false
 Categories=System;FileManager;
-StartupWMClass=filemanager-dev
+StartupWMClass=$id
 END
 echo "Installed: $entry"
-[ "$icon" = system-file-manager ] || echo "An icon chosen in the settings is used here from the next start of the program on."
+[ "$icon" = "$id" ] || echo "An icon chosen in the settings is used here from the next start of the program on."

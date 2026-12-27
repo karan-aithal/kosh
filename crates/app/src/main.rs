@@ -148,6 +148,10 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// What the desktop knows the program by: the name of its menu entry, its window and its icon.
+/// The files in `packaging/` are named after it.
+pub const ID: &str = "io.github.karan_aithal.kosh";
+
 fn data_dir() -> PathBuf {
     let d = glib::user_data_dir().join("filemanager-dev");
     let _ = std::fs::create_dir_all(&d);
@@ -2161,7 +2165,7 @@ fn main() -> glib::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let arg = args.find(|a| a != label::ASK).map(PathBuf::from);
     // The window class: how the desktop finds the launcher that belongs to a window.
-    glib::set_prgname(Some("filemanager-dev"));
+    glib::set_prgname(Some(ID));
     let app = gtk::Application::builder()
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kosh
+GenericName=File Manager
+Comment=Browse, find and organise files
+Exec=kosh
+Icon=io.github.karan_aithal.kosh
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=folder;files;explorer;search;sftp;ssh;webdav;
+StartupNotify=true
+StartupWMClass=io.github.karan_aithal.kosh
