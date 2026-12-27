@@ -2,7 +2,7 @@
 //! through the suggestions. Only what is ticked then is moved, by `ops`, and can be put back.
 use crate::{
     find::number,
-    label, look,
+    label, language, look,
     pane::next_frame,
     picker, props,
     rules::{self, files, short},
@@ -906,6 +906,11 @@ impl Win {
         // Labels are there to judge it by, so it has no say in which files are asked about.
         let read = (!label::on()).then(|| app.prefs.borrow().local());
         glib::spawn_future_local(async move {
+            let read = match read {
+                Some(Some(which)) => Some(Some(language::with_key(which, true).await)),
+                Some(None) => Some(None),
+                None => None,
+            };
             let work = gio::spawn_blocking(move || {
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
                 look_through(&drive, &places, inside, &ops?, &home, read, &going)

@@ -855,7 +855,8 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - Asked are only documents that the rules and our own model leave open. It works without our own model too. One document at a time: name, name of the folder, the beginning of the text, and what the folders are for.
 - `classify/src/local.rs`, on the standard library, no new packages. One way to ask both: `/v1/models` and `/v1/chat/completions` with a `json_schema`. HTTP 1.0 to a number of this computer: no names, no proxy, no redirect. LM Studio is expected at port 1234, llama.cpp at 8080; another address goes into `settings.toml` (`[ai] local_url`), and any other than a loopback number is reported and not used.
 - **Models on other computers can't be recognised.** LM Studio can run a model on another computer of the user (LM Link) and its interface does not say so; llama.cpp can also be started to use others (`--rpc`). The window says it for LM Studio.
-- Not supported: a program that wants a key (`--api-key`, "Require Authentication"). It then says so. A key would have to go into the keyring.
+- A program that wants a key (llama.cpp with `--api-key` or `--api-key-file`, LM Studio with "Require Authentication"): the window says so and shows a place for it, which the button "Key" opens too. The key goes along as `Authorization: Bearer`, only to the loopback address it was entered for. It is kept in memory until the program ends, or, only with "Remember" ticked and only once the program has accepted it, in the system's keyring (`keep::local`, by address). Never in settings, arguments, environment or messages; what the program says with a refusal (401, 403) is not shown, as it could repeat the key. A refused key is dropped, so it does not stand before one in the keyring.
+- Known: whatever listens at that address gets the key. Older versions of llama.cpp give out the list of models without one, so there a wrong key is only noticed while sorting, and "Remember" keeps it unproven.
 - The answer has to be one of `c0`, `c1`, ... or `none`. Three answers in all that make no sense, come to no end or are refusals, such as for a text too long for the model, end the asking. Suggestions say "Local model (experimental)" and have no tick. If it can't help, the review window says why and the rest goes on.
 - Models that think first: llama.cpp is told not to let them. For LM Studio no way is documented, so an answer may be 2,000 pieces long before it is given up.
 - The file stands before the list of folders in the question. With the list first, Qwen3 1.7B chose right for 7 of 12 short made-up texts, with the file first for 11 of the same 12. That is too few to say how good it is.
@@ -864,7 +865,8 @@ Trial on 92 made-up files in English, German, French and Spanish, 8 folders and 
 - `--label-report` asks it too if it is on, and counts what it chose.
 - Tests: `classify/src/local/tests.rs`, against a stand-in; one more, only on request, against a real program (`FM_LOCAL`, see there).
 - Tried with a real llama.cpp (b13171, Qwen3 1.7B Q4_K_M) without network: the test on request, a text too long for the model, and in the window with eight demo files: six in the right folder without a tick, one with orders in it and one that fits nowhere left to the rules.
-- Not tested: **a real LM Studio**, a program that wants a key, real files, a screen reader.
+- The key was tried in the window with the same llama.cpp and a keyring made for it, in a sandbox: none, a wrong one, the right one with "Remember", sorting after a new start, forgetting, and no keyring at all. The key was in no readable file, nor in the arguments or environment of the app.
+- Not tested: **a real LM Studio**, its keys, a locked keyring, `--label-report` with a key, real files, a screen reader.
 
 ## Gate of phase 4
 

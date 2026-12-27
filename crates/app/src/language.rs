@@ -2,14 +2,21 @@
 //! the model comes from, how large it is and under which licence before anything is fetched. The
 //! download goes on when the window is closed, and ends with the program. Below it LM Studio
 //! or llama.cpp can be turned on, which is off until then.
-use crate::{data_dir, look, props, App};
+use crate::{
+    data_dir,
+    keep::{self, Found},
+    look, props,
+    suggest::Which,
+    App,
+};
 use classify::{
-    local::{self, Trouble, PROGRAMS},
+    local::{self, Door, Key, Trouble, PROGRAMS},
     model::{self, Stand},
 };
 use gtk::{gio, glib, prelude::*};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    net::SocketAddr,
     path::PathBuf,
     rc::{Rc, Weak},
     sync::{
@@ -18,6 +25,7 @@ use std::{
     },
     time::Duration,
 };
+use zeroize::Zeroizing;
 
 /// There is only one download at a time, whatever windows are open.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -103,6 +111,25 @@ impl Win {
     }
 }
 
+thread_local! {
+    /// The key that was entered last, and for which address. Until the program ends.
+    static KEY: RefCell<Option<(SocketAddr, Key)>> = const { RefCell::new(None) };
+}
+
+/// The key the user entered, or else the one in the keyring. With `ask` the system may ask the
+/// user to unlock that.
+pub async fn with_key((at, model): (SocketAddr, String), ask: bool) -> Which {
+    let entered = KEY.with_borrow(|k| k.as_ref().filter(|k| k.0 == at).map(|k| k.1.clone()));
+    let key = match entered {
+        Some(k) => Some(k),
+        None => match keep::local(at).find(ask).await {
+            Found::Text(t) => Key::new(&t),
+            _ => None,
+        },
+    };
+    (Door { at, key }, model)
+}
+
 /// The switch for a local model program, which one, and which of its models. Nothing is asked while it is off.
 struct Other {
     app: Weak<App>,
@@ -110,6 +137,13 @@ struct Other {
     program: gtk::DropDown,
     choice: gtk::DropDown,
     state: gtk::Label,
+    /// Shows the place to enter one: some programs say only later that they want a key.
+    key: gtk::ToggleButton,
+    entry: gtk::PasswordEntry,
+    remember: gtk::CheckButton,
+    forget: gtk::Button,
+    /// The key is to be kept once it was accepted.
+    to_keep: Cell<bool>,
     /// The list is being changed, not by the user.
     filling: Cell<bool>,
 }
@@ -123,21 +157,43 @@ impl Other {
         let which = app.prefs.borrow().local();
         self.program.set_visible(which.is_some());
         self.choice.set_visible(false);
+        self.key.set_visible(which.is_some());
         self.state.set_visible(which.is_some());
         let Some((at, chosen)) = which else {
-            return;
+            return self.key.set_active(false);
         };
         let name = local::name(at);
         self.state
             .set_text(&format!("Asking {name} for its models…"));
-        let work = gio::spawn_blocking(move || local::models(at, &|| false)).await;
+        let work = async move {
+            let (door, _) = with_key((at, String::new()), true).await;
+            let key = door.key.clone();
+            let work = gio::spawn_blocking(move || local::models(&door, &|| false)).await;
+            (work.unwrap_or(Err(Trouble::Odd)), key)
+        };
+        let (work, key) = work.await;
         // Turned off, or another program was chosen in the meantime.
         if app.prefs.borrow().local().is_none_or(|(now, _)| now != at) {
             return;
         }
-        let names = match work.unwrap_or(Err(Trouble::Odd)) {
-            Ok(names) => names,
+        if work == Err(Trouble::WantsKey(true)) {
+            // One that was mistyped must not stand before the one in the keyring.
+            KEY.set(None);
+            self.to_keep.set(false);
+        }
+        let entered = KEY.with_borrow(|k| k.as_ref().is_some_and(|k| k.0 == at));
+        self.forget
+            .set_visible(entered || key.is_some() && keep::local(at).is_kept().await);
+        let names = match work {
+            Ok(names) => {
+                self.accepted(at, key).await;
+                names
+            }
             Err(e) => {
+                if let Trouble::WantsKey(_) = e {
+                    self.key.set_active(true);
+                    self.entry.grab_focus();
+                }
                 let more = match (e == Trouble::NotRunning, at == PROGRAMS[0].1) {
                     (true, true) => {
                         " Start its server, in LM Studio under “Developer”, then turn this off \
@@ -166,6 +222,46 @@ impl Other {
             (_, "") => UNCHOSEN.into(),
             (_, gone) => format!("{name} no longer has “{gone}”. Choose another one."),
         });
+    }
+
+    /// Now it is known to be right, so it can take the place of an older one.
+    async fn accepted(&self, at: SocketAddr, key: Option<Key>) {
+        let Some(key) = key.filter(|_| self.to_keep.take()) else {
+            return;
+        };
+        self.key.set_active(false);
+        if let (Err(e), Some(app)) = (keep::local(at).keep(key.text()).await, self.app.upgrade()) {
+            app.say(&format!(
+                "The key could not be saved, so it is used until the program ends: {e}"
+            ));
+        }
+    }
+
+    /// The key as it was entered. False if it can't be one.
+    fn enter(&self) -> bool {
+        let text = Zeroizing::new(self.entry.text().trim().to_owned());
+        let (Some(app), Some(key)) = (self.app.upgrade(), Key::new(&text)) else {
+            self.state.set_visible(true);
+            self.state
+                .set_text("A key has only letters, digits and signs, and no spaces.");
+            return false;
+        };
+        KEY.set(Some((app.prefs.borrow().at(), key)));
+        self.to_keep.set(self.remember.is_active());
+        self.entry.set_text("");
+        true
+    }
+
+    async fn forget(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let at = app.prefs.borrow().at();
+        KEY.set(None);
+        self.to_keep.set(false);
+        if let Err(e) = keep::local(at).forget().await {
+            app.say(&format!("The keyring could not be changed: {e}"));
+        }
     }
 
     fn chosen(&self) -> Option<String> {
@@ -235,15 +331,42 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
     let picks = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     picks.append(&program);
     picks.append(&choice);
+    let key = gtk::ToggleButton::with_label("Key");
+    picks.append(&key);
     page.append(&picks);
     let state = words("");
     state.add_css_class("dim-label");
+    let lock = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let entry = gtk::PasswordEntry::builder()
+        .show_peek_icon(true)
+        .placeholder_text("Key, only if the program wants one")
+        .hexpand(true)
+        .build();
+    look::name(&entry, "Key, only if the program wants one");
+    let remember = gtk::CheckButton::with_label("Remember in the system's keyring");
+    let enter = gtk::Button::with_label("Use this key");
+    let forget = gtk::Button::with_label("Forget the key");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    line.append(&entry);
+    line.append(&enter);
+    line.append(&forget);
+    lock.append(&line);
+    lock.append(&remember);
+    page.append(&lock);
+    key.bind_property("active", &lock, "visible")
+        .sync_create()
+        .build();
     let o = Rc::new(Other {
         app: Rc::downgrade(app),
         on,
         program,
         choice,
         state,
+        key,
+        entry,
+        remember,
+        forget,
+        to_keep: Cell::new(false),
         filling: Cell::new(false),
     });
     let fill = |o: &Rc<Other>| {
@@ -251,6 +374,24 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
         glib::spawn_future_local(async move { o.fill().await });
     };
     fill(&o);
+    let w = Rc::downgrade(&o);
+    let use_it = move || {
+        if let Some(o) = w.upgrade().filter(|o| o.enter()) {
+            fill(&o);
+        }
+    };
+    let also = use_it.clone();
+    enter.connect_clicked(move |_| use_it());
+    o.entry.connect_activate(move |_| also());
+    let w = Rc::downgrade(&o);
+    o.forget.connect_clicked(move |_| {
+        if let Some(o) = w.upgrade() {
+            glib::spawn_future_local(async move {
+                o.forget().await;
+                o.fill().await;
+            });
+        }
+    });
     let w = Rc::downgrade(&o);
     o.choice.connect_selected_notify(move |_| {
         let Some(o) = w.upgrade().filter(|o| !o.filling.get()) else {
@@ -274,6 +415,8 @@ fn other(app: &Rc<App>, page: &gtk::Box) -> Rc<Other> {
             let at = PROGRAMS.get(p.selected() as usize).map_or(own, |p| p.1);
             app.set_local(true, at, "");
         }
+        o.to_keep.set(false);
+        o.key.set_active(false);
         fill(&o);
     });
     let w = Rc::downgrade(&o);

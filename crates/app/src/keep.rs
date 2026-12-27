@@ -49,6 +49,16 @@ pub fn backup(dir: &std::path::Path) -> What {
     }
 }
 
+/// Of the program with larger language models that listens there.
+pub fn local(at: std::net::SocketAddr) -> What {
+    let name = classify::local::name(at);
+    What {
+        label: format!("Key of {name} at {at} (file manager)"),
+        kind: "local",
+        of: at.to_string(),
+    }
+}
+
 /// Whatever could be kept for this server.
 pub fn all(s: &Settings) -> Vec<What> {
     let home = glib::home_dir();

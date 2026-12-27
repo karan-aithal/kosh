@@ -5,7 +5,7 @@
 use crate::{language, review::Going};
 use classify::{
     accept, describe,
-    local::{self, Local},
+    local::{self, Door, Local},
     model::{stand, Stand},
     Helper, Trouble, LEAD, MOST_TEXT,
 };
@@ -14,7 +14,6 @@ use std::{
     ffi::OsStr,
     fs::File,
     io,
-    net::SocketAddr,
     os::unix::fs::FileExt,
     path::Path,
     sync::{
@@ -26,8 +25,8 @@ use std::{
 /// When the helper has broken off so many times, it is not started again.
 const TRIES: usize = 3;
 
-/// Where the local model program is, and its model.
-pub type Which = (SocketAddr, String);
+/// The local model program, and its model.
+pub type Which = (Door, String);
 
 /// What it may use besides our own model.
 pub struct With<'a> {
@@ -118,8 +117,8 @@ pub fn add(
     };
     let begin = || start().map_or_else(State::Over, State::Works);
     let state = if ready { begin() } else { State::Absent };
-    let program = local.as_ref().map_or("", |(at, _)| local::name(*at));
-    let local = local.map(|(at, model)| Local::start(at, &model, &about, &stop));
+    let program = local.as_ref().map_or("", |(d, _)| local::name(d.at));
+    let local = local.map(|(door, model)| Local::start(door, &model, &about, &stop));
     if stop() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -225,7 +224,11 @@ fn silent(
         why.push(format!("The language model could not help: {e}."));
     }
     if let Some(Err(e)) = local {
-        why.push(format!("{program} could not help: {e}."));
+        let more = match e {
+            local::Trouble::WantsKey(_) => " Enter it under “Language model for sorting”.",
+            _ => "",
+        };
+        why.push(format!("{program} could not help: {e}.{more}"));
     }
     (!why.is_empty()).then(|| why.join("\n"))
 }

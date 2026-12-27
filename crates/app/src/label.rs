@@ -335,6 +335,8 @@ fn compare() -> io::Result<String> {
     let mut its_own = Score::default();
     let mut by_local = its_own;
     let local = prefs::load(&prefs::file()).map_or(None, |(p, _)| p.local());
+    let key = |l| glib::MainContext::default().block_on(language::with_key(l, false));
+    let local = local.map(key);
     let model = classify::model::stand(&language::folder()) == classify::model::Stand::Ready;
     let mut drives: Vec<_> = all.iter().map(|l| &l.drive).collect();
     drives.sort();

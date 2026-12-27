@@ -12,6 +12,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 /// The programs, and where they listen unless they were told otherwise.
 pub const PROGRAMS: [(&str, SocketAddr); 2] =
@@ -19,6 +20,36 @@ pub const PROGRAMS: [(&str, SocketAddr); 2] =
 
 const fn here(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+}
+
+/// What a program can want from everyone who asks it. Only `call` ever writes it out.
+#[derive(Clone)]
+pub struct Key(Zeroizing<String>);
+
+impl Key {
+    /// Letters, digits and signs. Anything else could end the line it is sent in.
+    pub fn new(text: &str) -> Option<Key> {
+        let good = (1..=4096).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic());
+        good.then(|| Key(Zeroizing::new(text.into())))
+    }
+
+    /// For the keyring.
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Key")
+    }
+}
+
+/// Where a program listens, and the key for it.
+#[derive(Clone, Debug)]
+pub struct Door {
+    pub at: SocketAddr,
+    pub key: Option<Key>,
 }
 
 /// What to call the program that listens there.
@@ -53,6 +84,8 @@ pub enum Trouble {
     NotHere(String),
     TooManyFolders,
     TooSlow,
+    /// It wants a key: another one, if it was given one.
+    WantsKey(bool),
     /// What it said instead of an answer.
     Refused(String),
     /// It wrote and wrote.
@@ -70,6 +103,8 @@ impl fmt::Display for Trouble {
             Trouble::NotHere(m) => write!(f, "it no longer has the model “{m}”"),
             Trouble::TooManyFolders => write!(f, "there are too many folders to choose from"),
             Trouble::TooSlow => write!(f, "it took too long"),
+            Trouble::WantsKey(false) => write!(f, "it wants a key"),
+            Trouble::WantsKey(true) => write!(f, "it does not accept the key"),
             Trouble::Refused(why) => write!(f, "it said “{why}”"),
             Trouble::NoEnd => write!(
                 f,
@@ -96,12 +131,13 @@ fn line(s: &str, most: usize) -> String {
 
 /// One question on a connection of its own. Without a body it only asks to be told something.
 fn call(
-    at: SocketAddr,
+    door: &Door,
     what: &str,
     body: &str,
     wait: Duration,
     stop: &dyn Fn() -> bool,
 ) -> Result<Value, Trouble> {
+    let at = door.at;
     if !at.ip().is_loopback() {
         return Err(Trouble::NotRunning);
     }
@@ -111,13 +147,27 @@ fn call(
     // The old version of the protocol: the answer comes in one piece and ends with the connection.
     let head = format!(
         "{how} {what} HTTP/1.0\r\nHost: {at}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\n\r\n",
+         Content-Length: {}\r\n",
         body.len()
     );
+    // Written in parts, so that no copy of the key stays in memory.
+    let key = door.key.as_ref().map_or("", Key::text);
+    let before = if key.is_empty() {
+        ""
+    } else {
+        "Authorization: Bearer "
+    };
+    let mut all = Zeroizing::new(String::with_capacity(
+        head.len() + before.len() + key.len() + 4 + body.len(),
+    ));
+    let end = if key.is_empty() { "\r\n" } else { "\r\n\r\n" };
+    for part in [&head, before, key, end, body] {
+        all.push_str(part);
+    }
     let sent = s
         .set_read_timeout(Some(LOOK))
         .and_then(|()| s.set_write_timeout(Some(CONNECT)))
-        .and_then(|()| s.write_all((head + body).as_bytes()));
+        .and_then(|()| s.write_all(all.as_bytes()));
     sent.map_err(|_| Trouble::Odd)?;
     let (mut got, mut part) = (vec![], [0; 8192]);
     loop {
@@ -142,6 +192,10 @@ fn call(
     let head = String::from_utf8_lossy(head);
     let status = head.split(' ').nth(1).unwrap_or_default();
     let said: Result<Value, _> = serde_json::from_slice(body);
+    // Its own words could repeat the key.
+    if status == "401" || status == "403" {
+        return Err(Trouble::WantsKey(door.key.is_some()));
+    }
     // Either the words themselves or a part of what is there. LM Studio also says it with "200".
     let why = said.as_ref().ok().and_then(|v| {
         let e = &v["error"];
@@ -166,8 +220,8 @@ fn usable(m: &Value) -> Option<String> {
 }
 
 /// The names of the models to choose from.
-pub fn models(at: SocketAddr, stop: &dyn Fn() -> bool) -> Result<Vec<String>, Trouble> {
-    let all = call(at, "/v1/models", "", LIST, stop)?;
+pub fn models(door: &Door, stop: &dyn Fn() -> bool) -> Result<Vec<String>, Trouble> {
+    let all = call(door, "/v1/models", "", LIST, stop)?;
     let all = all["data"].as_array().ok_or(Trouble::Odd)?;
     Ok(all.iter().filter_map(usable).collect())
 }
@@ -175,7 +229,7 @@ pub fn models(at: SocketAddr, stop: &dyn Fn() -> bool) -> Result<Vec<String>, Tr
 /// Ready to be asked: its model was seen in its list.
 #[derive(Debug)]
 pub struct Local {
-    at: SocketAddr,
+    door: Door,
     model: String,
     /// What it can choose from.
     list: String,
@@ -185,7 +239,7 @@ pub struct Local {
 impl Local {
     /// `folders` says for each what belongs in it.
     pub fn start(
-        at: SocketAddr,
+        door: Door,
         model: &str,
         folders: &[String],
         stop: &dyn Fn() -> bool,
@@ -200,11 +254,11 @@ impl Local {
         if list.len() > MOST_ABOUT {
             return Err(Trouble::TooManyFolders);
         }
-        if !models(at, stop)?.iter().any(|m| m == model) {
+        if !models(&door, stop)?.iter().any(|m| m == model) {
             return Err(Trouble::NotHere(line(model, 200)));
         }
         Ok(Local {
-            at,
+            door,
             model: model.into(),
             list,
             folders: folders.len(),
@@ -251,7 +305,7 @@ impl Local {
             } },
         });
         let said = call(
-            self.at,
+            &self.door,
             "/v1/chat/completions",
             &body.to_string(),
             ANSWER,
