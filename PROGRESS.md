@@ -1324,7 +1324,7 @@ Tried in a sandbox with the installed version from before: beside it nothing mov
 - Contact in the package: "The Kosh developers" with GitHub's no-reply address (owner's choice). Nobody reads mail sent there; problems go to the page of the repository.
 - `bubblewrap` is required, because without it nothing is read safely, and `librsvg2-common`, because without it the window has no icons (seen on the bare system, not found by any tool). `openssh-client`, `glib-networking`, `gvfs`, `curl`, a keyring and `ffmpeg` are recommended, `restic` and `openssh-sftp-server` suggested.
 - The licences of everything built in are in `licences.gz`. **Nine libraries have no licence text in their packages** (added on 2026-12-28, see "Guide and licences") (`adobe-cmap-parser`, `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr`, `ogg_pager`, `pdf-extract`, `type1-encoding-parser`): their texts had to be added by hand.
-- The version is still 0.0.1, and there is no list of changes yet.
+- The version was 0.0.1 until 2026-12-28, 0.1.0 since then. The changes are in `CHANGES.md`.
 
 Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary user, a preview, installing again, removing. Only the folders of settings and data stay. Not tried: upgrading from an older package, a real desktop, computers with ARM, Ubuntu 24.04.
 
@@ -1404,7 +1404,7 @@ Both builds: 342 tests passed, 0 failed, 11 not run (they need something that is
 - The signature is GitHub's own (Sigstore), so no secret key has to be kept. Checking it needs `gh` 2.49 or newer.
 - The actions of both workflows are pinned to commits, `cargo-deny` to a version.
 - The environment `release` on GitHub makes the last job wait for the owner, and lets in only tags `v*`. Set up on 2026-12-28.
-- Not there yet: the version number of the first release.
+- The first release is 0.1.0 (owner's choice, 2026-12-28).
 
 Tried on this computer: two builds from two folders at the same time are identical, `lintian` has no errors, `actionlint` has nothing to say, the list passes the validator of CycloneDX, the tag rule refuses a wrong version and a commit that is not on `main`, the age check finds the eleven libraries named above. First run on GitHub, by hand, 2026-12-28: tests passed, the two packages were identical, and a third one built on the owner's computer from the same commit has the same checksum. Only the age check was red, as expected. Not tried: the signature and the draft, which need a tag.
 

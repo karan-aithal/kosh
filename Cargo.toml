@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/ops", "crates/listing", "crates/search", "crates/organizer", "crates/worker", "crates/remote", "crates/classify", "crates/term", "crates/backup", "crates/app"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

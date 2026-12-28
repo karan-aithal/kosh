@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "backup",
  "classify",
@@ -146,7 +146,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "backup"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "rustix",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "classify"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rustix",
  "serde_json",
@@ -1780,7 +1780,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listing"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rustix",
  "unicode-normalization",
@@ -2057,7 +2057,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ops"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "organizer",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "organizer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "listing",
  "rustix",
@@ -2535,7 +2535,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remote"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "gio",
  "glib",
@@ -2675,7 +2675,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "search"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "grep-matcher",
@@ -3107,7 +3107,7 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
 name = "term"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "rustix",
@@ -3649,7 +3649,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "worker"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bzip2",
  "flate2",

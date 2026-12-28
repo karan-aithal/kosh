@@ -1,8 +1,8 @@
 # Changes
 
-## First version (not released yet)
+## 0.1.0 (not released yet)
 
-Everything is new, so this is what Kosh can do.
+This is the first version. Everything is new, so this is what Kosh can do.
 
 **Files**
 
