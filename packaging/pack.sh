@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds the program and packs it: pack.sh <folder for the result>. Called by build-deb.sh.
+# Beside the package it puts the list of the libraries in it and that of the tools used.
 # Has to run on Ubuntu 22.04: a program built on a newer system does not start on this one.
 set -eu
 . /etc/os-release
@@ -91,6 +92,8 @@ END
 (cd "$root" && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum >DEBIAN/md5sums)
 chmod 644 "$root"/DEBIAN/*
 find "$root" -newermt "@$SOURCE_DATE_EPOCH" -exec touch -hd "@$SOURCE_DATE_EPOCH" {} +
+python3 packaging/sbom.py "$version" >"$out/kosh_$version.cdx.json"
+{ rustc -V; dpkg-query -W; } >"$out/kosh_${version}_built-with.txt"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$out/kosh_${version}_$arch.deb"
 
 newest=$(objdump -T "$root"/usr/lib/kosh/* | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)

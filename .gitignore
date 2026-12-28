@@ -25,3 +25,5 @@ rustc-ice-*.txt
 
 # Pictures of the program's icon: licence unknown, not to be published
 crates/app/icons/*x*/
+
+__pycache__

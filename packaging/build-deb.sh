@@ -28,6 +28,6 @@ docker run --rm \
         cd /kosh-source
         packaging/pack.sh /out
         lintian --allow-root --fail-on error --info /out/kosh_*.deb
-        chown "$OWNER" /out/kosh_*.deb
+        chown "$OWNER" /out/kosh_*
     '
-ls -l "$out"/kosh_*.deb
+ls -l "$out"/kosh_*

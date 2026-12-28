@@ -3,6 +3,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_call: # by release.yml
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bubblewrap openssh-client openssh-server build-essential pkg-config curl git ca-certificates \
             libgtk-4-dev libadwaita-1-dev libsecret-1-dev gnome-keyring dbus procps ffmpeg less zip unzip p7zip-full zstd xz-utils bzip2 xvfb xauth adwaita-icon-theme fonts-dejavu-core restic rclone glib-networking openssl desktop-file-utils appstream
-      - uses: actions/checkout@v4    # P0-08: replace the tag by its commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
@@ -62,9 +63,9 @@ jobs:
   supply-chain:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo install cargo-deny --locked && cargo deny check
+      - run: cargo install cargo-deny@0.22.3 --locked && cargo deny check
       - name: Check that the licence text of every library is there
         run: python3 packaging/licences.py > /dev/null

@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-07, the release workflow. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-08, the test on a clean machine, upgrade included; and the first run of the release workflow on GitHub. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -9,7 +9,7 @@
 | P0-05 | organizer tests pass on ext4 and on NTFS (`ntfs-3g`, on an image in a file), the one with a second drive too. Not run on the owner's own drives, that needs permission |
 | P0-06 | done: all 7 sandbox checks PASS on this machine |
 | P0-07 | blocked: `openssh-server` is not installed (needed before phase 3) |
-| P0-08 | CI file and `deny.toml` in place, never run; action tags not pinned yet |
+| P0-08 | done; the actions are pinned to commits |
 | P0-09 | owner has not tried it for a minute and commented yet |
 | P1-01 | done, see "Window" below; "drive removed" and "server offline" states are not there |
 | P1-02, 03, 04, 06, 08 | done; not checked: 100 quick switches (P1-03), filter time per key (P1-06) |
@@ -1388,11 +1388,22 @@ The checklist:
 
 Known, not fixed:
 
-- Eleven libraries in `Cargo.lock` were younger than 14 days: `zlib-rs`, `version-compare`, `toml_edit`, `sqlite-wasm-rs`, `cc`, `smallvec`, `libc`, `rustix`, `thiserror` with `thiserror-impl`, and `field-offset` (allowed by the owner). They are old enough on 2027-01-10. No release before that, and P7-07 needs a check of the age.
+- Eleven libraries in `Cargo.lock` were younger than 14 days: `zlib-rs`, `version-compare`, `toml_edit`, `sqlite-wasm-rs`, `cc`, `smallvec`, `libc`, `rustix`, `thiserror` with `thiserror-impl`, and `field-offset` (allowed by the owner). They are old enough on 2027-01-11. No release before that; the release workflow checks it.
 - The desktop's small pictures are decoded in the main process by the system's own library.
 - Nothing is said when the contents of a file don't match its ending.
 - Kinds of programs that Wine adds, such as `.vbs`, are opened without the question that other programs get.
 - A folder nested too deeply can be put in the trash, but Kosh can't bring it back or delete it from there. It says so.
-- The actions on GitHub are not pinned to a commit (P7-07).
 
 Both builds: 342 tests passed, 0 failed, 11 not run (they need something that is asked for by hand). `restic` is not installed on this computer, its tests only run on GitHub. Not tried: names with hidden signs on a real server, Wayland, a password saved in the keyring.
+
+## Release workflow (P7-07)
+
+- `.github/workflows/release.yml`, explained for the owner in `docs/RELEASING.md`. A tag such as `v0.1.0` starts it. It ends with a draft on GitHub that nobody else sees; the owner publishes. Started by hand it tries out everything but the signature and the draft.
+- Two computers build the package. The results have to be the same bit for bit, or there is no draft and `diffoscope` shows the difference.
+- `packaging/sbom.py` writes the list of the 328 libraries built in (CycloneDX 1.5), `packaging/ages.py` refuses libraries younger than 14 days. No new library or tool for either.
+- The signature is GitHub's own (Sigstore), so no secret key has to be kept. Checking it needs `gh` 2.49 or newer.
+- The actions of both workflows are pinned to commits, `cargo-deny` to a version.
+- **To be set up on GitHub before the first tag:** the environment `release` with the owner as reviewer, for tags `v*` only. Without it the last job does not wait. It could still only make a draft.
+- Not there yet: a list of changes, a screenshot, the version number of the first release.
+
+Tried on this computer: two builds from two folders at the same time are identical, `lintian` has no errors, `actionlint` has nothing to say, the list passes the validator of CycloneDX, the tag rule refuses a wrong version and a commit that is not on `main`, the age check finds the eleven libraries named above. Not tried: anything on GitHub itself, above all the signature and the draft.
