@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-04, the offer to be the program for folders. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-05, the guide, the rules for reporting and the missing licence texts. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -1296,7 +1296,7 @@ A command called `kosh` could clash with one of the two shells on a computer tha
 - `desktop-file-validate` and `appstreamcli validate` pass, also on GitHub from now on. `appstreamcli --pedantic` only misses the list of releases, which comes with the first one. There is no screenshot in the description yet.
 - `install-launcher.sh` puts the new entry in place of the old `filemanager-dev.desktop`. A copy installed by hand needs its entry changed as well, or the desktop shows its window with a general icon.
 - The folders of the program have the final name too, see "Own folders" at the end.
-- The entry does not offer the program for folders yet. That is P7-04.
+- The entry does not claim folders by itself, see "Folders opened by other programs" at the end.
 
 Tried in a sandbox with a made-up home: the script installs, replaces the old entry and removes everything again; the window has the new ID and hands the new icon to the desktop. The 43 tests of the crate `app` pass. Not tested: a real GNOME dock, Wayland.
 
@@ -1330,3 +1330,14 @@ Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary
 - Mounting and ejecting go through `gtk::MountOperation`: it asks for the password of an encrypted drive, and is meant to name the programs that keep a drive busy (not tried).
 - Ctrl+click in a table chose a row and at once gave it up again, because the cell and the row both took the click. Cells of a `ColumnView` are not selectable now (files, trash, archives). A Ctrl+click that moves a little counts as a drag and keeps the other files selected.
 - Tried by script in a window, GTK 4.6, X11, with images of drives: mounted and unmounted by another program, mounted by a click, ejected, encrypted with the right password. Ctrl+click in list, grid and trash. Not tried: the archive window, Wayland, a real USB stick.
+
+## Folders opened by other programs (P7-04)
+
+- Settings, "Open folders with Kosh": makes Kosh the program for `inode/directory` with GIO's own function, which changes `~/.config/mimeapps.list`. The button then says "Open folders with (the one before) again". Nothing is changed unless it is pressed.
+- The program from before is written down first, in `folders-before` in the data folder. If it is gone, the button goes back to the choice of the system (this also removes other programs the user added for folders). After a change it is looked at again, and said if the desktop did not take it.
+- The entry in the menu has no `MimeType` on purpose: a system without a choice of its own could then take Kosh without asking. The price: other programs list Kosh under "all programs" only, until the button was pressed once.
+- The desktop hands over addresses (`%u`): `file://` opens the folder, `trash:///` the trash, a phone or share that the desktop has open its folder on this computer. Other addresses give a message, with only the kind of address in it. `kosh some/folder` with a relative path now has a correct address bar.
+- GIO drops comments in `mimeapps.list`, whichever program uses it.
+- "Show in folder" in browsers asks for the service `org.freedesktop.FileManager1`, not for this choice. Kosh does not offer that service; the settings say so.
+
+Tried in a sandbox with a made-up home, by clicks: no entry in the menu, change from Nemo and back, back without the note, opening a folder with a hard name and the trash through `gio open`, the entry removed while Kosh was chosen (the system's choice counts again). Not tried: a phone or share, a real desktop, Wayland, KDE.

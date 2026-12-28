@@ -9,6 +9,7 @@ mod copies;
 mod editor;
 mod edits;
 mod find;
+mod folders;
 mod goto;
 mod history;
 mod home;
@@ -1866,7 +1867,12 @@ impl App {
     }
 }
 
-fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
+fn activate(app: &gtk::Application, asked: Option<&folders::Asked>) {
+    // In a window of its own, so that the tabs of a workspace stay as they are.
+    let arg = asked.map(|a| match a {
+        folders::Asked::Folder(p) => p.clone(),
+        _ => glib::home_dir(),
+    });
     let t0 = Instant::now();
     let bench = std::env::var_os("BENCH").is_some();
     let cfg = ops::TrashCfg::for_user();
@@ -2152,6 +2158,13 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
     let a = state.clone();
     app.connect_shutdown(move |_| a.links.finish());
     win.present();
+    match asked {
+        Some(folders::Asked::Trash) => trash::open(&state),
+        Some(folders::Asked::Unknown(kind)) => {
+            state.say(&format!("Kosh can't open “{kind}” addresses"));
+        }
+        _ => {}
+    }
     // So that the file keys work without a click first.
     state.with_pane(|p| p.focus_list());
 
@@ -2168,13 +2181,13 @@ fn main() -> glib::ExitCode {
         return label::report();
     }
     let mut args = std::env::args_os().skip(1);
-    let arg = args.find(|a| a != label::ASK).map(PathBuf::from);
+    let asked = args.find(|a| a != label::ASK).map(folders::asked);
     // The window class: how the desktop finds the launcher that belongs to a window.
     glib::set_prgname(Some(ID));
     let app = gtk::Application::builder()
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| activate(app, arg.clone()));
+    app.connect_activate(move |app| activate(app, asked.as_ref()));
     app.run_with_args::<&str>(&[])
 }
 

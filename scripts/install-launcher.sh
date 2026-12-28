@@ -41,7 +41,7 @@ cat >"$entry" <<END
 Type=Application
 Name=Kosh
 Comment=Browse and organise files
-Exec="$here/target/release/app"
+Exec="$here/target/release/app" %u
 Icon=$icon
 Terminal=false
 Categories=System;FileManager;

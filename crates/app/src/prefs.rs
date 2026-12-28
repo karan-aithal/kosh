@@ -639,6 +639,7 @@ pub fn open(app: &Rc<App>) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.add_css_class("props");
     page.append(&grid);
+    page.append(&crate::folders::part());
     let keys = gtk::Button::with_label("Keyboard shortcuts");
     keys.set_halign(gtk::Align::Start);
     let (a, w) = (Rc::downgrade(app), win.downgrade());
