@@ -1,0 +1,34 @@
+.TH KOSH 1 "" "Kosh" "User Commands"
+.SH NAME
+kosh \- file manager for this computer and for servers
+.SH SYNOPSIS
+.B kosh
+.RI [ folder ]
+.br
+.B kosh \-\-label
+.br
+.B kosh \-\-label\-report
+.SH DESCRIPTION
+Opens a window with
+.IR folder ,
+or with the tabs of the last time.
+Ctrl+Shift+P finds every command, with its keys.
+.SH OPTIONS
+.TP
+.B \-\-label
+Adds a command to say by hand where files belong. This measures how good the suggestions for sorting are.
+.TP
+.B \-\-label\-report
+Writes the result of that and ends.
+.SH FILES
+.TP
+.I ~/.config/io.github.karan_aithal.kosh
+The settings.
+.TP
+.I ~/.local/share/io.github.karan_aithal.kosh
+History for undo, bookmarks, servers, workspaces, rules, and a downloaded model.
+.TP
+.I ~/.cache/io.github.karan_aithal.kosh
+Lists and texts for searching. Can be deleted while Kosh is closed.
+.PP
+Removing the program leaves these. Passwords that Kosh was told to remember are in the keyring of the desktop.

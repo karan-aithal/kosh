@@ -268,9 +268,7 @@ impl Prefs {
 }
 
 pub fn file() -> PathBuf {
-    glib::user_config_dir()
-        .join("filemanager-dev")
-        .join("settings.toml")
+    crate::home::config().join("settings.toml")
 }
 
 fn read(path: &Path) -> io::Result<String> {
@@ -401,10 +399,7 @@ impl App {
                 }
             });
         }
-        search::keep_texts(
-            glib::user_cache_dir().join("filemanager-dev/text"),
-            new.kept_text(),
-        );
+        search::keep_texts(crate::home::cache().join("text"), new.kept_text());
         let shown = new.flags[PREVIEW];
         if self.preview.root.is_visible() != shown {
             self.preview.root.set_visible(shown);

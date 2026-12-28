@@ -11,6 +11,7 @@ mod edits;
 mod find;
 mod goto;
 mod history;
+mod home;
 mod keep;
 mod keys;
 mod label;
@@ -45,6 +46,7 @@ mod usage;
 
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
+use home::data_dir;
 use ops::Kind;
 use pane::{next_frame, Pane};
 use std::{
@@ -151,12 +153,6 @@ fn unix_now() -> u64 {
 /// What the desktop knows the program by: the name of its menu entry, its window and its icon.
 /// The files in `packaging/` are named after it.
 pub const ID: &str = "io.github.karan_aithal.kosh";
-
-fn data_dir() -> PathBuf {
-    let d = glib::user_data_dir().join("filemanager-dev");
-    let _ = std::fs::create_dir_all(&d);
-    d
-}
 
 fn rss_mb() -> u64 {
     std::fs::read_to_string("/proc/self/status")
@@ -2003,7 +1999,7 @@ fn activate(app: &gtk::Application, arg: Option<PathBuf>) {
         terminals: terminal::Terminals::new(),
         file_keys: RefCell::default(),
     });
-    search::keep_lists(glib::user_cache_dir().join("filemanager-dev/names"));
+    search::keep_lists(home::cache().join("names"));
     let (p, note) = prefs::load(&prefs::file()).unwrap_or_else(|e| (Default::default(), e));
     state.use_prefs(p);
     let a = Rc::downgrade(&state);
