@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-08, the test on a clean machine, upgrade included; and the first run of the release workflow on GitHub. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -1403,7 +1403,18 @@ Both builds: 342 tests passed, 0 failed, 11 not run (they need something that is
 - `packaging/sbom.py` writes the list of the 328 libraries built in (CycloneDX 1.5), `packaging/ages.py` refuses libraries younger than 14 days. No new library or tool for either.
 - The signature is GitHub's own (Sigstore), so no secret key has to be kept. Checking it needs `gh` 2.49 or newer.
 - The actions of both workflows are pinned to commits, `cargo-deny` to a version.
-- **To be set up on GitHub before the first tag:** the environment `release` with the owner as reviewer, for tags `v*` only. Without it the last job does not wait. It could still only make a draft.
+- The environment `release` on GitHub makes the last job wait for the owner, and lets in only tags `v*`. Set up on 2026-12-28.
 - Not there yet: a list of changes, a screenshot, the version number of the first release.
 
-Tried on this computer: two builds from two folders at the same time are identical, `lintian` has no errors, `actionlint` has nothing to say, the list passes the validator of CycloneDX, the tag rule refuses a wrong version and a commit that is not on `main`, the age check finds the eleven libraries named above. Not tried: anything on GitHub itself, above all the signature and the draft.
+Tried on this computer: two builds from two folders at the same time are identical, `lintian` has no errors, `actionlint` has nothing to say, the list passes the validator of CycloneDX, the tag rule refuses a wrong version and a commit that is not on `main`, the age check finds the eleven libraries named above. First run on GitHub, by hand, 2026-12-28: tests passed, the two packages were identical, and a third one built on the owner's computer from the same commit has the same checksum. Only the age check was red, as expected. Not tried: the signature and the draft, which need a tag.
+
+## Clean machine (P7-08)
+
+Done on 2026-12-28 with the package that GitHub built (commit 1d9ed16), in containers with a bare Ubuntu 22.04: once with only what the package requires, once with what it recommends.
+
+- Install, start as an ordinary user, rename a file, change a setting: with the package of commit a683e3d as the older version (its number made lower for this, since both say 0.0.1).
+- Upgrade: settings and history unchanged. The new version undid the renaming that the old one had made, and kept the setting. Preview and searching inside files work.
+- Start as root: refused.
+- Remove: **no file of Kosh is left in the system.** In the home stay the folders the README names, in `~/.config` and `~/.local/share` (that in `~/.cache` was not made in this short use), and `~/.cache/mesa_shader_cache`, which belongs to the graphics library.
+
+Not tried: a real computer or virtual machine with a desktop, Ubuntu 24.04, ARM, removing while Kosh runs, upgrading while Kosh runs.
