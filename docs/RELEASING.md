@@ -2,7 +2,7 @@
 
 GitHub does the work, the owner decides: nothing is public before the last step.
 
-1. Set the new `version` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, commit, and upload to `main`.
+1. Set the new `version` in `Cargo.toml` and run `cargo check` so that `Cargo.lock` follows. Put the version and the date above its part of `CHANGES.md`, and as `<releases><release version="0.1.0" date="2027-01-31"/></releases>` into the `.metainfo.xml` in `packaging`, after `<content_rating>`. Commit, and upload to `main`.
 2. On GitHub, under **Actions**, **release**, press **Run workflow**. This tries everything out, without signing or making a release. Wait until it is green.
 3. Make the tag and upload it. It has to be the version with a `v` in front:
 
@@ -13,7 +13,7 @@ GitHub does the work, the owner decides: nothing is public before the last step.
 
 4. If the job **draft** waits for approval, look at the other jobs, then approve it.
 5. Under **Releases** there is now a draft. Install its package on a computer or virtual machine that is not your own, and try it.
-6. Write into the draft what changed, in plain words. Press **Publish release**.
+6. Copy the part of `CHANGES.md` into the draft. For a trial tick **Set as a pre-release**. Press **Publish release**.
 
 If something is wrong before step 6: delete the draft and the tag, repair, and begin again. After step 6 never change a release. Make a new version.
 

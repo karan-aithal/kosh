@@ -18,6 +18,12 @@
     </ul>
     <p>It has no telemetry. It uses the network only for servers you open, for a model you choose to download, and for a local language model if you turn that on.</p>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Two folders side by side with a terminal below them</caption>
+      <image type="source" width="1248" height="702">https://raw.githubusercontent.com/karan-aithal/kosh/main/docs/screenshot.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">io.github.karan_aithal.kosh.desktop</launchable>
   <url type="homepage">https://github.com/karan-aithal/kosh</url>
   <url type="bugtracker">https://github.com/karan-aithal/kosh/issues</url>

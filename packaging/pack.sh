@@ -54,7 +54,7 @@ END
 {
     echo "kosh ($version) jammy; urgency=medium"
     echo
-    echo "  * See https://github.com/karan-aithal/kosh for what changed."
+    echo "  * See https://github.com/karan-aithal/kosh/blob/main/CHANGES.md"
     echo
     echo " -- $who  $(date -uRd "@$SOURCE_DATE_EPOCH")"
 } | gzip -9n >"$doc/changelog.gz"

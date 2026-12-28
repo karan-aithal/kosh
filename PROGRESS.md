@@ -1404,7 +1404,7 @@ Both builds: 342 tests passed, 0 failed, 11 not run (they need something that is
 - The signature is GitHub's own (Sigstore), so no secret key has to be kept. Checking it needs `gh` 2.49 or newer.
 - The actions of both workflows are pinned to commits, `cargo-deny` to a version.
 - The environment `release` on GitHub makes the last job wait for the owner, and lets in only tags `v*`. Set up on 2026-12-28.
-- Not there yet: a list of changes, a screenshot, the version number of the first release.
+- Not there yet: the version number of the first release.
 
 Tried on this computer: two builds from two folders at the same time are identical, `lintian` has no errors, `actionlint` has nothing to say, the list passes the validator of CycloneDX, the tag rule refuses a wrong version and a commit that is not on `main`, the age check finds the eleven libraries named above. First run on GitHub, by hand, 2026-12-28: tests passed, the two packages were identical, and a third one built on the owner's computer from the same commit has the same checksum. Only the age check was red, as expected. Not tried: the signature and the draft, which need a tag.
 
@@ -1418,3 +1418,7 @@ Done on 2026-12-28 with the package that GitHub built (commit 1d9ed16), in conta
 - Remove: **no file of Kosh is left in the system.** In the home stay the folders the README names, in `~/.config` and `~/.local/share` (that in `~/.cache` was not made in this short use), and `~/.cache/mesa_shader_cache`, which belongs to the graphics library.
 
 Not tried: a real computer or virtual machine with a desktop, Ubuntu 24.04, ARM, removing while Kosh runs, upgrading while Kosh runs.
+
+## Trial (P7-09)
+
+Prepared on 2026-12-28: `CHANGES.md`, `docs/TRIAL.md` for the people who try it, and `docs/screenshot.png`, taken in a sandbox from the public package with made-up files. The picture is also in the description for software catalogues, which fetch it from GitHub. Not begun: it needs the first version, not before 2027-01-11, and the owner has to find the people. Passed after two weeks without a report of lost data.

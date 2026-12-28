@@ -2,6 +2,8 @@
 
 A file manager for Linux, for people who work with many files on their computer and on servers.
 
+![Two folders side by side with a terminal below them](docs/screenshot.png)
+
 - Two folders side by side, tabs, workspaces, and a terminal that belongs to the folder
 - Search by name and inside files, PDF and Office documents included
 - Servers over SSH and WebDAV
@@ -14,7 +16,7 @@ Kosh has no telemetry. It uses the network only for servers you open, for a mode
 
 **It is new.** There is no release yet, and it has mostly been tried on Ubuntu 22.04 with X11. Keep a backup of files that matter to you.
 
-How to use it: [the guide](docs/GUIDE.md).
+How to use it: [the guide](docs/GUIDE.md). What is new: [the changes](CHANGES.md). Want to help with testing? See [the trial](docs/TRIAL.md).
 
 ## Build it
 
