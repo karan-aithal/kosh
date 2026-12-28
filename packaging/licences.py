@@ -4,6 +4,20 @@ import pathlib
 import subprocess
 import sys
 
+# These come without a text. Taken from their sources, at the commit each package was made of.
+OWN = pathlib.Path(__file__).parent / "licences"
+MISSING = {
+    "adobe-cmap-parser": "mit-without-a-text",
+    "alloc-stdlib": "alloc-stdlib",
+    "libsecret": "libsecret",
+    "libsecret-sys": "libsecret",
+    "lofty": "lofty",
+    "lofty_attr": "lofty",
+    "ogg_pager": "lofty",
+    "pdf-extract": "mit-without-a-text",
+    "type1-encoding-parser": "mit-without-a-text",
+}
+
 data = json.loads(subprocess.check_output([
     "cargo", "metadata", "--locked", "--format-version=1",
     "--filter-platform=x86_64-unknown-linux-gnu"]))
@@ -32,8 +46,10 @@ for p in sorted(data["packages"], key=lambda p: (p["name"], p["version"])):
     print(p["name"], p["version"], "-", p["license"] or "see the text")
     print(p["repository"] or "https://crates.io/crates/" + p["name"])
     if not found:
-        print("no licence text in its package:", p["name"], file=sys.stderr)
+        if p["name"] not in MISSING:
+            sys.exit(f"{p['name']} has no licence text: add one to packaging/licences")
         print("Authors:", ", ".join(p["authors"]) or "see the address above")
+        found = [OWN / (MISSING[p["name"]] + ".txt")]
     for f in found:
         text = f.read_text(errors="replace").strip()
         if text in texts:

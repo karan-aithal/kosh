@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-05, the guide, the rules for reporting and the missing licence texts. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-06, the security review. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -1323,7 +1323,7 @@ Tried in a sandbox with the installed version from before: beside it nothing mov
 - `lintian` has nothing to say. The newest symbol is GLIBC_2.35. About 10 MB, 31 MB when installed.
 - Contact in the package: "The Kosh developers" with GitHub's no-reply address (owner's choice). Nobody reads mail sent there; problems go to the page of the repository.
 - `bubblewrap` is required, because without it nothing is read safely, and `librsvg2-common`, because without it the window has no icons (seen on the bare system, not found by any tool). `openssh-client`, `glib-networking`, `gvfs`, `curl`, a keyring and `ffmpeg` are recommended, `restic` and `openssh-sftp-server` suggested.
-- The licences of everything built in are in `licences.gz`. **Nine libraries have no licence text in their packages** (`adobe-cmap-parser`, `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr`, `ogg_pager`, `pdf-extract`, `type1-encoding-parser`): their texts have to be added by hand in P7-05, before anything is published.
+- The licences of everything built in are in `licences.gz`. **Nine libraries have no licence text in their packages** (added on 2026-12-28, see "Guide and licences") (`adobe-cmap-parser`, `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr`, `ogg_pager`, `pdf-extract`, `type1-encoding-parser`): their texts had to be added by hand.
 - The version is still 0.0.1, and there is no list of changes yet.
 
 Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary user, a preview, installing again, removing. Only the folders of settings and data stay. Not tried: upgrading from an older package, a real desktop, computers with ARM, Ubuntu 24.04.
@@ -1347,3 +1347,13 @@ Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary
 - "Show in folder" in browsers asks for the service `org.freedesktop.FileManager1`, not for this choice. Kosh does not offer that service; the settings say so.
 
 Tried in a sandbox with a made-up home, by clicks: no entry in the menu, change from Nemo and back, back without the note, opening a folder with a hard name and the trash through `gio open`, the entry removed while Kosh was chosen (the system's choice counts again). Not tried: a phone or share, a real desktop, Wayland, KDE.
+
+## Guide and licences (P7-05)
+
+- `README.md` (what it is, building, removing), `docs/GUIDE.md` (using it), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and a form for reporting problems on GitHub.
+- **To be switched on by the owner:** security problems and complaints about conduct go through GitHub's "Report a vulnerability" page, which is off for this repository (Settings, "Private vulnerability reporting"). Until then both pages point to a button that is not there.
+- Licence texts of the nine libraries are in `packaging/licences`. Those of `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr` and `ogg_pager` are from their sources, at the commit each package was made of. `adobe-cmap-parser`, `pdf-extract` and `type1-encoding-parser`, all by one author, have no text in their sources either, only "MIT" as the licence: they get the usual text of MIT, with a note that says so.
+- `licences.py` stops with an error if a library has no text, so a package can't be made without one. GitHub checks it too.
+- The guide says not to start Kosh with `sudo`. The program itself does not refuse that yet, as the rules want: for P7-06.
+
+Tried in a container with a bare Ubuntu 22.04, as a new user, with only the commands of the README: built from GitHub, window with its icons, entry in the menu added and removed. The question of the Rust installer was answered in advance. All links inside the pages and the keys in the guide were compared with the source. Not tried: Ubuntu 24.04, Debian, the packages in the table "For more features" one by one.

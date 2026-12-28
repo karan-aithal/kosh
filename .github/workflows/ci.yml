@@ -63,3 +63,5 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo install cargo-deny --locked && cargo deny check
+      - name: Check that the licence text of every library is there
+        run: python3 packaging/licences.py > /dev/null
