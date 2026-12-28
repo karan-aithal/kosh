@@ -1333,7 +1333,8 @@ Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary
 - The sidebar never heard of drives that came, went or were mounted: GIO's `VolumeMonitor` was let go at once, and its signals ended with it. `Sidebar::drives` keeps it.
 - Mounting and ejecting go through `gtk::MountOperation`: it asks for the password of an encrypted drive, and is meant to name the programs that keep a drive busy (not tried).
 - Ctrl+click in a table chose a row and at once gave it up again, because the cell and the row both took the click. Cells of a `ColumnView` are not selectable now (files, trash, archives). A Ctrl+click that moves a little counts as a drag and keeps the other files selected.
-- Tried by script in a window, GTK 4.6, X11, with images of drives: mounted and unmounted by another program, mounted by a click, ejected, encrypted with the right password. Ctrl+click in list, grid and trash. Not tried: the archive window, Wayland, a real USB stick.
+- Tried by script in a window, GTK 4.6, X11, with images of drives: mounted and unmounted by another program, mounted by a click, ejected, encrypted with the right password. Ctrl+click in list, grid and trash. Later the same day: Ctrl+click in the archive window (X11), and in the file list under Wayland (sway 1.7 inside a virtual screen). Not tried: a real USB stick, GNOME or KDE on Wayland.
+- A Ctrl+click that slipped made copies of the selected files: it ends as a Ctrl+drag, dropped into the folder they are in. Such a drop now does nothing (`share::drop_into`); Ctrl+C, Ctrl+V still duplicates. Tried on X11 and Wayland, and a Ctrl+drag onto a folder still copies.
 
 ## Folders opened by other programs (P7-04)
 

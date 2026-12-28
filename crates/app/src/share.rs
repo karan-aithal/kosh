@@ -255,6 +255,11 @@ pub fn drop_into(
             app.say("A folder cannot go into itself");
             return false;
         }
+        // Let go where the files already are: nothing to do. Without this a Ctrl+click that
+        // slips would make copies of everything selected.
+        if files.iter().all(|f| f.parent() == Some(&dst)) {
+            return false;
+        }
         app.paste_into(files, action == gdk::DragAction::MOVE, dst);
         true
     });
