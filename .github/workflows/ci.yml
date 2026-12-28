@@ -50,7 +50,10 @@ jobs:
       - name: Start the window and measure (records only; shared machines are noisy)
         run: |
           mkdir /tmp/many && cd /tmp/many && seq -f 'f%06g' 100000 | xargs -n 5000 touch && cd -
-          GSK_RENDERER=cairo BENCH=1 timeout 120 xvfb-run -a ./target/release/app /tmp/many | tee bench.txt
+          # The program refuses to run as root, so an ordinary user starts it.
+          if ./target/release/app; then exit 1; fi
+          runuser -u visitor -- env HOME=/home/visitor GSK_RENDERER=cairo BENCH=1 \
+            timeout 120 xvfb-run -a "$PWD/target/release/app" /tmp/many | tee bench.txt
           grep -q '^files=100000 ' bench.txt
       - name: Check it can start on 22.04
         run: |

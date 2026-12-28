@@ -59,11 +59,7 @@ pub fn shown(p: &Path) -> String {
 pub fn name(p: &Path) -> String {
     match split(p) {
         Some((server, path)) if path.parent().is_none() => server.short(),
-        _ => p
-            .file_name()
-            .unwrap_or(p.as_os_str())
-            .to_string_lossy()
-            .into_owned(),
+        _ => listing::visible(p.file_name().unwrap_or(p.as_os_str())),
     }
 }
 

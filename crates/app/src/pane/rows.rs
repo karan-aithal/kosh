@@ -98,9 +98,9 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
             if let Some(branch) = l.branch(i) {
                 (dir, name) = (&[], &l.name(i)[branch.from..]);
             }
-            label.set_text(&String::from_utf8_lossy(name));
+            label.set_text(&seen(name));
             if let Some(at) = label.next_sibling().and_downcast::<gtk::Label>() {
-                at.set_text(&String::from_utf8_lossy(dir));
+                at.set_text(&seen(dir));
                 at.set_visible(!dir.is_empty());
             }
             drop(l);
@@ -223,9 +223,8 @@ pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListIt
                     img.set_pixel_size(if row.is_dir { 72 } else { 40 });
                 }
             }
-            // A line break in a name would make its tile, and so its whole line, taller.
-            let text = String::from_utf8_lossy(split(name).1).replace(char::is_control, " ");
-            label.set_text(&text);
+            // Also: a line break in a name would make its tile, and so its whole line, taller.
+            label.set_text(&seen(split(name).1));
             drop((known, l));
             mark_row(&b, &m, it.position());
         }
@@ -235,7 +234,7 @@ pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListIt
 
 /// "notes.md, Text, 2 kB, changed yesterday 14:05, 2 of 214": a row for a screen reader.
 pub(super) fn row_words(l: &listing::Listing, i: usize) -> String {
-    let (row, name) = (l.row(i), String::from_utf8_lossy(l.name(i)));
+    let (row, name) = (l.row(i), seen(l.name(i)));
     let mut s = format!("{name}, {}", listing::kind(l.name(i), row.is_dir).0);
     if let Some(b) = l.branch(i).filter(|b| b.below > 0) {
         let state = if b.open { "open" } else { "closed" };
@@ -315,4 +314,9 @@ pub fn row_under(rows: &gtk::Widget, x: f64, y: f64) -> Option<(u32, gtk::Widget
         child = c.next_sibling();
     }
     None
+}
+
+fn seen(name: &[u8]) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    listing::visible(std::ffi::OsStr::from_bytes(name))
 }

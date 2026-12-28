@@ -271,7 +271,7 @@ impl Address {
                 .hexpand(true)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .build();
-            l.set_text(&words);
+            l.set_text(&listing::plain(&words));
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             line.append(&look::icon("fm-folder-symbolic"));
             line.append(&l);

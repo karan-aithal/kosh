@@ -143,11 +143,7 @@ pub fn drag_from(
         let files = pick(x, y);
         *l.borrow_mut() = match files.as_slice() {
             [] => return None,
-            [one] => one
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            [one] => listing::visible(one.file_name().unwrap_or_default()),
             all => format!("{} items", all.len()),
         };
         Some(provider(encode(&files, false)))

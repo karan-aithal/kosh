@@ -168,6 +168,6 @@ Text of PDF and Office files that were searched is kept in the cache to make the
 - **The window has no icons:** `sudo apt install librsvg2-common`.
 - **The list does not renew itself:** the system may have run out of watches, because other programs use many. F5 always works.
 - **A drive is not offered for tidying up:** it is read-only, a network drive, or has a file system that was not tested.
-- **Do not start Kosh with `sudo`.** It does not need it, and every mistake could then change the system.
+- **Kosh refuses to start with `sudo`.** It does not need it, and every mistake could then change the system.
 
 Anything else: [open an issue](https://github.com/karan-aithal/kosh/issues). Kosh sends nothing by itself, so say what you did and what happened. Leave out names of files that nobody should see.

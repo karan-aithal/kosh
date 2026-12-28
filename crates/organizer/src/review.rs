@@ -158,24 +158,3 @@ impl Drive {
         }))
     }
 }
-
-/// A name as it can be shown: what turns the direction of the text round or can't be seen is
-/// written as its number, so that `gpj.exe` can't look like `exe.jpg`.
-pub fn visible(name: &OsStr) -> String {
-    let mut out = String::new();
-    for c in name.to_string_lossy().chars() {
-        match c.is_control() || crate::cats::hides(c) {
-            true => out.push_str(&format!("[U+{:04X}]", u32::from(c))),
-            false => out.push(c),
-        }
-    }
-    out
-}
-
-#[test]
-fn nothing_hides_in_a_name() {
-    let shown = |n: &str| visible(OsStr::new(n));
-    assert_eq!(shown("a\u{202e}gpj.exe"), "a[U+202E]gpj.exe");
-    assert_eq!(shown("a\nb"), "a[U+000A]b");
-    assert_eq!(shown("été 請求書.pdf"), "été 請求書.pdf");
-}

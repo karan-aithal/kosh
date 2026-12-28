@@ -70,7 +70,7 @@ fn root() -> PathBuf {
 }
 
 fn name(p: &Path) -> String {
-    format!("“{}”", p.file_name().unwrap_or_default().to_string_lossy())
+    format!("“{}”", listing::visible(p.file_name().unwrap_or_default()))
 }
 
 fn server(p: &Path) -> String {
@@ -291,8 +291,8 @@ pub fn question(app: &App, title: &str, more: &str, choices: &[&str]) -> gtk::Me
         .transient_for(win.as_ref().unwrap_or(app.win.upcast_ref()))
         .modal(true)
         .message_type(gtk::MessageType::Question)
-        .text(title)
-        .secondary_text(more)
+        .text(listing::plain(title))
+        .secondary_text(listing::plain(more))
         .build();
     for (i, c) in choices.iter().enumerate() {
         d.add_button(c, gtk::ResponseType::Other(i as u16));

@@ -287,6 +287,9 @@ pub fn why(e: &io::Error) -> String {
         // One with a text of its own already says it.
         _ if e.raw_os_error().is_none() => return e.to_string(),
         K::StorageFull => "the drive is full",
+        _ if e.raw_os_error() == Some(Errno::MFILE.raw_os_error()) => {
+            "its folders are nested too deeply, or too many files are open"
+        }
         K::QuotaExceeded => "your share of this drive is used up",
         K::ReadOnlyFilesystem => "the drive is read-only",
         K::PermissionDenied => "you don't have permission",

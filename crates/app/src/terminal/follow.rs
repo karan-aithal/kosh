@@ -22,7 +22,7 @@ pub async fn open(app: Rc<App>, pane: Pane, view: View, at: At) {
         return app.say("Paths can be opened only in terminals on this computer");
     }
     let word: String = line.word().chars().take(80).collect();
-    let word = organizer::visible(word.as_ref());
+    let word = organizer::visible(word);
     match gio::spawn_blocking(move || find(&line)).await {
         Ok(Some(path)) => open::start(pane, vec![path]).await,
         _ => app.say(&format!("There is no “{word}” in the terminal's folder")),
@@ -56,7 +56,7 @@ async fn open_link(app: &Rc<App>, pane: &Pane, link: &str) {
     }
     if kind != "https" && kind != "http" {
         let some: String = link.chars().take(300).collect();
-        let some = organizer::visible(some.as_ref());
+        let some = organizer::visible(some);
         let title = format!("Open this “{kind}” link?");
         let more = format!(
             "{some}\n\nIt is not a web page. Another program gets it, and it may do something \

@@ -208,6 +208,7 @@ impl App {
 
     /// Shows a message for some seconds. An empty one removes the last.
     fn say(self: &Rc<Self>, m: &str) {
+        let m = &listing::plain(m);
         self.status.set_text(m);
         self.status.set_visible(!m.is_empty());
         let n = self.said.get().wrapping_add(1);
@@ -244,7 +245,7 @@ impl App {
             let rows = hits
                 .iter()
                 .map(|p| picker::Row {
-                    text: p.to_string_lossy().into_owned(),
+                    text: listing::visible(p),
                     side: String::new(),
                     marks: vec![],
                 })
@@ -1192,7 +1193,7 @@ impl App {
             .message_type(gtk::MessageType::Warning)
             .text(match items.as_slice() {
                 [one] => {
-                    let name = one.file_name().unwrap_or_default().to_string_lossy();
+                    let name = listing::visible(one.file_name().unwrap_or_default());
                     format!("Delete “{name}” from {server}?")
                 }
                 all => format!("Delete {} items from {server}?", all.len()),
@@ -1728,7 +1729,7 @@ impl App {
                     Kind::Extract => "Extracting",
                     Kind::Compress => "Compressing into",
                 };
-                let name = src.file_name().unwrap_or_default().to_string_lossy();
+                let name = listing::visible(src.file_name().unwrap_or_default());
                 let c = &self.card;
                 c.title.set_text(&format!("{verb} “{name}”"));
                 let from = src.parent().unwrap_or(Path::new("/"));
@@ -2173,7 +2174,44 @@ fn activate(app: &gtk::Application, asked: Option<&folders::Asked>) {
     }
 }
 
+/// Work on folders inside folders holds each of them open. So this also limits how deep it goes: a
+/// drive or an archive of a stranger with 5,000 of them would use up the memory for calls and end
+/// the program. It is what a desktop allows anyway; started from an editor it can be far more.
+fn limit_open_files() -> io::Result<()> {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    let now = getrlimit(Resource::Nofile);
+    let current = Some(now.current.unwrap_or(1024).min(1024));
+    Ok(setrlimit(Resource::Nofile, Rlimit { current, ..now })?)
+}
+
+/// As root every slip could change the system.
+fn refuse_root() -> glib::ExitCode {
+    let title = "Kosh does not run as administrator";
+    let more = "Every mistake could then damage the system. Start it as an ordinary user, \
+                without “sudo”.";
+    eprintln!("{title}. {more}");
+    if gtk::init().is_ok() {
+        let d = gtk::MessageDialog::builder()
+            .text(title)
+            .secondary_text(more)
+            .buttons(gtk::ButtonsType::Close)
+            .build();
+        let end = glib::MainLoop::new(None, false);
+        let e = end.clone();
+        d.connect_response(move |_, _| e.quit());
+        d.present();
+        end.run();
+    }
+    glib::ExitCode::FAILURE
+}
+
 fn main() -> glib::ExitCode {
+    if rustix::process::geteuid().is_root() {
+        return refuse_root();
+    }
+    if let Err(e) = limit_open_files() {
+        eprintln!("the number of open files was not limited: {e}");
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--label-report")

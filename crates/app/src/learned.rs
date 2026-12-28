@@ -124,7 +124,7 @@ impl Win {
             l
         };
         let name = visible(path.file_name().unwrap_or_default());
-        let to = visible(short(&folder, &self.base).as_ref());
+        let to = visible(short(&folder, &self.base));
         let texts = gtk::Box::new(gtk::Orientation::Vertical, 2);
         texts.append(&label(&name, ""));
         let below = match why {

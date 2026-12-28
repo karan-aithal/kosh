@@ -136,12 +136,6 @@ pub fn starters(base: &Path, have: &[Category]) -> Vec<Category> {
     all.filter(|c| !covered(c)).collect()
 }
 
-/// Turns the direction of the text round, or can't be seen at all.
-/// Characters that change how text looks without being seen.
-pub fn hides(c: char) -> bool {
-    matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-}
-
 /// Names that stand for devices in Windows, also with an ending.
 fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end();
@@ -166,7 +160,9 @@ fn wrong(name: &str, windows: bool) -> Option<&'static str> {
         n if n.starts_with('.') => "would be hidden, because it begins with a dot",
         n if n.trim() != n => "has a space at its begin or end",
         n if n.contains('/') => "has a slash in it",
-        n if n.chars().any(|c| c.is_control() || hides(c)) => "has a character that can't be seen",
+        n if n.chars().any(|c| c.is_control() || listing::hides(c)) => {
+            "has a character that can't be seen"
+        }
         n if n.chars().count() > MOST_LETTERS || n.len() > MOST_BYTES => "is too long",
         n if windows && n.ends_with('.') => "ends with a dot, which Windows can't open",
         n if windows && n.contains(['<', '>', ':', '"', '\\', '|', '?', '*']) => {
@@ -186,7 +182,11 @@ pub(crate) fn clean(text: &str) -> Option<String> {
         c if c.is_control() => ' ',
         c => c,
     };
-    let text: String = text.chars().filter(|c| !hides(*c)).map(fit).collect();
+    let text: String = text
+        .chars()
+        .filter(|c| !listing::hides(*c))
+        .map(fit)
+        .collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut text = text.trim_start_matches(['.', ' ']).to_owned();
     if is_device(&text) {

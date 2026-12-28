@@ -814,7 +814,7 @@ impl Pane {
                 0 => out,
                 1 => format!(
                     "“{}” selected",
-                    String::from_utf8_lossy(l.name(name as usize))
+                    listing::visible(OsStr::from_bytes(l.name(name as usize)))
                 ),
                 k => format!("{k} of {n} items selected"),
             };

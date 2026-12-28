@@ -88,11 +88,13 @@ impl Order {
 mod jump;
 mod kind;
 mod natural;
+mod seen;
 mod tree;
 mod watch;
 pub use jump::Jump;
 pub use kind::{kind, kinds};
 pub use natural::cmp as natural_cmp;
+pub use seen::{hides, plain, visible};
 pub use tree::Branch;
 pub use watch::{watch, Watch};
 

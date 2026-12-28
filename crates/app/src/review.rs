@@ -1144,7 +1144,7 @@ impl Win {
         let places = self.draft.borrow().places.clone();
         for (i, (p, on)) in places.iter().enumerate() {
             let text = short(p, &known.base);
-            let c = gtk::CheckButton::with_label(&visible(text.as_ref()));
+            let c = gtk::CheckButton::with_label(&visible(&text));
             c.set_active(*on);
             if let Some(l) = c.last_child().and_downcast::<gtk::Label>() {
                 l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);

@@ -17,7 +17,7 @@ const LATEST: u32 = 200;
 
 fn name(p: &Path) -> String {
     let n = p.file_name().unwrap_or(p.as_os_str());
-    format!("“{}”", n.to_string_lossy())
+    format!("“{}”", listing::visible(n))
 }
 
 /// What was done, and the smaller line below it.

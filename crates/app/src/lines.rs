@@ -144,7 +144,7 @@ pub fn marked(ranges: &[std::ops::Range<usize>]) -> pango::AttrList {
 }
 
 fn heading(path: &Path, found: usize, more: bool) -> String {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = listing::visible(path.file_name().unwrap_or_default());
     match (found, more) {
         (0, _) => format!("{name} has changed: nothing in it matches any more"),
         (1, _) => format!("1 line in {name}"),

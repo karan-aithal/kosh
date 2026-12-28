@@ -414,12 +414,7 @@ pub fn shelf() -> gtk::Box {
     let c = clear.clone();
     let show = Rc::new(move || {
         let all = h.borrow();
-        let name = |p: &PathBuf| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
+        let name = |p: &PathBuf| listing::visible(p.file_name().unwrap_or_default());
         if all.is_empty() {
             title.set_text("Drop files here");
             small.set_text("Collect now, drag out later");

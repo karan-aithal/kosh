@@ -236,7 +236,7 @@ fn choose(pane: &Pane, files: Vec<PathBuf>, kind: &str) {
     let title = match files.as_slice() {
         [one] => format!(
             "Open “{}” with",
-            one.file_name().unwrap_or_default().to_string_lossy()
+            organizer::visible(one.file_name().unwrap_or_default())
         ),
         all => format!("Open {} files with", all.len()),
     };

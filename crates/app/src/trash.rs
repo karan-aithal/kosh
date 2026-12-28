@@ -53,7 +53,7 @@ fn name(t: &Trashed) -> &std::ffi::OsStr {
 
 fn folder(t: &Trashed) -> String {
     let dir = t.original.as_ref().and_then(|p| p.parent());
-    dir.map_or("Not known".into(), |p| p.to_string_lossy().into_owned())
+    dir.map_or("Not known".into(), listing::visible)
 }
 
 type Text = fn(&Trashed) -> String;
@@ -240,7 +240,7 @@ pub fn open(app: &Rc<App>) {
         &column(
             "Name",
             0,
-            |t| name(t).to_string_lossy().into_owned(),
+            |t| listing::visible(name(t)),
             |a, b| listing::natural_cmp(name(a).as_encoded_bytes(), name(b).as_encoded_bytes()),
         ),
         &column("Was in", 270, folder, |a, b| folder(a).cmp(&folder(b))),

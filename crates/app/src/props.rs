@@ -69,7 +69,7 @@ fn look_far(items: &[PathBuf]) -> io::Result<Facts> {
             .push(("Location", shown(remote::above(one).unwrap_or(one))));
         if a.kind() == Kind::Link {
             let to = files.read_link(&there, &no)?;
-            f.rows.push(("Points to", to.to_string_lossy().into()));
+            f.rows.push(("Points to", listing::visible(to)));
         }
         f.rows.extend(
             when(a.mtime)
@@ -156,7 +156,7 @@ fn look(items: &[PathBuf]) -> io::Result<Facts> {
 }
 
 fn shown(p: &Path) -> String {
-    remote::shown(p)
+    listing::visible(remote::shown(p))
 }
 
 pub fn mode_text(m: u32) -> String {
@@ -275,8 +275,8 @@ fn show(app: &Rc<App>, items: Vec<PathBuf>, facts: Facts) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
     page.add_css_class("props");
     let name = match items.as_slice() {
-        [one] => one.file_name().map_or("/".into(), |n| n.to_string_lossy()),
-        all => format!("{} items", all.len()).into(),
+        [one] => one.file_name().map_or("/".into(), listing::visible),
+        all => format!("{} items", all.len()),
     };
     let head = text(&name);
     head.add_css_class("state-title");

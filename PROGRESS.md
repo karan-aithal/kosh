@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-06, the security review. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-07, the release workflow. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -1351,9 +1351,48 @@ Tried in a sandbox with a made-up home, by clicks: no entry in the menu, change 
 ## Guide and licences (P7-05)
 
 - `README.md` (what it is, building, removing), `docs/GUIDE.md` (using it), `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and a form for reporting problems on GitHub.
-- **To be switched on by the owner:** security problems and complaints about conduct go through GitHub's "Report a vulnerability" page, which is off for this repository (Settings, "Private vulnerability reporting"). Until then both pages point to a button that is not there.
+- Security problems and complaints about conduct go through GitHub's "Report a vulnerability" page. It was switched on for this repository on 2026-12-28.
 - Licence texts of the nine libraries are in `packaging/licences`. Those of `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr` and `ogg_pager` are from their sources, at the commit each package was made of. `adobe-cmap-parser`, `pdf-extract` and `type1-encoding-parser`, all by one author, have no text in their sources either, only "MIT" as the licence: they get the usual text of MIT, with a note that says so.
 - `licences.py` stops with an error if a library has no text, so a package can't be made without one. GitHub checks it too.
-- The guide says not to start Kosh with `sudo`. The program itself does not refuse that yet, as the rules want: for P7-06.
+- The guide says not to start Kosh with `sudo`. Since the security review the program refuses it too.
 
 Tried in a container with a bare Ubuntu 22.04, as a new user, with only the commands of the README: built from GitHub, window with its icons, entry in the menu added and removed. The question of the Rust installer was answered in advance. All links inside the pages and the keys in the guide were compared with the source. Not tried: Ubuntu 24.04, Debian, the packages in the table "For more features" one by one.
+
+## Security review (P7-06)
+
+Done on 2026-12-28 against the checklist of the skill. **It was not independent:** the reviewer also wrote most of the code. Somebody else should read it before many people use Kosh.
+
+Found and fixed:
+
+| How bad | What | Now |
+|---|---|---|
+| high | A name with hidden signs that turn the direction of writing looked harmless in the lists: `invoice[U+202E]fdp.exe` was shown as `invoiceexe.pdf` | One function, `listing::visible`, writes such signs out wherever a name is shown, and `plain` does it in messages. More signs than before are covered |
+| medium | Copying about 5,000 folders inside each other ended the program (stack overflow) if the system allowed many open files. With the usual 1024 it was only an error | Kosh lowers its own limit to 1024 at the start, and the error says what is wrong. `ops/tests/deep.rs` tries 20,000 |
+| medium | Kosh started as root | It refuses, with a message in the terminal and in a window. GitHub checks that |
+
+The checklist:
+
+| Point | Result |
+|---|---|
+| `unsafe` | three places, `look.rs` (two) and `worker/inside.rs`, each with its reason |
+| Shell strings | none on this computer. On servers only fixed `find` and `grep` commands; words and names go through `xargs -0` |
+| Paths checked as text | operations hold on to folders by descriptor; the tests with swapped links pass |
+| User files read in the main process | only the desktop's own small pictures (PNG, limited in size), see below |
+| Deletes and replacing | each permanent delete comes from `ask_delete`, each replacement from a choice. What a backup, an archive or a cache removes are its own files |
+| Suggestions | the only call of `Ops::tidy` is in the review window |
+| Password | a made-up one, typed to sign in to a WebDAV server, browse and search: not on the disk, in arguments or in the environment, neither during the session nor after it. A planted copy was found, so the search works. The keyring was not part of this |
+| Connections | none before a server was opened, then only to that server |
+| Limits | tested for files given to the sandbox (at the limit and one above), archives, WebDAV and SFTP answers. **Not every limit is tested at both sides**; those for the window, such as rows shown, mostly are not |
+| Settings | none turns off a protection |
+| Libraries | `docs/LIBRARIES.md` |
+
+Known, not fixed:
+
+- Eleven libraries in `Cargo.lock` were younger than 14 days: `zlib-rs`, `version-compare`, `toml_edit`, `sqlite-wasm-rs`, `cc`, `smallvec`, `libc`, `rustix`, `thiserror` with `thiserror-impl`, and `field-offset` (allowed by the owner). They are old enough on 2027-01-10. No release before that, and P7-07 needs a check of the age.
+- The desktop's small pictures are decoded in the main process by the system's own library.
+- Nothing is said when the contents of a file don't match its ending.
+- Kinds of programs that Wine adds, such as `.vbs`, are opened without the question that other programs get.
+- A folder nested too deeply can be put in the trash, but Kosh can't bring it back or delete it from there. It says so.
+- The actions on GitHub are not pinned to a commit (P7-07).
+
+Both builds: 342 tests passed, 0 failed, 11 not run (they need something that is asked for by hand). `restic` is not installed on this computer, its tests only run on GitHub. Not tried: names with hidden signs on a real server, Wayland, a password saved in the keyring.
