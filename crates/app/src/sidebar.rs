@@ -21,6 +21,8 @@ pub enum Target {
 
 pub struct Sidebar {
     pub list: gtk::ListBox,
+    /// Kept, because GIO ends the monitor, and with it the news of drives, when nobody holds it.
+    pub drives: gio::VolumeMonitor,
     targets: RefCell<Vec<Target>>,
     bookmarks: RefCell<Vec<PathBuf>>,
     /// As last read by `servers::load`.
@@ -57,6 +59,7 @@ impl Sidebar {
             .collect();
         Sidebar {
             list,
+            drives: gio::VolumeMonitor::get(),
             targets: RefCell::default(),
             bookmarks: RefCell::new(bookmarks),
             servers: RefCell::default(),
@@ -277,7 +280,7 @@ impl Sidebar {
             self.server(app, s);
         }
         self.row("fm-plus-symbolic", "Add a server…", Target::AddServer);
-        let mon = gio::VolumeMonitor::get();
+        let mon = &self.drives;
         for m in mon.mounts().iter().filter(|m| !m.is_shadowed()) {
             let Some(p) = m.root().path() else { continue };
             let row = self.drive("fm-usb-symbolic", &m.name(), p);

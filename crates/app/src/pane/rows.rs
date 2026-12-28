@@ -14,9 +14,10 @@ pub(super) fn text_column(
             .xalign(if number { 1.0 } else { 0.0 })
             .css_classes(["number", "note"])
             .build();
-        it.downcast_ref::<gtk::ListItem>()
-            .unwrap()
-            .set_child(Some(&l));
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        it.set_child(Some(&l));
+        // The row takes the click. A cell that took it too would undo it, with Ctrl held.
+        it.set_selectable(false);
     });
     let model = model.downgrade();
     f.connect_bind(move |_, it| {
@@ -66,6 +67,7 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
         );
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();
         it.set_child(Some(&b));
+        it.set_selectable(false); // as in `text_column`
         let m = m.clone();
         // Every other row is tinted. The position changes when rows come and go above.
         it.connect_position_notify(move |it| {

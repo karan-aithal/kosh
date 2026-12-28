@@ -78,9 +78,10 @@ fn column(title: &str, width: i32, text: Text, cmp: Compare) -> gtk::ColumnViewC
                 })
                 .build(),
         );
-        it.downcast_ref::<gtk::ListItem>()
-            .unwrap()
-            .set_child(Some(&b));
+        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
+        it.set_child(Some(&b));
+        // The row takes the click. A cell that took it too would undo it, with Ctrl held.
+        it.set_selectable(false);
     });
     f.connect_bind(move |_, it| {
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();

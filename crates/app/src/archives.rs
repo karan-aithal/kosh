@@ -201,6 +201,8 @@ fn column(title: &str, named: bool) -> gtk::ColumnViewColumn {
         b.append(&l);
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();
         it.set_child(Some(&b));
+        // The row takes the click. A cell that took it too would undo it, with Ctrl held.
+        it.set_selectable(false);
     });
     f.connect_bind(move |_, it| {
         let it = it.downcast_ref::<gtk::ListItem>().unwrap();

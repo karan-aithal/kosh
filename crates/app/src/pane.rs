@@ -194,6 +194,8 @@ pub struct Inner {
     /// The selection as it was when the button went down: GTK reduces it to one row at once,
     /// but dragging several files must take them all.
     pressed: RefCell<Option<(u32, gtk::Bitset)>>,
+    /// Ctrl was held at that moment.
+    adding: Cell<bool>,
     dropping: glib::WeakRef<gtk::Widget>,
     state_box: gtk::Box,
     state_title: gtk::Label,
@@ -847,7 +849,8 @@ impl Pane {
     }
 
     /// Remembers the selection before GTK's own click handling changes it.
-    pub fn press(&self, x: f64, y: f64) {
+    pub fn press(&self, x: f64, y: f64, ctrl: bool) {
+        self.0.adding.set(ctrl);
         let was = self.row_at(x, y).map(|(i, _)| i);
         *self.0.pressed.borrow_mut() = was
             .filter(|i| self.0.sel.is_selected(*i))
@@ -864,7 +867,8 @@ impl Pane {
             let mask = gtk::Bitset::new_range(0, self.0.model.n_items());
             self.0.sel.set_selection(&all, &mask);
         } else if !self.0.sel.is_selected(i) {
-            self.0.sel.select_item(i, true);
+            // A Ctrl+click with an unsteady hand is a drag too, and must not lose the others.
+            self.0.sel.select_item(i, !self.0.adding.get());
         }
         self.selected()
     }

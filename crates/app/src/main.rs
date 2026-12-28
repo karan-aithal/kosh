@@ -473,6 +473,11 @@ impl App {
         pop.popup();
     }
 
+    /// Asks for the password of a locked drive, and shows which programs keep one busy.
+    fn mount_questions(&self) -> gtk::MountOperation {
+        gtk::MountOperation::new(Some(&self.win))
+    }
+
     fn eject(self: &Rc<Self>, m: &gio::Mount) {
         let (app, name) = (self.clone(), m.name());
         self.say(&format!("Ejecting {name}…"));
@@ -480,7 +485,7 @@ impl App {
             Ok(()) => app.say(&format!("{name} can be unplugged now")),
             Err(e) => app.say(&format!("{name} was not ejected: {e}")),
         };
-        let (flags, op) = (gio::MountUnmountFlags::NONE, gio::MountOperation::new());
+        let (flags, op) = (gio::MountUnmountFlags::NONE, self.mount_questions());
         let none = None::<&gio::Cancellable>;
         if m.can_eject() {
             m.eject_with_operation(flags, Some(&op), none, done);
@@ -494,16 +499,19 @@ impl App {
         let (app, vol) = (self.clone(), v.clone());
         v.mount(
             gio::MountMountFlags::NONE,
-            Some(&gio::MountOperation::new()),
+            Some(&self.mount_questions()),
             None::<&gio::Cancellable>,
             move |r| match r {
-                Ok(()) => {
+                // Another program can have been faster.
+                Err(e) if !e.matches(gio::IOErrorEnum::AlreadyMounted) => {
+                    app.say(&format!("Could not mount: {e}"))
+                }
+                _ => {
                     app.say("");
                     if let Some(p) = vol.get_mount().and_then(|m| m.root().path()) {
                         app.with_pane(|pane| pane.navigate(p));
                     }
                 }
-                Err(e) => app.say(&format!("Could not mount: {e}")),
             },
         );
     }
@@ -632,9 +640,10 @@ impl App {
             .propagation_phase(gtk::PropagationPhase::Capture)
             .build();
         let p = Rc::downgrade(&pane.0);
-        press.connect_pressed(move |_, _, x, y| {
+        press.connect_pressed(move |g, _, x, y| {
+            let ctrl = gtk::gdk::ModifierType::CONTROL_MASK;
             if let Some(p) = p.upgrade() {
-                Pane(p).press(x, y);
+                Pane(p).press(x, y, g.current_event_state().contains(ctrl));
             }
         });
         pane.0.scroll.add_controller(press);
@@ -2348,7 +2357,7 @@ fn transfer_card(buttons: &[&gtk::Button]) -> Card {
 
 /// Keeps the sidebar right when drives come and go.
 fn watch_drives(state: &Rc<App>) {
-    let mon = gio::VolumeMonitor::get();
+    let mon = &state.side.drives;
     {
         let a = Rc::downgrade(state);
         let go = move || {
@@ -2366,7 +2375,11 @@ fn watch_drives(state: &Rc<App>) {
         let g = go.clone();
         mon.connect_mount_removed(move |_, _| g());
         let g = go.clone();
+        mon.connect_mount_changed(move |_, _| g());
+        let g = go.clone();
         mon.connect_volume_added(move |_, _| g());
+        let g = go.clone();
+        mon.connect_volume_changed(move |_, _| g());
         mon.connect_volume_removed(move |_, _| go());
     }
 }

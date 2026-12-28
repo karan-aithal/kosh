@@ -1323,3 +1323,10 @@ Tried in a sandbox with the installed version from before: beside it nothing mov
 - The version is still 0.0.1, and there is no list of changes yet.
 
 Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary user, a preview, installing again, removing. Only the folders of settings and data stay. Not tried: upgrading from an older package, a real desktop, computers with ARM, Ubuntu 24.04.
+
+## Drives and Ctrl+click (2026-12-28)
+
+- The sidebar never heard of drives that came, went or were mounted: GIO's `VolumeMonitor` was let go at once, and its signals ended with it. `Sidebar::drives` keeps it.
+- Mounting and ejecting go through `gtk::MountOperation`: it asks for the password of an encrypted drive, and is meant to name the programs that keep a drive busy (not tried).
+- Ctrl+click in a table chose a row and at once gave it up again, because the cell and the row both took the click. Cells of a `ColumnView` are not selectable now (files, trash, archives). A Ctrl+click that moves a little counts as a drag and keeps the other files selected.
+- Tried by script in a window, GTK 4.6, X11, with images of drives: mounted and unmounted by another program, mounted by a click, ejected, encrypted with the right password. Ctrl+click in list, grid and trash. Not tried: the archive window, Wayland, a real USB stick.
