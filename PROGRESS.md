@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** the owner confirms the name (P7-01), then the folders of the settings get it too, and P7-03, the `.deb`. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-04, the offer to be the program for folders. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -83,8 +83,9 @@
 | P6-07 | done, see "Command palette (P6-07)" at the end |
 | P6-08 | done, see "Encrypted backup (P6-08)" at the end; to a folder or drive, not to servers |
 | P6-09 | WebDAV done, see "WebDAV (P6-09)" at the end: connecting, browsing, opening and saving files, copying and moving both ways, new folders, renaming, replacing, deleting, searching inside. S3 not started, the owner chose WebDAV first (2026-12-27) |
-| P7-01 | searched, the owner has not decided yet, see "Name (P7-01)" at the end |
+| P7-01 | done: the owner keeps "Kosh" and the ID, 2026-12-28, see "Name (P7-01)" at the end |
 | P7-02 | done, see "Menu entry, icon, description (P7-02)" at the end |
+| P7-03 | done, see "Package (P7-03)" at the end |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1294,7 +1295,7 @@ A command called `kosh` could clash with one of the two shells on a computer tha
 - The icon, a drawer with three sheets, is drawn for this project and has the licence of the project. The public build now has it instead of the system's icon. The four pictures of unknown licence still are only in builds on the owner's computer and must never be in a package.
 - `desktop-file-validate` and `appstreamcli validate` pass, also on GitHub from now on. `appstreamcli --pedantic` only misses the list of releases, which comes with the first one. There is no screenshot in the description yet.
 - `install-launcher.sh` puts the new entry in place of the old `filemanager-dev.desktop`. A copy installed by hand needs its entry changed as well, or the desktop shows its window with a general icon.
-- The folders of the settings, the history and the cache are still called `filemanager-dev`. They get the final name before the first release; what is in them has to come along.
+- The folders of the program have the final name too, see "Own folders" at the end.
 - The entry does not offer the program for folders yet. That is P7-04.
 
 Tried in a sandbox with a made-up home: the script installs, replaces the old entry and removes everything again; the window has the new ID and hands the new icon to the desktop. The 43 tests of the crate `app` pass. Not tested: a real GNOME dock, Wayland.
@@ -1302,3 +1303,23 @@ Tried in a sandbox with a made-up home: the script installs, replaces the old en
 ## Withdrawn library, 2026-12-28
 
 `field-offset` 0.3.7, used by `gtk4`, was withdrawn by its authors: `apply_mut` allowed use after free. Neither `gtk4` nor Kosh calls it. Now 0.3.8, one day old: the owner allowed an exception from the 14 days for this one. Compared with 0.3.7, one line of working code changed. All 104 test programs pass.
+
+## Own folders
+
+- `~/.config`, `~/.local/share` and `~/.cache` each hold one folder, called `io.github.karan_aithal.kosh`. Not `kosh`: a shell of that name may have one.
+- What was in `filemanager-dev` moves along by itself at the first start (`home.rs`), but only when no other window uses the history there. Until then the new version goes on with the old folders. Nothing is ever replaced. An interrupted move goes on at the next start.
+- A version from before, started after the move, begins with empty folders of the old name. What it writes there does not come along any more.
+- The pictures on the owner's computer are still called `filemanager-dev*.png`.
+
+Tried in a sandbox with the installed version from before: beside it nothing moved; after it was closed everything moved, and the new version could undo what the old one had done. Six tests in `home.rs`.
+
+## Package (P7-03)
+
+- `packaging/build-deb.sh` builds from the last commit in a container with a clean Ubuntu 22.04 (about 3 minutes), with a fixed version of Rust. `packaging/pack.sh` does the work and refuses any other system. It stops if a program needs a newer glibc than 2.35 or holds names of folders of the computer it was built on.
+- `lintian` has nothing to say. The newest symbol is GLIBC_2.35. About 10 MB, 31 MB when installed.
+- Contact in the package: "The Kosh developers" with GitHub's no-reply address (owner's choice). Nobody reads mail sent there; problems go to the page of the repository.
+- `bubblewrap` is required, because without it nothing is read safely. `openssh-client`, `glib-networking`, `gvfs`, `curl`, a keyring and `ffmpeg` are recommended, `restic` and `openssh-sftp-server` suggested.
+- The licences of everything built in are in `licences.gz`. **Nine libraries have no licence text in their packages** (`adobe-cmap-parser`, `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr`, `ogg_pager`, `pdf-extract`, `type1-encoding-parser`): their texts have to be added by hand in P7-05, before anything is published.
+- The version is still 0.0.1, and there is no list of changes yet.
+
+Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary user, a preview, installing again, removing. Only the folders of settings and data stay. Not tried: upgrading from an older package, a real desktop, computers with ARM, Ubuntu 24.04.
