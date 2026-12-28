@@ -45,7 +45,7 @@
 | P3-02 | done, see "Servers (P3-02)" at the end |
 | P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05, both done |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
-| P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, is met from a server for a large file, and missed for small files, see "Speed and memory" at the end |
+| P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, is met from a server for a large file, and for small files wherever the line has any delay; to a server on the same computer it is missed, see "Small files" at the end |
 | P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; moving and permissions too, in the two sections named after them |
 | P3-14 | done, see "Between servers (P3-14)" at the end |
 | P4-01 | done, see "Sorting: drives and files (P4-01, P4-02)" at the end. The probe has not run on the owner's drives |
@@ -1470,10 +1470,34 @@ Work on files, 5 runs, copies 3 to 6:
 
 The server was `sshd` on the same computer and drive. In the first of two rounds (3 runs) the 1 GB to the server took 2.09 s, 65%; the table has the second round (6 runs, `sync` before each). So this one is near the limit.
 
-**Why small files are slow:** each file, and its folder, is saved to the drive before the next one begins, so that a power cut never leaves a file that looks finished and is not. `cp` and `scp` do not. The same test in memory, where saving costs nothing: 2,000 files in 72 ms against 42 ms with `cp`, to a server 294 ms against 392 ms with `scp`, from it 302 against 391. Nearly all of the difference is that waiting.
+**Why small files are slow** (changed on the same day, see the next section): each file, and its folder, is saved to the drive before the next one begins, so that a power cut never leaves a file that looks finished and is not. `cp` and `scp` do not. The same test in memory, where saving costs nothing: 2,000 files in 72 ms against 42 ms with `cp`, to a server 294 ms against 392 ms with `scp`, from it 302 against 391. Nearly all of the difference is that waiting.
 
 **Since when:** compared with older builds in the same way, three runs each. Showing 1,000 files became about 17 ms slower and jumps about 3 ms between 9bc0a29 (2026-12-23) and the gate of phase 4 (4b42e8a), and have not changed since. Memory of the empty window grew by about 7 MB from 9bc0a29 until now. The change that did it was not looked for. About 55 MB of the memory is the LLVM library of the graphics driver.
 
 The stalls of single jumps (31-65 ms) seen in phase 1 did not appear in about 60 runs. Their cause was never found.
 
 Not measured: Wayland, a start right after switching the computer on, turning disks, USB and network drives, a real network, frame times with a slow line or a server folder of 100,000 entries, WebDAV, backup, sync, archives, the first page of a PDF (a first look is above), memory with many pictures or many workspaces, Ubuntu 24.04, ARM.
+
+## Small files, 2026-12-29
+
+Small files (up to 1 MB) of a folder are now copied up to 16 at a time, `crates/ops/src/many.rs`. Every file is still saved to the drive before it gets its name; a drive does that for many at once almost as fast as for one. The names are given afterwards by one thread, by the same rules as before. The names in a folder are saved once, when the folder is done, no longer after each file. To a server up to four more sessions are used on the connection that is open; if the server gives none, it goes on with the one it has.
+
+If the connection is lost during a copy to a server, the next try sees by the time of a small file whether it was saved: it gets its time only after the server has said so.
+
+Same computer and files as above, medians:
+
+| | Before | Now | Other tool |
+|---|---|---|---|
+| 20,000 files in 500 folders, 200 MB (3 runs) | 17.5 s | 1.8 s (1.76-2.34) | `cp` and `sync` 1.2 s |
+| 2,000 files in 50 folders (3 runs) | 1.69 s | 0.19 s | 0.09 s |
+| 5,000 files in 1,000 folders (3 runs) | 4.87 s | 1.40 s | 0.22 s |
+| 2,000 files to a server on this computer (6 runs) | 1.61 s | 0.75 s (0.47-1.02) | `scp` 0.32 s: **43%** |
+| 2,000 files from it (6 runs) | 2.17 s | 0.39 s (0.23-0.42) | `scp` 0.33 s: 84% |
+| 2,000 files to a server, 10 ms there and back (1 run) | 43 s | 6.0 s | `scp` 42 s |
+| 2,000 files from it, 10 ms there and back (1 run) | 44 s | 4.8 s | `scp` 42 s |
+
+`scp` used the same open connection here, which makes it 0.1 s faster than in the section above. The delay was made by a small program in between. To a server without any delay the budget of 70% is still missed: Kosh has each file saved there, `scp` does not.
+
+Not faster: many single files chosen by hand (1,000 took 1.9 s, about 2 ms each, as every one is an entry of its own in the history), merging into a folder on a server, copies between two servers, WebDAV.
+
+Tested in a sandbox: 900 files with odd names, empty and read-only ones, there and back and merged; one that can't be read; 90 copies cancelled at different moments, each complete or not there at all; both directions cut off again and again until done. In a trace of the system calls of one copy all 41 items were saved before they got their names. Not tested: a real power cut, turning disks, USB sticks, a server that is not OpenSSH.

@@ -1320,3 +1320,174 @@ fn between_servers_cut_off_many_times() {
         nothing_hidden(&p.root);
     }
 }
+
+/// Folders with many small files: empty ones, some that can only be read, names of all kinds.
+fn many_small(d: &Path) {
+    for f in ["", "a", "a/b"] {
+        fs::create_dir_all(d.join(f)).unwrap();
+        for i in 0..300usize {
+            let p = d.join(f).join(format!("{i:03} '\n$x"));
+            fs::write(&p, noise(i * 97 % 40_000)).unwrap();
+            if i % 7 == 0 {
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o440)).unwrap();
+            }
+            long_ago(&p);
+        }
+    }
+    for f in ["a/b", "a", ""] {
+        long_ago(&d.join(f));
+    }
+}
+
+#[test]
+fn many_small_files_there_and_back() {
+    let p = Place::new("many");
+    let (mut ops, _) = p.ops();
+    many_small(&p.near("d"));
+    let want = tree(&p.near("d"));
+    let up = ops
+        .copy(&p.near("d"), &p.there(""), Policy::Skip, &GO)
+        .unwrap();
+    assert!(up.warnings.is_empty(), "{:?}", up.warnings);
+    assert_eq!(tree(&p.far("d")), want);
+    fs::create_dir(p.near("back")).unwrap();
+    ops.mv(&p.there("d"), &p.near("back"), Policy::Skip, &GO)
+        .unwrap();
+    assert_eq!(tree(&p.near("back/d")), want);
+    assert!(!p.far("d").exists());
+
+    // Into a folder that is there: the same are left alone, others get a second name.
+    fs::create_dir_all(p.far("d")).unwrap();
+    fs::copy(p.near("d/001 '\n$x"), p.far("d/001 '\n$x")).unwrap();
+    fs::write(p.near("back/d/002 '\n$x"), "other").unwrap();
+    let r = ops
+        .copy(&p.near("back/d"), &p.near(""), Policy::Merge, &GO)
+        .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(tree(&p.near("d")).len(), want.len() + 1);
+    ops.copy(&p.near("d"), &p.there(""), Policy::Merge, &GO)
+        .unwrap();
+    assert_eq!(tree(&p.far("d")).len(), want.len() + 1);
+    let r = ops
+        .copy(&p.there("d"), &p.near(""), Policy::Merge, &GO)
+        .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(tree(&p.near("d")).len(), want.len() + 1);
+    nothing_hidden(&p.root);
+}
+
+/// One file that cannot be read ends it, and nothing is left on either side.
+#[test]
+fn many_small_files_with_a_bad_one() {
+    let p = Place::new("many-bad");
+    let (mut ops, _) = p.ops();
+    for side in [p.near("d"), p.far("d")] {
+        many_small(&side);
+        let no = fs::Permissions::from_mode(0o000);
+        fs::set_permissions(side.join("a/150 '\n$x"), no).unwrap();
+    }
+    let e = |r: std::io::Result<ops::Report>| r.unwrap_err().to_string();
+    fs::create_dir(p.near("to")).unwrap();
+    for from in [p.near("d"), p.there("d")] {
+        let e = e(ops
+            .mv(&from, &p.near("to"), Policy::Skip, &GO)
+            .and_then(|r| {
+                // On one drive a move is only a new name, so that one is copied.
+                let back = ops.mv(&p.near("to/d"), &p.near(""), Policy::Skip, &GO);
+                back.unwrap();
+                assert!(r.warnings.is_empty());
+                ops.copy(&from, &p.near("to"), Policy::Skip, &GO)
+            }));
+        assert!(e.to_lowercase().contains("permission"), "{e}");
+        assert_eq!(fs::read_dir(p.near("to")).unwrap().count(), 0);
+    }
+    fs::create_dir(p.far("to")).unwrap();
+    let e = e(ops.mv(&p.near("d"), &p.there("to"), Policy::Skip, &GO));
+    assert!(e.to_lowercase().contains("permission"), "{e}");
+    assert_eq!(fs::read_dir(p.far("to")).unwrap().count(), 0);
+    for side in [p.near("d"), p.far("d")] {
+        assert_eq!(fs::read_dir(side.join("a")).unwrap().count(), 301);
+        let yes = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(side.join("a/150 '\n$x"), yes).unwrap();
+    }
+    nothing_hidden(&p.root);
+}
+
+#[test]
+fn many_small_files_cancelled() {
+    let p = Place::new("many-stop");
+    many_small(&p.near("d"));
+    many_small(&p.far("e"));
+    fs::create_dir(p.near("to")).unwrap();
+    let want = (tree(&p.near("d")), tree(&p.far("e")));
+    let (mut ops, _) = p.ops();
+    let mut stopped = 0;
+    for ms in 0..30u64 {
+        for (from, to) in [
+            (p.near("d"), p.near("to")),
+            (p.near("d"), p.there("")),
+            (p.there("e"), p.near("to")),
+        ] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let s = stop.clone();
+            let t = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms * 3));
+                s.store(true, Ordering::Relaxed);
+            });
+            let r = ops.copy(&from, &to, Policy::Skip, &stop);
+            t.join().unwrap();
+            // All of it, or nothing.
+            let name = from.file_name().unwrap();
+            let dest = match to == p.near("to") {
+                true => p.near("to").join(name),
+                false => p.far("").join(name),
+            };
+            let whole = if name == "d" { &want.0 } else { &want.1 };
+            match r {
+                Ok(_) => assert_eq!(&tree(&dest), whole),
+                Err(e) => {
+                    assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "{e}");
+                    assert!(!dest.exists());
+                    stopped += 1;
+                }
+            }
+            if dest.exists() {
+                fs::remove_dir_all(&dest).unwrap();
+            }
+        }
+    }
+    assert!(stopped > 20, "only {stopped}");
+    ops.sweep().unwrap();
+    nothing_hidden(&p.root);
+}
+
+/// Each try gets on, whatever was under way when the connection ended.
+#[test]
+fn many_small_files_cut_off() {
+    for (up, name) in [(true, "many-up"), (false, "many-down")] {
+        let p = Place::new(name);
+        let src = if up { p.near("d") } else { p.far("d") };
+        many_small(&src);
+        let want = tree(&src);
+        // Each session for itself, and sending has five.
+        let step = if up { 700_000 } else { 3_000_000 };
+        let mut g = Going::new(&p, up, Kind::Move, step);
+        let mut cuts = 1;
+        let notes = loop {
+            cut(&p, up, step + cuts * 7_919_317 % step);
+            let (failed, notes) = g.again();
+            if failed == 0 {
+                break notes;
+            }
+            assert_eq!(tree(&src), want);
+            cuts += 1;
+            assert!(cuts < 200, "no way forward: {notes:?}");
+        };
+        eprintln!("{name}: cut off {cuts} times {notes:?}");
+        assert!(cuts >= 2, "only {cuts}");
+        assert_eq!(tree(&g.dest("d")), want);
+        p.connect("");
+        g.ops.sweep().unwrap();
+        nothing_hidden(&p.root);
+    }
+}

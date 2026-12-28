@@ -39,6 +39,7 @@ mod archive;
 mod edit;
 mod far;
 mod folders;
+mod many;
 mod names;
 mod part;
 mod perms;
@@ -409,11 +410,12 @@ impl Ctx<'_> {
     }
 
     fn check(&self) -> io::Result<()> {
-        wait_while_paused(self.pause, self.cancel);
-        if self.cancel.load(Ordering::Relaxed) {
-            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
-        } else {
-            Ok(())
+        self.halt().check()
+    }
+    fn halt(&self) -> many::Halt<'_> {
+        many::Halt {
+            cancel: self.cancel,
+            pause: self.pause,
         }
     }
 
@@ -488,14 +490,14 @@ impl Ctx<'_> {
 
 /// Clone if the drive can, else chunked `copy_file_range`, else read/write.
 /// Chunks let a cancel take effect mid-file.
-fn copy_data(src: &File, dst: &File, len: u64, ctx: &Ctx) -> io::Result<u64> {
+fn copy_data(src: &File, dst: &File, len: u64, halt: many::Halt) -> io::Result<u64> {
     if rfs::ioctl_ficlone(dst, src).is_ok() {
         return Ok(len);
     }
     let (mut total, mut kernel) = (0u64, true);
     let mut buf = Vec::new();
     loop {
-        ctx.check()?;
+        halt.check()?;
         if kernel {
             match rfs::copy_file_range(src, None, dst, None, 8 << 20) {
                 Ok(0) => return Ok(total),
@@ -519,7 +521,7 @@ fn copy_data(src: &File, dst: &File, len: u64, ctx: &Ctx) -> io::Result<u64> {
     }
 }
 
-fn copy_xattrs(src: &impl AsFd, dst: &impl AsFd, shown: &Path, ctx: &mut Ctx) {
+fn copy_xattrs(src: &impl AsFd, dst: &impl AsFd, shown: &Path, notes: &mut Vec<String>) {
     let mut list = vec![0u8; 65536];
     let Ok(n) = rfs::flistxattr(src, &mut list) else {
         return;
@@ -530,7 +532,7 @@ fn copy_xattrs(src: &impl AsFd, dst: &impl AsFd, shown: &Path, ctx: &mut Ctx) {
         let r = rfs::fgetxattr(src, &c, &mut val)
             .and_then(|l| rfs::fsetxattr(dst, &c, &val[..l], rfs::XattrFlags::empty()));
         if let Err(e) = r {
-            ctx.warnings.push(format!(
+            notes.push(format!(
                 "{}: could not keep attribute {}: {e}",
                 shown.display(),
                 String::from_utf8_lossy(name)
@@ -569,44 +571,45 @@ fn open_same(dir: &OwnedFd, name: &OsStr, st: &Stat, shown: &Path) -> io::Result
     Ok((File::from(s), now))
 }
 
-/// Writes a complete, synced copy of `src_dir/name` into the staging folder.
-/// Returns the staging entry (folder fd and name).
+/// Writes a complete, synced copy of a file or link to `to`, in the staging folder.
+/// Returns what is to be said about it.
 fn write_stage(
-    ctx: &mut Ctx,
-    src_dir: &OwnedFd,
-    name: &OsStr,
+    halt: many::Halt,
+    At { dir, name }: At,
     st: &Stat,
+    to: At,
     shown: &Path,
-) -> io::Result<(OwnedFd, OsString)> {
-    let (stage, entry) = ctx.stage_file()?;
+) -> io::Result<Vec<String>> {
+    let (stage, entry) = (to.dir, to.name);
+    let mut notes = vec![];
     let r = (|| -> io::Result<()> {
         if kind(st) == FileType::Symlink {
-            let target = rfs::readlinkat(src_dir, name, Vec::new())?;
-            return Ok(rfs::symlinkat(target.as_c_str(), &stage, &entry)?);
+            let target = rfs::readlinkat(dir, name, Vec::new())?;
+            return Ok(rfs::symlinkat(target.as_c_str(), stage, entry)?);
         }
-        let (s, now) = open_same(src_dir, name, st, shown)?;
+        let (s, now) = open_same(dir, name, st, shown)?;
         let d = rfs::openat(
-            &stage,
-            &entry,
+            stage,
+            entry,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
         )?;
         let d = File::from(d);
-        let copied = copy_data(&s, &d, now.st_size as u64, ctx)?;
+        let copied = copy_data(&s, &d, now.st_size as u64, halt)?;
         let after = rfs::fstat(&s)?;
         let touched = (after.st_mtime, after.st_mtime_nsec) != (now.st_mtime, now.st_mtime_nsec);
         if touched || copied != after.st_size as u64 || copied != rfs::fstat(&d)?.st_size as u64 {
             return Err(msg(format!("{} changed while copying", shown.display())));
         }
-        copy_xattrs(&s, &d, shown, ctx);
+        copy_xattrs(&s, &d, shown, &mut notes);
         rfs::fchmod(&d, Mode::from_raw_mode(now.st_mode & 0o7777))?;
         rfs::futimens(&d, &times(&now))?;
         d.sync_all()
     })();
     match r {
-        Ok(()) => Ok((stage, entry)),
+        Ok(()) => Ok(notes),
         Err(e) => {
-            let _ = rfs::unlinkat(&stage, &entry, AtFlags::empty());
+            let _ = rfs::unlinkat(stage, entry, AtFlags::empty());
             Err(e)
         }
     }
@@ -689,6 +692,8 @@ fn same_bytes(
 }
 
 /// Renames a finished staging entry into place, applying the policy if the name is taken.
+/// Inside a folder that is being copied (`depth` above 0) the new names are saved by the caller,
+/// all at once when the folder is done.
 fn settle(
     ctx: &mut Ctx,
     from: At,
@@ -701,7 +706,9 @@ fn settle(
     let r = loop {
         match rename_noreplace(from.dir, from.name, dst.dir, &target) {
             Ok(()) => {
-                sync(dst.dir);
+                if depth == 0 {
+                    sync(dst.dir);
+                }
                 return Ok(Some(target));
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match ctx.policy() {
@@ -735,19 +742,68 @@ fn place_file(
     shown: &Path,
     depth: u32,
 ) -> io::Result<Option<OsString>> {
-    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
-        ctx.skipped += 1;
-        return Ok(None);
+    if let Some(there) = nothing_to_do(ctx, src, st, dst) {
+        return Ok(there);
     }
-    if ctx.policy() == Policy::Merge && identical(src, st, dst) {
-        return Ok(Some(dst.name.to_owned()));
-    }
-    let (stage, entry) = write_stage(ctx, src.dir, src.name, st, shown)?;
+    let (stage, entry) = ctx.stage_file()?;
     let from = At {
         dir: &stage,
         name: &entry,
     };
+    let notes = write_stage(ctx.halt(), src, st, from, shown)?;
+    ctx.warnings.extend(notes);
     settle(ctx, from, dst, shown, depth)
+}
+
+/// Is a file not to be copied because of what is there? Then this is where it ended up.
+fn nothing_to_do(ctx: &mut Ctx, src: At, st: &Stat, dst: At) -> Option<Option<OsString>> {
+    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
+        ctx.skipped += 1;
+        return Some(None);
+    }
+    let same = ctx.policy() == Policy::Merge && identical(src, st, dst);
+    same.then(|| Some(dst.name.to_owned()))
+}
+
+/// A small file on its way: its name, how it looked, its entry in the staging folder.
+struct Small {
+    name: OsString,
+    st: Stat,
+    entry: OsString,
+}
+
+/// `place_file` for many small files of one folder.
+fn place_small(
+    ctx: &mut Ctx,
+    src: &OwnedFd,
+    dst: &OwnedFd,
+    shown: &Path,
+    depth: u32,
+    all: &mut Vec<Small>,
+) -> io::Result<()> {
+    if all.is_empty() {
+        return Ok(());
+    }
+    let (stage, halt) = (ctx.stage_file()?.0, ctx.halt());
+    let done = many::at_once(all, |_, f| {
+        halt.check()?;
+        let at = |dir, name| At { dir, name };
+        let (from, to) = (at(src, &f.name), at(&stage, &f.entry));
+        write_stage(halt, from, &f.st, to, &shown.join(&f.name))
+    });
+    for (f, notes) in all.drain(..).zip(done) {
+        ctx.warnings.extend(notes?);
+        let from = At {
+            dir: &stage,
+            name: &f.entry,
+        };
+        let to = At {
+            dir: dst,
+            name: &f.name,
+        };
+        settle(ctx, from, to, &shown.join(&f.name), depth)?;
+    }
+    Ok(())
 }
 
 fn place_dir(
@@ -786,7 +842,9 @@ fn place_dir(
     let filled = place_children(ctx, &src_fd, &dst_fd, shown, depth);
     ctx.staged = outer;
     filled?;
-    sync(&dst_fd);
+    if !ctx.staged {
+        sync(&dst_fd); // inside another new folder nobody sees it yet
+    }
     let from = At {
         dir: &stage,
         name: &entry,
@@ -795,7 +853,7 @@ fn place_dir(
     if done.is_some() {
         // Metadata last: a read-only folder can be neither filled nor moved.
         rfs::fchmod(&dst_fd, Mode::from_raw_mode(st.st_mode & 0o7777))?;
-        copy_xattrs(&src_fd, &dst_fd, shown, ctx);
+        copy_xattrs(&src_fd, &dst_fd, shown, &mut ctx.warnings);
         rfs::futimens(&dst_fd, &times(st))?;
         sync(&dst_fd);
     }
@@ -809,11 +867,24 @@ fn place_children(
     shown: &Path,
     depth: u32,
 ) -> io::Result<()> {
+    let mut small = vec![];
     for (n, _) in names_in(src)? {
         let (from, to) = (At { dir: src, name: &n }, At { dir: dst, name: &n });
-        place(ctx, from, to, &shown.join(&n), depth + 1)?;
+        let st = lstat(src, &n)?;
+        if kind(&st) != FileType::RegularFile || !many::is_small(st.st_size as u64) {
+            place(ctx, from, to, &shown.join(&n), depth + 1)?;
+            continue;
+        }
+        ctx.check()?;
+        if nothing_to_do(ctx, from, &st, to).is_none() {
+            let entry = ctx.stage_file()?.1;
+            small.push(Small { name: n, st, entry });
+        }
+        if small.len() == many::MOST {
+            place_small(ctx, src, dst, shown, depth + 1, &mut small)?;
+        }
     }
-    Ok(())
+    place_small(ctx, src, dst, shown, depth + 1, &mut small)
 }
 
 /// Moves one item: a rename when possible, else copy, verify, then delete.

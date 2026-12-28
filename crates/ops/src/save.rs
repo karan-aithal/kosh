@@ -92,7 +92,7 @@ fn swap(ctx: &mut Ctx, at: At, shown: &Path, old: &[u8], new: &[u8]) -> io::Resu
             Some(rustix::process::Gid::from_raw(before.st_gid)),
         )?;
     }
-    copy_xattrs(&from, &to, shown, ctx);
+    copy_xattrs(&from, &to, shown, &mut ctx.warnings);
     rfs::fchmod(&to, Mode::from_raw_mode(before.st_mode & 0o777))?;
     to.sync_all()?;
     let mine = version(&rfs::fstat(&to)?);

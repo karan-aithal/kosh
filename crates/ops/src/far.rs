@@ -206,25 +206,21 @@ fn down_one(
         not_regular(ctx, shown);
         return Ok(None);
     }
-    if ctx.policy() == Policy::Merge {
-        if a.kind() == Sort::Folder {
-            if lstat(dst.dir, dst.name).is_ok_and(|s| kind_is_dir(&s)) {
-                ctx.undoable = false;
-                let into = open_dir_at(dst.dir, dst.name)?;
-                if ctx.moving {
-                    apart(&into, files, from, ctx.cancel)?;
-                }
-                down_children(ctx, files, from, &into, shown, depth)?;
-                sync(&into);
-                return Ok(Some(dst.name.to_owned()));
-            }
-        } else if same(ctx, dst, files, from, a, shown)? {
-            return Ok(Some(dst.name.to_owned()));
+    if ctx.policy() == Policy::Merge
+        && a.kind() == Sort::Folder
+        && lstat(dst.dir, dst.name).is_ok_and(|s| kind_is_dir(&s))
+    {
+        ctx.undoable = false;
+        let into = open_dir_at(dst.dir, dst.name)?;
+        if ctx.moving {
+            apart(&into, files, from, ctx.cancel)?;
         }
+        down_children(ctx, files, from, &into, shown, depth)?;
+        sync(&into);
+        return Ok(Some(dst.name.to_owned()));
     }
-    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
-        ctx.skip(shown);
-        return Ok(None);
+    if let Some(there) = nothing_to_get(ctx, files, from, a, dst, shown)? {
+        return Ok(there);
     }
     let stage = ctx.stage_file()?.0;
     let entry = part::entry(shown);
@@ -248,7 +244,12 @@ fn down_one(
             let outer = std::mem::replace(&mut ctx.staged, true);
             let filled = down_children(ctx, files, from, &into, shown, depth);
             ctx.staged = outer;
-            filled.map(|()| into)
+            filled.map(|()| {
+                if !outer {
+                    sync(&into); // before it can be seen
+                }
+                into
+            })
         }
         Sort::Link => files.read_link(from, ctx.cancel).and_then(|to| {
             rfs::symlinkat(&*to, &stage, &entry)?;
@@ -275,6 +276,91 @@ fn down_one(
         sync(&made);
     }
     Ok(placed)
+}
+
+/// As `nothing_to_do`, with the source on a server.
+fn nothing_to_get(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &Path,
+    a: &Attrs,
+    dst: At,
+    shown: &Path,
+) -> io::Result<Option<Option<OsString>>> {
+    if ctx.policy() == Policy::Merge
+        && a.kind() != Sort::Folder
+        && same(ctx, dst, files, from, a, shown)?
+    {
+        return Ok(Some(Some(dst.name.to_owned())));
+    }
+    if ctx.policy() == Policy::Skip && present(dst.dir, dst.name) {
+        ctx.skip(shown);
+        return Ok(Some(None));
+    }
+    Ok(None)
+}
+
+/// `down` for many small files of one folder. Those that came before an error get their names all
+/// the same: if the connection was lost, the next try does not fetch them again.
+fn down_small(
+    ctx: &mut Ctx,
+    files: &Sftp,
+    from: &Path,
+    into: &OwnedFd,
+    shown: &Path,
+    depth: u32,
+    all: &mut Vec<(OsString, Attrs)>,
+) -> io::Result<()> {
+    if all.is_empty() {
+        return Ok(());
+    }
+    let stage = ctx.stage_file()?.0;
+    let entry = |n: &OsStr| part::entry(&shown.join(n));
+    if ctx.resumed {
+        for (n, _) in all.iter().filter(|(n, _)| present(&stage, &entry(n))) {
+            remove_at(&stage, &entry(n))?;
+        }
+    }
+    let (halt, moved) = (ctx.halt(), &ctx.bytes.moved);
+    ctx.starts(all.iter().map(|(_, a)| a.size).sum());
+    let done = many::at_once(all, |_, (n, a)| {
+        halt.check()?;
+        let how =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mode = Mode::from_raw_mode(a.mode.unwrap_or(0o644) & 0o777);
+        let to = File::from(rfs::openat(&stage, entry(n), how, mode)?);
+        files.fetch(&from.join(n), a, 0, halt.cancel, |at, data| {
+            halt.check()?;
+            to.write_all_at(data, at)?;
+            moved.fetch_add(data.len() as u64, Ordering::Relaxed);
+            Ok(())
+        })?;
+        finish(to, a).map(drop)
+    });
+    let mut failed = None;
+    for ((n, a), r) in all.drain(..).zip(done) {
+        if let Err(e) = r {
+            failed.get_or_insert(e);
+            continue;
+        }
+        let ready = At {
+            dir: &stage,
+            name: &entry(&n),
+        };
+        let to = At {
+            dir: into,
+            name: &n,
+        };
+        let placed = settle(ctx, ready, to, &shown.join(&n), depth)?;
+        if ctx.moving && placed.is_some() {
+            ctx.brought.push((from.join(&n), a));
+        }
+    }
+    if let Some(e) = failed {
+        sync(into);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// `down` for the item itself. A move then removes what was brought, and only that: what changed
@@ -448,6 +534,7 @@ fn down_children(
         true => tidy_near(into, &all)?,
         false => HashSet::new(),
     };
+    let mut small = vec![];
     for (n, a) in all {
         not_ours(&n, ctx.stage.as_ref().map(|s| &*s.1))?;
         if have.contains(&n) {
@@ -468,17 +555,26 @@ fn down_children(
             dir: into,
             name: &n,
         };
-        down(
-            ctx,
-            files,
-            &from.join(&n),
-            &a,
-            to,
-            &shown.join(&n),
-            depth + 1,
-        )?;
+        let (there, shown_n) = (from.join(&n), shown.join(&n));
+        if a.kind() != Sort::File
+            || !many::is_small(a.size)
+            || files.is_web()
+            || ctx.is_part(&shown_n)
+        {
+            down(ctx, files, &there, &a, to, &shown_n, depth + 1)?;
+            continue;
+        }
+        ctx.check()?;
+        match nothing_to_get(ctx, files, &there, &a, to, &shown_n)? {
+            None => small.push((n, a)),
+            Some(Some(_)) if ctx.moving => ctx.brought.push((there, a)),
+            Some(_) => {}
+        }
+        if small.len() == many::MOST {
+            down_small(ctx, files, from, into, shown, depth + 1, &mut small)?;
+        }
     }
-    Ok(())
+    down_small(ctx, files, from, into, shown, depth + 1, &mut small)
 }
 
 /// What an earlier try has already put into a folder of ours. It gets there only when it is
@@ -511,6 +607,8 @@ struct Yard<'a> {
     files: &'a Sftp,
     stage: PathBuf,
     made: bool,
+    /// More sessions for small files, once there are many.
+    more: Option<Vec<Sftp>>,
 }
 
 impl Yard<'_> {
@@ -741,8 +839,6 @@ fn up_one(
     yard.open(ctx.cancel)?;
     // In a folder that is itself still being filled, straight to its place: that saves two
     // answers of the server for each file. A name it takes for another one is an error.
-    // ponytail: one file after the other, each waits twice; several at once if small files
-    // to distant servers turn out too slow.
     let staged = ctx.staged;
     let entry = if staged {
         to
@@ -1083,8 +1179,26 @@ fn up_children(
     shown: &Path,
     have: &HashSet<OsString>,
 ) -> io::Result<()> {
+    let mut small = vec![];
     for (n, a) in from.names(ctx.cancel)? {
         not_ours(&n, yard.stage.file_name())?;
+        // ponytail: between two servers, over WebDAV and into a folder that is there it goes one
+        // after the other.
+        if let (Folder::Near(dir), true) = (from, ctx.staged && !yard.files.is_web()) {
+            let st = lstat(dir, &n)?;
+            if kind(&st) == FileType::RegularFile
+                && many::is_small(st.st_size as u64)
+                && !ctx.is_part(&shown.join(&n))
+            {
+                if !have.contains(&n) {
+                    small.push((n, st));
+                }
+                if small.len() == many::MOST {
+                    up_small(ctx, yard, dir, into, shown, &mut small)?;
+                }
+                continue;
+            }
+        }
         let src = match (from, a) {
             (Folder::Far(files, p), Some(a)) => Src::Far(files, p.join(&n), a),
             (Folder::Near(dir), _) => Src::Near(At { dir, name: &n }),
@@ -1096,7 +1210,69 @@ fn up_children(
             ctx.brought.push((p, a));
         }
     }
-    Ok(())
+    match from {
+        Folder::Near(dir) => up_small(ctx, yard, dir, into, shown, &mut small),
+        Folder::Far(..) => Ok(()),
+    }
+}
+
+/// `up` for many small files of a folder here, into a folder that is still being filled.
+fn up_small(
+    ctx: &mut Ctx,
+    yard: &mut Yard,
+    dir: &OwnedFd,
+    into: &Path,
+    shown: &Path,
+    all: &mut Vec<(OsString, Stat)>,
+) -> io::Result<()> {
+    if all.is_empty() {
+        return Ok(());
+    }
+    if all.len() > 8 && yard.more.is_none() {
+        yard.more = Some(many::sessions(yard.files));
+    }
+    let more = yard.more.as_deref().unwrap_or_default();
+    let (halt, moved) = (ctx.halt(), &ctx.bytes.moved);
+    ctx.starts(all.iter().map(|(_, st)| st.st_size as u64).sum());
+    let done = many::at_once(all, |k, (n, st)| {
+        halt.check()?;
+        let shown = shown.join(n);
+        let (from, now) = open_same(dir, n, st, &shown)?;
+        let files = match more {
+            [] => yard.files,
+            more => &more[k % more.len()],
+        };
+        let timed =
+            files.send_small(&into.join(n), &near_attrs(&now), halt.cancel, |at, buf| {
+                halt.check()?;
+                give(&from, at, buf, &shown).map_err(|e| halt.check().err().unwrap_or(e))?;
+                moved.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                Ok(())
+            })?;
+        let after = rfs::fstat(&from)?;
+        let looks = |s: &Stat| (s.st_size, s.st_mtime, s.st_mtime_nsec);
+        match looks(&after) == looks(&now) && looks(&now) == looks(st) {
+            true => Ok(timed),
+            false => Err(changed(&shown)),
+        }
+    });
+    let mut failed = None;
+    for ((n, _), r) in all.drain(..).zip(done) {
+        match r {
+            Ok(true) => {}
+            Ok(false) => ctx.untimed.push(shown.join(n)),
+            Err(e) => drop(failed.get_or_insert(e)),
+        }
+    }
+    let Some(e) = failed else { return Ok(()) };
+    if !part::lost(&e) {
+        // Our folder is removed next, over the first session. The others may still be busy with
+        // the last requests, so an answer is waited for.
+        for m in more {
+            let _ = m.real(Path::new("."), &AtomicBool::new(false));
+        }
+    }
+    Err(e)
 }
 
 // ---- permissions -----------------------------------------------------------
@@ -1439,6 +1615,7 @@ impl Ops {
             files: &files,
             stage: into.join(&stage),
             made: false,
+            more: None,
         };
         if let Some((left, old)) = found {
             // A new name, because the server may still be busy with the last requests of the lost

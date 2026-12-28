@@ -24,6 +24,8 @@ const SAVE_AFTER: Duration = Duration::from_secs(3);
 
 /// To open a file for writing.
 const WRITE: u32 = 0x02;
+/// Create, and only if there is none.
+const NEW: u32 = WRITE | 0x08 | 0x20;
 
 const FSYNC: &[u8] = b"fsync@openssh.com";
 const REPLACE: &[u8] = b"posix-rename@openssh.com";
@@ -308,9 +310,20 @@ impl Sftp {
         give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
         saved: impl FnMut(u64),
     ) -> io::Result<bool> {
-        const NEW: u32 = WRITE | 0x08 | 0x20; // create, and only if there is none
         let how = if start == 0 { NEW } else { WRITE };
-        self.write(path, like, start, how, stop, give, saved)
+        self.write(path, like, start, how, false, stop, give, saved)
+    }
+
+    /// As `send`, for a small file that may be sent beside others. It gets its time only after the
+    /// server has said that it is saved. So if the connection is lost, the time tells which are.
+    pub fn send_small(
+        &self,
+        path: &Path,
+        like: &Attrs,
+        stop: &AtomicBool,
+        give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        self.write(path, like, 0, NEW, true, stop, give, |_| ())
     }
 
     /// As `send`, into a file that is there. It keeps its owner and permissions, but until this
@@ -323,7 +336,7 @@ impl Sftp {
         give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
     ) -> io::Result<bool> {
         const EMPTY: u32 = 0x10;
-        self.write(path, like, 0, WRITE | EMPTY, stop, give, |_| ())
+        self.write(path, like, 0, WRITE | EMPTY, false, stop, give, |_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -333,6 +346,7 @@ impl Sftp {
         like: &Attrs,
         start: u64,
         how: u32,
+        time_last: bool,
         stop: &AtomicBool,
         mut give: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
         mut tell: impl FnMut(u64),
@@ -389,6 +403,9 @@ impl Sftp {
             }
             if self.has(FSYNC) {
                 asked.push_back((self.ask(kind::EXTENDED, &[FSYNC, handle])?, None));
+            }
+            if time_last {
+                asked.drain(..).try_for_each(|a| check(&a))?;
             }
             let what = Body::default().text(handle).u32(8).u32(t).u32(t);
             let timed = self.ask_with(kind::FSETSTAT, what)?;

@@ -423,6 +423,11 @@ impl Sftp {
         Ok(s)
     }
 
+    /// One more session with the same server.
+    pub fn another(&self) -> io::Result<Sftp> {
+        Sftp::begin(self.start.clone())
+    }
+
     fn ask(&self, kind: u8, texts: &[&[u8]]) -> io::Result<Receiver<Answer>> {
         self.ask_with(kind, texts.iter().fold(Body::default(), |b, t| b.text(t)))
     }
