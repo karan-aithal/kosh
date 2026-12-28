@@ -12,6 +12,9 @@
 //! and then remove the old one. `linkat` has the same two properties, and a crash
 //! in between leaves one file with two names, never a lost file.
 //!
+//! The system and installed programs are left alone: `scan` never lists them, a category can't
+//! be in them, and `go` refuses them by name once more.
+//!
 //! There is deliberately no copy-and-delete fallback and no plain `rename`.
 mod cats;
 mod drives;
@@ -291,6 +294,7 @@ impl Drive {
 
     /// Moves one file. The caller has written it into a journal before.
     pub fn go(&self, m: &Move) -> io::Result<()> {
+        self.allowed(m)?;
         self.rename(m, false)
     }
 

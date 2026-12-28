@@ -245,3 +245,111 @@ fn folders_that_are_offered() {
     let offered = names(f.offers(&home, &usual).unwrap());
     assert_eq!(offered, ["me/Downloads", "me/Pictures"]);
 }
+
+#[test]
+fn never_the_system_or_installed_programs() {
+    let t = Tmp::new("installed");
+    // Each is a program or the system. The note in it, and the one further down, stay too.
+    let programs = "setup/unins000.exe game/Game.EXE+game.ini game2/a.exe+data.pak old/x.DLL \
+        lin/libx.so.1.2 lin2/plug.so tree/bin/x+lib/y env/pyvenv.cfg conda/conda-meta/x img/AppRun \
+        Windows.old/x $WinREAgent/x PerfLogs/x Riot~Games/x System32/x drive_c/x \
+        tool/Tool.exe+assets/a.png mc/server.properties mc2/paper.jar PS/PS3_GAME/x src/LICENSE \
+        ext/manifest.json";
+    let mut tops = vec![];
+    for p in programs.split_whitespace() {
+        let p = p.replace('~', " ");
+        let (top, all) = p.split_once('/').unwrap();
+        for f in all.split('+').chain(["note.txt", "in/deep/note.txt"]) {
+            t.file(&format!("ok/{top}/{f}"), 9999);
+        }
+        tops.push(format!("ok/{top}"));
+    }
+    t.files("ok/a.txt ok/sets/setup.exe ok/sets/readme.txt");
+    // Of a copy of a phone only what the apps keep.
+    t.files("phone/Android/data/app/a.jpg phone/Android/obb/x phone/Android/media/b.jpg");
+    let s = t.scan("phone", true, None).unwrap();
+    assert_eq!(groups(&s), ["phone/Android/media/b.jpg"]);
+    assert!(t.scan("phone/Android/data/app", true, None).is_err());
+    let s = t.scan("ok", true, None).unwrap();
+    let mine = ["ok/a.txt", "ok/sets/readme.txt", "ok/sets/setup.exe"];
+    assert_eq!(groups(&s), mine);
+    tops.sort();
+    let left: Vec<_> = why(&s).into_iter().map(|w| w.0).collect();
+    assert_eq!(left, tops);
+    // Chosen by hand, at the program or far below it.
+    for top in &tops {
+        for p in [top.clone(), format!("{top}/in/deep")] {
+            let e = t.scan(&p, true, None).unwrap_err();
+            assert_eq!(e, format!("{top} belongs to a program or a library"));
+        }
+    }
+
+    // Parts that lie about in Downloads stay, and the rest of Downloads is still sorted.
+    t.files("Downloads/a.pdf Downloads/x.dll Downloads/x.exe Downloads/driver.sys");
+    t.files("Downloads/desktop.ini Downloads/Thumbs.db Downloads/app.desktop Downloads/app.lnk");
+    t.files("Downloads/NTUSER.DAT{1}.x Downloads/lib.so.6 Downloads/a.sorted.txt");
+    let s = t.scan("Downloads", true, None).unwrap();
+    assert_eq!(groups(&s), ["Downloads/a.pdf", "Downloads/a.sorted.txt"]);
+    assert_eq!(s.skipped.len(), 9);
+}
+
+#[test]
+fn never_a_file_that_is_set_up_to_run() {
+    // Drives for Windows show every file as one that can be run.
+    const LINUX: [u64; 4] = [0xef53, 0x0102_1994, 0x9123_683e, 0x5846_5342];
+    let t = Tmp::new("run");
+    if !LINUX.contains(&(rustix::fs::statfs(&t.0).unwrap().f_type as u64)) {
+        return;
+    }
+    t.files(
+        "D/new.AppImage D/used.AppImage D/tool D/plain D/a.pdf D/unpacked/tool D/unpacked/a.txt",
+    );
+    for f in ["used.AppImage", "tool", "a.pdf", "unpacked/tool"] {
+        let p = t.0.join("D").join(f);
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let s = t.scan("D", true, None).unwrap();
+    assert_eq!(groups(&s), ["D/a.pdf", "D/new.AppImage", "D/plain"]);
+    let left = ["D/tool", "D/unpacked", "D/used.AppImage"];
+    assert_eq!(why(&s), left.map(|p| (p.to_string(), Why::Library)));
+}
+
+#[test]
+fn a_drive_with_a_system_on_it() {
+    for (name, system, mine) in [
+        (
+            "win",
+            "Windows/x Boot/x Intel/x pagefile.sys bootmgr loose.txt",
+            "Users/me/a.txt",
+        ),
+        (
+            "lin",
+            "etc/x usr/x opt/x var/x root/x bin/x lib/x swapfile",
+            "home/me/a.txt",
+        ),
+    ] {
+        let t = Tmp::new(name);
+        t.files(system);
+        t.files(mine);
+        t.files("Users/me/ntuser.ini");
+        assert_eq!(groups(&t.scan("", true, None).unwrap()), [mine], "{name}");
+        let own = Path::new(mine).parent().unwrap().to_str().unwrap();
+        assert_eq!(groups(&t.scan(own, true, None).unwrap()), [mine]);
+        let f = Found {
+            path: t.0.clone(),
+            uuid: "1".into(),
+            kind: Kind::Ext4,
+            system_name: "ext4".into(),
+        };
+        let offers = f.offers(Path::new("/none"), &[]).unwrap();
+        for s in system.split(' ').filter_map(|s| s.split_once('/')) {
+            assert!(t.scan(s.0, true, None).is_err(), "{s:?}");
+            assert!(!offers.contains(&s.0.into()), "{s:?}");
+        }
+    }
+    // Without a system next to them these are ordinary names.
+    let t = Tmp::new("plain");
+    t.files("Intel/a.txt opt/b.txt loose.txt");
+    let s = t.scan("", true, None).unwrap();
+    assert_eq!(groups(&s), ["Intel/a.txt", "loose.txt", "opt/b.txt"]);
+}

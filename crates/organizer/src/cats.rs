@@ -80,7 +80,7 @@ impl Takes {
 
     /// What a folder is for, by its name.
     #[rustfmt::skip]
-    fn of(folder: &OsStr) -> Option<Takes> {
+    pub(crate) fn of(folder: &OsStr) -> Option<Takes> {
         let name = folder.to_str()?.to_lowercase();
         Some(match &name[..] {
             "documents" | "docs" | "my documents" => Takes::Documents,
@@ -280,14 +280,11 @@ impl Drive {
     /// Whether files may be sorted into this folder that is there.
     fn may_hold(&self, folder: &Path) -> Result<(), &'static str> {
         plain(folder).map_err(|_| "is no folder on this drive")?;
-        if folder.file_name().is_some_and(scan::is_library) {
-            return Err(scan::Why::Library.text());
-        }
         // Not for a file, a link, or another drive.
         let names = self
             .names(folder)
             .map_err(|_| "is no folder on this drive")?;
-        match scan::owner_of(&names) {
+        match scan::owner_of(&names).or_else(|| self.installed(folder, &names, None)) {
             Some(why) => Err(why.text()),
             None => Ok(()),
         }

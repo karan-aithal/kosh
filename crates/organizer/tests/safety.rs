@@ -177,3 +177,29 @@ fn refuses_other_drive() {
     assert!(Drive::open(&base).unwrap().go(&m).is_err());
     assert!(base.join("a").exists() && !base.join("other/D").exists());
 }
+
+/// The last check, for a plan that did not come from a scan.
+#[test]
+fn refuses_the_system_and_programs_even_if_planned() {
+    let t = Tmp::new("programs");
+    for f in ["Program Files/a.txt", "D/x.dll", "D/a.txt", "D/b.txt"] {
+        let p = t.0.join(f);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "x").unwrap();
+    }
+    let d = Drive::open(&t.0).unwrap();
+    for (from, to) in [
+        ("Program Files/a.txt", "Out"),
+        ("D/x.dll", "Out"),
+        ("D/a.txt", "Program Files"),
+        ("D/a.txt", "Out/node_modules"),
+    ] {
+        let mark = plan(&t, from, "Out").unwrap().mark();
+        let to = Path::new(to).join("new");
+        let m = Move::from_mark(from.into(), to.clone(), &mark).unwrap();
+        assert!(d.go(&m).is_err(), "{from} to {to:?}");
+        assert!(!t.0.join(to).exists());
+        assert!(t.0.join(from).exists());
+    }
+    d.go(&plan(&t, "D/b.txt", "Out").unwrap()).unwrap();
+}

@@ -55,6 +55,8 @@ impl Drive {
                 Ok(names) => {
                     if at == folder {
                         new.there = names.iter().map(|n| self.compared(&n.0)).collect();
+                        let why = self.installed(at, &names, None);
+                        new.problem = why.map(|w| w.text().into());
                     }
                     if !self.may_change(at) {
                         new.problem = Some(Why::NoPermission.text().into());
@@ -67,6 +69,9 @@ impl Drive {
                     break;
                 }
             }
+        }
+        if let Some(why) = folder.ancestors().find_map(|p| self.named(p)) {
+            new.problem = Some(why.text().into());
         }
         if let Some(p) = &mut new.problem {
             *p = format!("can't go there: the folder {p}");

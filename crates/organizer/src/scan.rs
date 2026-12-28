@@ -1,5 +1,5 @@
 //! Finds the files that may be proposed for sorting. Reads folders only, never a file.
-use crate::{plain, Drive};
+use crate::{plain, Drive, Move};
 use rustix::{
     fs::{self, Access, AtFlags, FileType},
     process::getuid,
@@ -20,6 +20,7 @@ const SETTLED: i64 = 120;
 pub enum Why {
     Project,
     Library,
+    System,
     NoPermission,
     OtherOwner,
     Unfinished,
@@ -38,6 +39,7 @@ impl Why {
         match self {
             Why::Project => "belongs to a project",
             Why::Library => "belongs to a program or a library",
+            Why::System => "belongs to the system",
             Why::NoPermission => "can't be changed by you",
             Why::OtherOwner => "belongs to someone else",
             Why::Unfinished => "is not finished downloading",
@@ -85,18 +87,126 @@ pub(crate) fn is_hidden(name: &OsStr) -> bool {
 #[rustfmt::skip]
 pub(crate) fn is_library(name: &OsStr) -> bool {
     const NAMES: &[&str] = &[
-        "$recycle.bin", "appdata", "applications", "calibre library", "epic games", "gog games",
-        "lost+found", "maildir", "node_modules", "program files", "program files (x86)",
-        "programdata", "recovery", "snap", "steam", "steamapps", "steamlibrary",
-        "system volume information", "thunderbird", "virtualbox vms", "vmware", "windows",
-        "xboxgames",
+        "appdata", "applications", "battle.net", "calibre library", "dist-packages", "drive_c",
+        "ea games", "efi", "epic games", "game", "games", "gog games", "lost+found", "maildir", "msocache",
+        "node_modules", "origin games", "perflogs", "program files", "program files (arm)",
+        "program files (x86)", "programdata", "recovery", "riot games", "site-packages", "snap",
+        "steam", "steamapps", "steamlibrary", "system volume information", "system32", "syswow64",
+        "thunderbird", "ubisoft", "virtualbox vms", "vmware", "windows", "windows.old",
+        "windowsapps", "winsxs", "xboxgames",
     ];
     const ENDS: &[&str] = &[
         ".app", ".aplibrary", ".lrdata", ".lrlibrary", ".mbox", ".photoslibrary", ".utm",
         ".vmwarevm",
     ];
     let name = name.as_bytes().to_ascii_lowercase();
-    NAMES.iter().any(|n| n.as_bytes() == name) || ENDS.iter().any(|e| name.ends_with(e.as_bytes()))
+    // `$Recycle.Bin`, `$WinREAgent` and others that Windows makes.
+    name.starts_with(b"$")
+        || NAMES.iter().any(|n| n.as_bytes() == name)
+        || ENDS.iter().any(|e| name.ends_with(e.as_bytes()))
+}
+
+/// Single files of the system or of an installed program, wherever they are.
+#[rustfmt::skip]
+pub(crate) fn is_part(name: &OsStr) -> bool {
+    const NAMES: &[&str] = &[
+        "autorun.inf", "boot.ini", "bootmgr", "bootnxt", "desktop.ini", "iconcache.db",
+        "ntdetect.com", "ntldr", "ntuser.ini", "thumbs.db",
+    ];
+    const ENDS: &[&str] = &[
+        "cpl", "desktop", "dll", "drv", "efi", "jar", "lnk", "mui", "ocx", "so", "sys",
+    ];
+    let name = name.as_bytes().to_ascii_lowercase();
+    let end = parts(&name).1;
+    NAMES.iter().any(|n| n.as_bytes() == name)
+        || ENDS.iter().any(|e| e.as_bytes() == end)
+        || name.starts_with(b"ntuser.dat")
+        || is_shared(&name)
+}
+
+/// `libx.so` and `libx.so.1.2`. The name is in small letters.
+fn is_shared(name: &[u8]) -> bool {
+    let (mut stem, mut end) = parts(name);
+    while is_number(&end) {
+        (stem, end) = parts(stem);
+    }
+    end == b"so"
+}
+
+/// Folders at the top of a drive that belong to the system on it. None if there is no system.
+#[rustfmt::skip]
+fn system_folders(top: &Names) -> &'static [&'static str] {
+    let has = |name: &str| top.iter().any(|n| n.0.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
+    if has("etc") && has("usr") {
+        return &[
+            "bin", "boot", "cdrom", "dev", "etc", "lib", "lib32", "lib64", "libx32", "opt", "proc",
+            "root", "run", "sbin", "srv", "sys", "tmp", "usr", "var",
+        ];
+    }
+    if has("windows") {
+        return &["amd", "boot", "drivers", "inetpub", "intel", "nvidia"];
+    }
+    &[]
+}
+
+/// Whether a program is installed or unpacked in a folder with these names.
+fn is_program(names: &Names) -> bool {
+    let all: HashSet<_> = names
+        .iter()
+        .map(|n| n.0.as_bytes().to_ascii_lowercase())
+        .collect();
+    let has = |list: &[&str]| list.iter().any(|n| all.contains(n.as_bytes()));
+    has(&[
+        "unins000.exe",
+        "uninst.exe",
+        "uninstall.exe",
+        "apprun",
+        "pyvenv.cfg",
+        "conda-meta",
+    ]) || has(&["bin"]) && has(&["include", "lib", "lib64", "libexec", "sbin", "share"])
+}
+
+/// Weaker signs of the same, and of games, servers and the source of programs. In Downloads these
+/// may lie about.
+#[rustfmt::skip]
+fn has_parts(names: &Names) -> bool {
+    const NAMES: &[&str] = &[
+        "androidmanifest.xml", "build.gradle", "build.gradle.kts", "copying", "eboot.bin",
+        "extension.js", "level.dat", "licence", "licence.txt", "license", "license.md",
+        "license.txt", "manifest.json", "param.sfo", "pkg-info", "pom.xml", "ps3_disc.sfb",
+        "ps3_game", "server.properties", "setup.cfg", "setup.py",
+    ];
+    const ENDS: &[&str] = &[
+        "adm", "adml", "admx", "csproj", "dll", "jar", "nupkg", "nuspec", "uproject", "vcxproj",
+        "xpr",
+    ];
+    const BESIDE: &[&str] = &["bin", "cfg", "config", "dat", "ini", "manifest", "pak", "pdb"];
+    let is = |list: &[&str], n: &[u8]| list.iter().any(|l| l.as_bytes() == n);
+    // A program with folders of its own. Installers mostly lie side by side.
+    let mut beside = names.iter().any(|n| n.1.is_dir() && !is_hidden(&n.0));
+    let mut runs = false;
+    for (name, _) in names {
+        let name = name.as_bytes().to_ascii_lowercase();
+        let end = parts(&name).1;
+        if is(NAMES, &name) || is(ENDS, &end) || is_shared(&name) {
+            return true;
+        }
+        runs |= end == b"exe";
+        beside |= is(BESIDE, &end) && name != b"desktop.ini";
+    }
+    runs && beside
+}
+
+/// Folders where people collect files of all kinds.
+fn collects(folder: &Path, home: Option<&Path>) -> bool {
+    let Some(name) = folder.file_name() else {
+        return true;
+    };
+    let usual = |n: &str| name.as_bytes().eq_ignore_ascii_case(n.as_bytes());
+    home.is_some_and(|h| folder == h || folder.parent() == Some(h))
+        || usual("downloads")
+        || usual("desktop")
+        || crate::cats::Takes::of(name).is_some()
 }
 
 pub(crate) type Names = Vec<(OsString, FileType)>;
@@ -224,6 +334,53 @@ impl Drive {
         Ok(all)
     }
 
+    /// Why nothing goes into or out of this folder, by its name and place.
+    pub(crate) fn named(&self, folder: &Path) -> Option<Why> {
+        let name = folder.file_name()?;
+        if is_library(name) {
+            return Some(Why::Library);
+        }
+        if let Some(above) = folder.parent().filter(|p| !p.as_os_str().is_empty()) {
+            // What apps keep on a phone, in a copy of it.
+            let is = |n: &OsStr, l: &str| n.as_bytes().eq_ignore_ascii_case(l.as_bytes());
+            let phone = above.file_name().is_some_and(|n| is(n, "android"));
+            let app = phone && (is(name, "data") || is(name, "obb"));
+            return app.then_some(Why::Library);
+        }
+        let top = self.names(Path::new("")).unwrap_or_default();
+        let is = |s: &&str| name.as_bytes().eq_ignore_ascii_case(s.as_bytes());
+        system_folders(&top).iter().any(is).then_some(Why::System)
+    }
+
+    /// The same, and by what is in it.
+    pub(crate) fn installed(
+        &self,
+        folder: &Path,
+        names: &Names,
+        home: Option<&Path>,
+    ) -> Option<Why> {
+        // The top of a drive with a system has `bin` and `lib` too. See `system_folders`.
+        let top = folder.as_os_str().is_empty() && !system_folders(names).is_empty();
+        let own = home == Some(folder);
+        let is = !top && !own && is_program(names) || !collects(folder, home) && has_parts(names);
+        self.named(folder).or(is.then_some(Why::Library))
+    }
+
+    /// The last check before a move, whoever planned it. By names only.
+    pub(crate) fn allowed(&self, m: &Move) -> io::Result<()> {
+        let no =
+            |p: &Path, why: Why| Err(io::Error::other(format!("{} {}", p.display(), why.text())));
+        if m.from.file_name().is_some_and(is_part) {
+            return no(&m.from, Why::Library);
+        }
+        for p in m.from.ancestors().skip(1).chain(m.to.ancestors().skip(1)) {
+            if let Some(why) = self.named(p) {
+                return no(p, why);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn may_change(&self, dir: &Path) -> bool {
         let both = Access::WRITE_OK | Access::EXEC_OK;
         let may = |d| fs::accessat(d, ".", both, AtFlags::EACCESS).is_ok();
@@ -248,9 +405,6 @@ impl Drive {
             if p.file_name().is_some_and(is_hidden) {
                 return refuse(p, "is hidden");
             }
-            if p.file_name().is_some_and(is_library) {
-                return refuse(p, Why::Library.text());
-            }
             let names = match self.names(p) {
                 Err(e) if p == folder => return Err(e),
                 // One above that can't be read says nothing about this one.
@@ -258,6 +412,9 @@ impl Drive {
             };
             let home = p != folder && how.home == Some(p);
             if let Some(why) = owner_of(&names).filter(|_| !home) {
+                return refuse(p, why.text());
+            }
+            if let Some(why) = self.installed(p, &names, how.home) {
                 return refuse(p, why.text());
             }
         }
@@ -294,8 +451,7 @@ impl Drive {
             if let Some(why) = owner_of(&names) {
                 return Err(why);
             }
-            // A program that was only unpacked. In Downloads itself one may lie about.
-            if names.iter().any(|n| parts(n.0.as_bytes()).1 == b"dll") {
+            if is_program(&names) || has_parts(&names) {
                 return Err(Why::Library);
             }
             if !self.may_change(dir) {
@@ -308,6 +464,9 @@ impl Drive {
             let is = |e: &&str| there.contains(&[stem, e.as_bytes()].concat()[..]);
             ends.iter().any(is)
         };
+        let system = dir.as_os_str().is_empty() && !system_folders(&names).is_empty();
+        let dll = names.iter().any(|n| parts(n.0.as_bytes()).1 == b"dll");
+        let before = found.skipped.len();
         let (mut files, mut folders) = (vec![], vec![]);
         for name in names.iter().map(|n| &n.0).filter(|n| !is_hidden(n)) {
             let path = dir.join(name);
@@ -319,10 +478,10 @@ impl Drive {
             match FileType::from_raw_mode(st.st_mode) {
                 FileType::RegularFile => {}
                 FileType::Directory if how.inside => {
-                    match is_library(name) {
-                        true => found.skipped.push((path, Why::Library)),
+                    match self.named(&path) {
+                        Some(why) => found.skipped.push((path, why)),
                         // Another drive mounted here ends as "could not be read".
-                        false => folders.push(path),
+                        None => folders.push(path),
                     }
                     continue;
                 }
@@ -332,7 +491,19 @@ impl Drive {
             let (stem, end) = parts(b);
             let page = matches!(&end[..], b"html" | b"htm" | b"xhtml");
             let part = matches!(&end[..], b"part" | b"crdownload" | b"download" | b"tmp");
-            let why = if st.st_uid != getuid().as_raw() {
+            // Drives for Windows show every file as one that can be run.
+            let runs = !self.windows && st.st_mode & 0o111 != 0;
+            let runs = runs && matches!(&end[..], b"" | b"appimage");
+            if runs && below && end.is_empty() {
+                // All of this folder is a program, and what was found in it goes with it.
+                found.skipped.truncate(before);
+                return Err(Why::Library);
+            }
+            let why = if system {
+                Some(Why::System)
+            } else if runs || is_part(name) || dll && end == b"exe" {
+                Some(Why::Library)
+            } else if st.st_uid != getuid().as_raw() {
                 Some(Why::OtherOwner)
             } else if part || beside(b, &[".part", ".crdownload"]) {
                 // Firefox puts an empty file beside the one it is loading.

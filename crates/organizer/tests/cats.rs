@@ -74,6 +74,7 @@ fn folders_that_are_there() {
 fn typed_by_the_user() {
     let t = Tmp::new("typed");
     t.files("me/Documents/a me/code/Cargo.toml me/file me/Steam/x");
+    t.files("me/tool/unins000.exe me/game/a.dll");
     symlink("Documents", t.0.join("me/link")).unwrap();
     let d = Drive::open(&t.0).unwrap();
     let ok = |typed: &str| {
@@ -93,6 +94,8 @@ fn typed_by_the_user() {
         ("code", "belongs to a project"),
         ("code/docs", "belongs to a project"),
         ("steam", "a program or a library"),
+        ("tool", "a program or a library"),
+        ("game/saves", "a program or a library"),
         ("New/node_modules", "programs use"),
         ("file", "is no folder"),
         ("link", "is no folder"),
@@ -105,7 +108,7 @@ fn typed_by_the_user() {
     }
     assert_eq!(
         fs::read_dir(t.0.join("me")).unwrap().count(),
-        5,
+        7,
         "nothing is made"
     );
     // What Windows can't open is refused, except on drives that only Linux reads: ext4, tmpfs,

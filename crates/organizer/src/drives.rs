@@ -61,7 +61,7 @@ fn read(table: &[u8], uuid: impl Fn(&Path) -> Option<String>) -> Vec<Found> {
         all.retain(|(_, f): &(_, Found)| f.path != path);
         let is_ro = |o: &[u8]| o.split(|b| *b == b',').any(|o| o == b"ro");
         let part_of_it = *root != b"/" && *kind != b"btrfs";
-        if is_ro(how) || is_ro(more) || part_of_it || path.starts_with("/boot") || !known(kind) {
+        if is_ro(how) || is_ro(more) || part_of_it || of_system(&path) || !known(kind) {
             continue;
         }
         let Some(uuid) = uuid(&plain_text(source)) else {
@@ -90,6 +90,12 @@ fn read(table: &[u8], uuid: impl Fn(&Path) -> Option<String>) -> Vec<Found> {
     let mut all: Vec<_> = all.into_iter().map(|(_, f)| f).collect();
     all.sort_by(|a, b| a.path.cmp(&b.path));
     all
+}
+
+/// Parts of the system can have a drive of their own.
+fn of_system(path: &Path) -> bool {
+    let all = "/boot /etc /opt /root /usr /var".split(' ');
+    all.into_iter().any(|p| path.starts_with(p))
 }
 
 /// Drives of this computer. Everything else is a network, a pretended drive, or not known.
@@ -142,9 +148,10 @@ impl Found {
             }
         } else {
             all.push(PathBuf::new());
+            let drive = crate::Drive::open(&self.path)?;
             for e in fs::read_dir(&self.path)?.flatten() {
                 let name = e.file_name();
-                let hidden = crate::scan::is_hidden(&name) || crate::scan::is_library(&name);
+                let hidden = crate::scan::is_hidden(&name) || drive.named(name.as_ref()).is_some();
                 if !hidden && e.file_type().is_ok_and(|t| t.is_dir()) {
                     all.push(name.into());
                 }
@@ -165,6 +172,8 @@ fn from_the_table_of_mounts() {
 189 30 259:4 / /mnt/home-again rw - ext4 /dev/a4 rw
 190 30 259:4 /me/w /srv/w rw - ext4 /dev/a4 rw
 191 30 259:6 / /boot/efi rw - vfat /dev/a6 rw,fmask=0077
+192 30 259:7 / /var rw - ext4 /dev/a7 rw
+193 30 259:8 / /opt/games rw - ext4 /dev/a8 rw
 200 30 8:1 / /media/me/My\040Pass\134port rw - fuseblk /dev/b1 rw,user_id=0
 201 30 8:2 / /media/me/stick rw,nosuid - vfat /dev/b2 rw
 202 30 8:3 / /media/me/locked ro,nosuid - ext4 /dev/b3 rw
