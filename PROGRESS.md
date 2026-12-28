@@ -1298,3 +1298,7 @@ A command called `kosh` could clash with one of the two shells on a computer tha
 - The entry does not offer the program for folders yet. That is P7-04.
 
 Tried in a sandbox with a made-up home: the script installs, replaces the old entry and removes everything again; the window has the new ID and hands the new icon to the desktop. The 43 tests of the crate `app` pass. Not tested: a real GNOME dock, Wayland.
+
+## Withdrawn library, 2026-12-28
+
+`field-offset` 0.3.7, used by `gtk4`, was withdrawn by its authors: `apply_mut` allowed use after free. Neither `gtk4` nor Kosh calls it. Now 0.3.8, one day old: the owner allowed an exception from the 14 days for this one. Compared with 0.3.7, one line of working code changed. All 104 test programs pass.
