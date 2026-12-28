@@ -24,8 +24,8 @@ docker run --rm \
         curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
             sh -s -- -q -y --profile minimal --default-toolchain $RUSTUP_TOOLCHAIN
         . "$HOME/.cargo/env"
-        cp -r /given /build
-        cd /build
+        cp -r /given /kosh-source
+        cd /kosh-source
         packaging/pack.sh /out
         lintian --allow-root --fail-on error --info /out/kosh_*.deb
         chown "$OWNER" /out/kosh_*.deb
