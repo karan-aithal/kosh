@@ -1318,7 +1318,7 @@ Tried in a sandbox with the installed version from before: beside it nothing mov
 - `packaging/build-deb.sh` builds from the last commit in a container with a clean Ubuntu 22.04 (about 3 minutes), with a fixed version of Rust. `packaging/pack.sh` does the work and refuses any other system. It stops if a program needs a newer glibc than 2.35 or holds names of folders of the computer it was built on.
 - `lintian` has nothing to say. The newest symbol is GLIBC_2.35. About 10 MB, 31 MB when installed.
 - Contact in the package: "The Kosh developers" with GitHub's no-reply address (owner's choice). Nobody reads mail sent there; problems go to the page of the repository.
-- `bubblewrap` is required, because without it nothing is read safely. `openssh-client`, `glib-networking`, `gvfs`, `curl`, a keyring and `ffmpeg` are recommended, `restic` and `openssh-sftp-server` suggested.
+- `bubblewrap` is required, because without it nothing is read safely, and `librsvg2-common`, because without it the window has no icons (seen on the bare system, not found by any tool). `openssh-client`, `glib-networking`, `gvfs`, `curl`, a keyring and `ffmpeg` are recommended, `restic` and `openssh-sftp-server` suggested.
 - The licences of everything built in are in `licences.gz`. **Nine libraries have no licence text in their packages** (`adobe-cmap-parser`, `alloc-stdlib`, `libsecret`, `libsecret-sys`, `lofty`, `lofty_attr`, `ogg_pager`, `pdf-extract`, `type1-encoding-parser`): their texts have to be added by hand in P7-05, before anything is published.
 - The version is still 0.0.1, and there is no list of changes yet.
 

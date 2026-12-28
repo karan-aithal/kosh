@@ -71,7 +71,7 @@ Version: $version
 Architecture: $arch
 Maintainer: $who
 Installed-Size: $(du -sk --apparent-size "$root/usr" | cut -f1)
-Depends: $needs, bubblewrap
+Depends: $needs, bubblewrap, librsvg2-common
 Recommends: openssh-client, glib-networking, gvfs, curl, gnome-keyring | org.freedesktop.secrets, ffmpeg
 Suggests: restic, openssh-sftp-server
 Section: utils
