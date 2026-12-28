@@ -1335,6 +1335,7 @@ Tried on a bare Ubuntu 22.04 in a container: installing, starting as an ordinary
 - Ctrl+click in a table chose a row and at once gave it up again, because the cell and the row both took the click. Cells of a `ColumnView` are not selectable now (files, trash, archives). A Ctrl+click that moves a little counts as a drag and keeps the other files selected.
 - Tried by script in a window, GTK 4.6, X11, with images of drives: mounted and unmounted by another program, mounted by a click, ejected, encrypted with the right password. Ctrl+click in list, grid and trash. Later the same day: Ctrl+click in the archive window (X11), and in the file list under Wayland (sway 1.7 inside a virtual screen). Not tried: a real USB stick, GNOME or KDE on Wayland.
 - A Ctrl+click that slipped made copies of the selected files: it ends as a Ctrl+drag, dropped into the folder they are in. Such a drop now does nothing (`share::drop_into`); Ctrl+C, Ctrl+V still duplicates. Tried on X11 and Wayland, and a Ctrl+drag onto a folder still copies.
+- Ctrl+C and Ctrl+V did nothing in the address bar on the owner's desktop: GNOME's "locate pointer" borrows the keyboard at each press of the left Ctrl, and the bar closed at any loss of focus. It now closes only when the focus went elsewhere in the window (`pane/build.rs`). Tried on the real desktop (GNOME, X11, ibus): address bar and rename box. A sandbox without this setting does not show the fault.
 
 ## Folders opened by other programs (P7-04)
 

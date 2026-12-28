@@ -414,13 +414,23 @@ impl Pane {
         self.0.addr.add_controller(keys);
         let left = gtk::EventControllerFocus::new();
         let p = self.clone();
+        // The focus also "leaves" when something else borrows the keyboard for a moment: GNOME
+        // does at each press of Ctrl when it is set to show where the pointer is. So look
+        // afterwards whether it went to another part of the window.
         left.connect_leave(move |_| {
-            let shown = p.0.state.borrow().shown_addr.clone();
-            p.0.addr.set_text(&shown);
-            p.show_place();
-            if let Some(t) = p.0.typing.get() {
-                t.left();
-            }
+            let p = p.clone();
+            glib::idle_add_local_once(move || {
+                let at = p.0.addr.root().and_then(|r| r.focus());
+                if at.is_some_and(|w| w.is_ancestor(&p.0.addr)) {
+                    return;
+                }
+                let shown = p.0.state.borrow().shown_addr.clone();
+                p.0.addr.set_text(&shown);
+                p.show_place();
+                if let Some(t) = p.0.typing.get() {
+                    t.left();
+                }
+            });
         });
         self.0.addr.add_controller(left);
         let (p, q) = (self.clone(), self.clone());
