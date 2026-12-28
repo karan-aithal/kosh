@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; the two measurements (100 MB in the terminal, memory after 500 previews) wait for the end of all phases, as the owner wishes. Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: five budgets are missed, what to do about them is for the owner to decide.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -29,7 +29,7 @@
 | P1-25 | done as far as GTK 4.6 allows; tried with Orca 42 (text output, no sound), high contrast, double text size. One `unsafe` call, see `look::spoken` |
 | P1-23 | list, remapping, clashes done; preview, terminal, properties, settings keys come with those features |
 | P1-26 | done; tried with stand-in programs and six odd names. The real `gnome-terminal` was not started |
-| P2-01 | done; time to the first hit and frames with 100,000 hits not measured |
+| P2-01 | done; first hit and 100,000 hits measured, see "Speed and memory" at the end |
 | P2-02 | done, table test in `crates/search/src/name.rs` |
 | P2-03 | done, see "Go to file (P2-03)" at the end |
 | P2-04 | done, see "Search filters (P2-04)" at the end |
@@ -45,7 +45,7 @@
 | P3-02 | done, see "Servers (P3-02)" at the end |
 | P3-03, 04 | done, see "Connecting (P3-03, P3-04)" at the end; trying again by itself is P3-13, saved answers are P3-05, both done |
 | P3-06, 07 | done, see "Browsing a server (P3-06, P3-07)" at the end |
-| P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, waits for the end like all measuring |
+| P3-08 | written, see "Copying to and from a server (P3-08)" at the end. Its measure, 70% of the speed of `scp`, is met from a server for a large file, and missed for small files, see "Speed and memory" at the end |
 | P3-10 | rename, new folder, new file and delete are done, see "Changing files on a server (P3-10)" at the end; moving and permissions too, in the two sections named after them |
 | P3-14 | done, see "Between servers (P3-14)" at the end |
 | P4-01 | done, see "Sorting: drives and files (P4-01, P4-02)" at the end. The probe has not run on the owner's drives |
@@ -1422,3 +1422,58 @@ Not tried: a real computer or virtual machine with a desktop, Ubuntu 24.04, ARM,
 ## Trial (P7-09)
 
 Prepared on 2026-12-28: `CHANGES.md`, `docs/TRIAL.md` for the people who try it, and `docs/screenshot.png`, taken in a sandbox from the public package with made-up files. The picture is also in the description for software catalogues, which fetch it from GitHub. Not begun: it needs the first version, not before 2027-01-11, and the owner has to find the people. Passed after two weeks without a report of lost data.
+
+## Speed and memory, 2026-12-29
+
+Version 0.1.0 (the code of commit 6342a7b), release build. Ryzen 7 7800X3D, 31 GB, NVMe drive with ext4, Ubuntu 22.04, GTK 4.6.9, X11, 2560x1440 at 100 Hz, `radeonsi` of Mesa 23.2.1, processor set to `powersave`. Files made up for this. Medians, with the lowest and highest in brackets. No budget and no default was changed.
+
+On the real screen, with an empty home folder of its own; 500,000 files 8 runs, 1,000 files 5 runs:
+
+| | Budget | Graphics card | Cairo |
+|---|---|---|---|
+| 500,000 files, first rows | 50 ms | 42 ms (39-43) | 44 ms (42-45) |
+| 500,000 files, all sorted and shown | 1,000 ms | 667 ms (659-672) | 659 ms (654-671) |
+| 1,000 files, all shown | 100 ms | **101 ms (98-104)** | **102 ms (102-107)** |
+| Jump, p95, 500,000 files | 1.5 frames: 25 ms at 60 Hz, 15 ms at 100 Hz | 21.6 ms (21.2-22.2), **missed at 100 Hz** | 24.1 ms (23.6-24.8), **missed at 100 Hz** |
+| Memory, empty | 150 MB | **156 MB (156-157)** | 122 MB |
+| Memory, 500,000 files | 300 MB | 204 MB (203-204) | 169 MB |
+| Start to window (6 runs) | 500 ms | 441-461 ms | not measured |
+
+In a hidden window (Xvfb, Cairo). "Busy" is the longest time the window's thread did not come back to its loop, by a probe on `poll`; checked against the processor time of the thread:
+
+| | Budget | Result |
+|---|---|---|
+| Filter 500,000 names, per key (4 runs of 5 keys) | 50 ms | seen after 41 ms (39-105); busy 32-48 ms, but **82-91 ms at the first key**, in every run |
+| New file in a folder of 500,000 (5 tries) | 200 ms | 113-119 ms |
+| Holding Down, and 40 pages, 100,000 files | 50 ms busy | 5 ms |
+| Search with 100,000 hits, then 20 pages (3 runs) | 50 ms busy | 34 ms, then 4 ms |
+| `cat` of 100 MB in the terminal | 50 ms busy | 2 ms; took 1.1 s |
+| Holding Down with the preview open | 50 ms busy | 6 ms |
+| 500 mixed files looked at one by one | back within 20 MB | 136 MB before, 155 MB after closing the panel; busy 9 ms. Just inside |
+| Idle for 60 s | about 0% | no processor time that could be counted, 3 wake-ups |
+
+Work on files, 5 runs, copies 3 to 6:
+
+| | Kosh | Other tool |
+|---|---|---|
+| Names, 100,000 hits | first after 53 ms (budget 100), all 152 ms | `find` 81 ms |
+| Names in 20,500 items | 4 ms | `find` 14 ms |
+| Inside 20,000 files, 200 MB | first after 17 ms, all 23 ms | `grep` 210 ms |
+| Stopping a search inside files, 8 tries | under 1 ms (budget 100) | |
+| Duplicates in 20,000 files | 61 ms | |
+| Disk usage, 20,500 items / 500,000 in one folder | 10 ms / 1,066 ms | `du` 26 / 896 ms |
+| Comparing two folders of 20,500 items, with contents | 142 ms | `diff -rq` 305 ms |
+| Copying a file of 1 GB | 1.28 s (0.80-1.87) | `cp` and `sync` 1.25 s |
+| Copying 20,000 small files, 200 MB | **17.5 s (17.2-17.6)** | `cp` and `sync` 1.2 s |
+| 1 GB to a server / from it | 1.71 s (1.46-2.12) / 1.44 s | `scp` 1.37 / 1.57 s: 80% / 109% |
+| 2,000 small files to a server / from it | **1.28 / 1.99 s** | `scp` 0.43 / 0.43 s: **33% / 22%**, budget 70% |
+
+The server was `sshd` on the same computer and drive. In the first of two rounds (3 runs) the 1 GB to the server took 2.09 s, 65%; the table has the second round (6 runs, `sync` before each). So this one is near the limit.
+
+**Why small files are slow:** each file, and its folder, is saved to the drive before the next one begins, so that a power cut never leaves a file that looks finished and is not. `cp` and `scp` do not. The same test in memory, where saving costs nothing: 2,000 files in 72 ms against 42 ms with `cp`, to a server 294 ms against 392 ms with `scp`, from it 302 against 391. Nearly all of the difference is that waiting.
+
+**Since when:** compared with older builds in the same way, three runs each. Showing 1,000 files became about 17 ms slower and jumps about 3 ms between 9bc0a29 (2026-12-23) and the gate of phase 4 (4b42e8a), and have not changed since. Memory of the empty window grew by about 7 MB from 9bc0a29 until now. The change that did it was not looked for. About 55 MB of the memory is the LLVM library of the graphics driver.
+
+The stalls of single jumps (31-65 ms) seen in phase 1 did not appear in about 60 runs. Their cause was never found.
+
+Not measured: Wayland, a start right after switching the computer on, turning disks, USB and network drives, a real network, frame times with a slow line or a server folder of 100,000 entries, WebDAV, backup, sync, archives, the first page of a PDF (a first look is above), memory with many pictures or many workspaces, Ubuntu 24.04, ARM.
