@@ -148,6 +148,8 @@ Suggestions come from rules at first. Two helpers can look at the text of docume
 
 What they suggest is marked as experimental and is not ticked. They can be wrong.
 
+Archives such as `.zip` are not ticked either, because many belong with what is packed in them. A rule of your own for them does tick.
+
 ## Settings and where things are kept
 
 **Ctrl+comma** opens the settings. Changes count at once.

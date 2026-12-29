@@ -70,6 +70,12 @@ impl Reason {
         matches!(self, Reason::Contents | Reason::Local)
     }
 
+    /// It is only suggested, and the user has to tick it. Archives too: of 26 that the owner
+    /// labelled 5 belonged with archives, and most of the others with what is packed in them.
+    pub fn asks_first(&self) -> bool {
+        self.is_guess() || *self == Reason::Kind(Takes::Archives)
+    }
+
     /// Stands beside the name of the file.
     pub fn text(&self) -> String {
         match self {

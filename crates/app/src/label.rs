@@ -332,6 +332,8 @@ fn compare() -> io::Result<String> {
     // For tuning, the held back third, and those that have to be read.
     let mut sums = [Score::default(); 4];
     let mut with_model = sums;
+    // What would move without another look, for the two parts.
+    let mut ticked = [Score::default(); 2];
     let mut its_own = Score::default();
     let mut by_local = its_own;
     let local = prefs::load(&prefs::file()).map_or(None, |(p, _)| p.local());
@@ -393,6 +395,9 @@ fn compare() -> io::Result<String> {
                 sums[i].count(truth, p);
                 with_model[i].count(truth, b);
             }
+            if matches!(b, Pick::To(_, r) if !r.asks_first()) {
+                ticked[usize::from(l.held_back())].count(truth, b);
+            }
             if matches!(b, Pick::To(_, Reason::Contents)) {
                 its_own.count(truth, b);
             }
@@ -423,6 +428,10 @@ fn compare() -> io::Result<String> {
         "Have to be read",
         "Known by kind",
     ];
+    out += "\nWith a tick, so these move unless the user takes it away:\n";
+    for (name, s) in names.iter().zip(ticked) {
+        out += &format!("  {name}: {}, {} of these right\n", s.suggested, s.right);
+    }
     let mut table = |title: &str, sums: [Score; 4]| {
         out += &format!("\n{title}\n");
         for (name, s) in names.iter().zip(sums) {

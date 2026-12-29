@@ -1653,3 +1653,14 @@ Done on 2026-12-29. In the third step of "Tidy up this drive", P or the button "
 - 35 files got no suggestion.
 - **This says nothing about the language models.** All documents went into one folder, so there was nothing for a model to choose between, and that is also why "have to be read" is 100% right. It takes labels with at least two folders for documents.
 - One drive and one person, fewer than the 300 files planned. "None of these" was not chosen once in the tuning part.
+
+**Changed after this, 2026-12-29:** what is only known to be an archive is still suggested, but without a tick (`Reason::asks_first`); the window says why. A rule of the user, or a folder chosen by hand, does tick. The report now also counts what has a tick:
+
+| Part | With a tick | Right |
+|---|---|---|
+| Two thirds, for tuning | 97 (before 114) | 97 (before 100) |
+| One third, held back | 53 (before 62) | 53 (before 55) |
+
+- The suggestions themselves are the same as before. The 5 archives that were right now need a tick by hand.
+- Read this with care: it is one drive of one person, and the report by folder, on which the change rests, counts the held back third too. So that third is no fresh proof of this change. Labels from another drive would be.
+- To measure without touching anything: the whole system read-only in `bwrap`, a copy of the data folder, and the real table of mounts given to Kosh, since it does not offer drives that are read-only.

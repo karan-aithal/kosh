@@ -223,10 +223,9 @@ fn lines(
         one.goes = Goes::To(place.category, folder);
         match fate {
             Fate::Moves(m) => {
-                // How good the language model is isn't known yet, so the user has to say yes.
-                let guess = matches!(&found.picks[i], Pick::To(_, r) if r.is_guess())
+                let asks = matches!(&found.picks[i], Pick::To(_, r) if r.asks_first())
                     && !to.contains_key(&one.path);
-                (one.can, one.on, one.moves) = (true, !guess, m);
+                (one.can, one.on, one.moves) = (true, !asks, m);
             }
             Fate::Twice(m) => {
                 (one.can, one.moves) = (true, m);
@@ -1055,6 +1054,15 @@ impl Win {
         if found.picks.iter().any(by_text) {
             made += "\nWhat a language model suggests is marked “experimental” and has no tick.";
         }
+        let archive = |p: &Pick| {
+            matches!(
+                p,
+                Pick::To(_, organizer::Reason::Kind(organizer::Takes::Archives))
+            )
+        };
+        if found.picks.iter().any(archive) {
+            made += "\nArchives have no tick, because many belong with what is packed in them.";
+        }
         if let Some(why) = &found.silent {
             made += &format!("\n{why}");
         }
@@ -1726,7 +1734,7 @@ fn choices_of_the_user_count_more() {
     std::fs::create_dir_all(t.join("in")).unwrap();
     std::fs::create_dir_all(t.join("Docs")).unwrap();
     let mut groups = vec![];
-    for n in ["a.pdf", "b.pdf", "c.pdf", "odd", "taken"] {
+    for n in ["a.pdf", "b.pdf", "c.pdf", "odd", "taken", "y.zip", "z.zip"] {
         std::fs::write(t.join("in").join(n), "x").unwrap();
         let m = std::fs::metadata(t.join("in").join(n)).unwrap();
         groups.push(vec![Item {
@@ -1741,7 +1749,18 @@ fn choices_of_the_user_count_more() {
         at: 0,
         cats: ["Docs", "Work"].map(Category::new).into(),
         groups,
-        picks: vec![docs(), docs(), docs(), Pick::NotSure(Note::NoRule), docs()],
+        picks: vec![
+            docs(),
+            docs(),
+            docs(),
+            Pick::NotSure(Note::NoRule),
+            docs(),
+            Pick::To(
+                0.into(),
+                organizer::Reason::Kind(organizer::Takes::Archives),
+            ),
+            Pick::To(0.into(), organizer::Reason::Own("*.zip".into())),
+        ],
         skipped: vec![("in/x.part".into(), "is not finished".into())],
         silent: None,
     };
@@ -1764,7 +1783,12 @@ fn choices_of_the_user_count_more() {
     };
     let plain = see(&[], &[]);
     // A tick from before does not make a move possible that isn't.
-    let ticks = [("in/a.pdf", false), ("in/taken", true), ("in/odd", true)];
+    let ticks = [
+        ("in/a.pdf", false),
+        ("in/taken", true),
+        ("in/odd", true),
+        ("in/y.zip", true),
+    ];
     let chosen = see(&[("in/b.pdf", 1), ("in/odd", 1)], &ticks);
     std::fs::remove_dir_all(&t).unwrap();
     let want = [
@@ -1772,6 +1796,8 @@ fn choices_of_the_user_count_more() {
         "Docs b.pdf yes",
         "Docs c.pdf yes",
         "Docs taken no",
+        "Docs y.zip no",
+        "Docs z.zip yes",
         "NotSure odd no",
         "Stays x.part no",
     ];
@@ -1780,6 +1806,8 @@ fn choices_of_the_user_count_more() {
         "Docs a.pdf no",
         "Docs c.pdf yes",
         "Docs taken no",
+        "Docs y.zip yes",
+        "Docs z.zip yes",
         "Work b.pdf yes",
         "Work odd yes",
         "Stays x.part no",
