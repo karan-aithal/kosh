@@ -196,8 +196,11 @@ fn what_takes_up_room_goes_and_comes_back() {
 
         // As in the window: what is in a ticked folder goes with it.
         let mut ticks = BTreeSet::new();
+        // By name: the numbers come in the order the drive lists the files, which is chance.
+        let mut ids: Vec<u32> = (1..u.nodes.len() as u32).collect();
+        ids.sort_by_key(|i| u.path(*i));
         for _ in 0..1 + any(12) {
-            let id = 1 + any(u.nodes.len() - 1) as u32;
+            let id = ids[any(ids.len())];
             if !u.up(id).any(|i| ticks.contains(&i)) {
                 ticks.retain(|t| !u.up(*t).any(|i| i == id));
                 ticks.insert(id);
