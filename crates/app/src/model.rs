@@ -115,16 +115,6 @@ impl FileModel {
         let new = self.n_items();
         self.items_changed(i + 1, old.saturating_sub(new), new.saturating_sub(old));
     }
-    pub fn set_order(&self, order: listing::Order) {
-        let n = self.n_items();
-        self.imp().list.borrow_mut().set_order(order);
-        self.items_changed(0, n, n);
-    }
-    pub fn set_view(&self, show_hidden: bool, query: &str) {
-        let old = self.n_items();
-        self.imp().list.borrow_mut().set_view(show_hidden, query);
-        self.items_changed(0, old, self.n_items());
-    }
     /// Each cell is made known here, for `refill`.
     pub fn has_cell(&self, it: &gtk::ListItem, fill: &Fill) {
         let mut cells = self.imp().cells.borrow_mut();
@@ -136,14 +126,15 @@ impl FileModel {
         }
         cells.push((it.downgrade(), fill.clone()));
     }
-    /// As `set_view`, for each letter of a filter. To make all rows on the screen anew takes GTK
+    /// Other files, or the same in another order. To make all rows on the screen anew takes GTK
     /// long. So it is only told how many there are now, and those that stay are filled again.
-    /// Whoever calls this looks after the selection, which goes by position.
-    pub fn refill(&self, show_hidden: bool, query: &str) {
+    /// Whoever calls this looks after the selection and the focus, which go by position. `anew`
+    /// makes all rows anew after all.
+    pub fn refill(&self, anew: bool, change: impl FnOnce(&mut listing::Listing)) {
         let old = self.n_items();
-        self.imp().list.borrow_mut().set_view(show_hidden, query);
+        change(&mut self.imp().list.borrow_mut());
         let new = self.n_items();
-        let stay = old.min(new);
+        let stay = if anew { 0 } else { old.min(new) };
         let cells: Vec<_> = {
             let cells = self.imp().cells.borrow();
             let alive = cells
@@ -287,9 +278,11 @@ mod tests {
             ("nothing", (0, 11, 0)),
             ("", (0, 0, 200)),
         ] {
-            model.refill(true, query);
+            model.refill(false, |l| l.set_view(true, query));
             assert_eq!(heard.take(), [change], "{query}");
             assert_eq!(model.n_items() as usize, model.list().len());
         }
+        model.refill(true, |l| l.set_view(true, "n19"));
+        assert_eq!(heard.take(), [(0, 200, 11)]);
     }
 }

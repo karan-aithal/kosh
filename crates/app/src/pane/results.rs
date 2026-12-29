@@ -110,7 +110,7 @@ impl Pane {
                 l.set_order(st.order);
                 l.set_view(st.hidden, &st.query);
             }
-            p.keep_selection(|m| m.replace(l));
+            p.keep_selection(|m| m.refill(p.just_clicked(), |old| *old = l));
         });
     }
 

@@ -153,6 +153,7 @@ impl Pane {
             read_at: RefCell::default(),
             free: Cell::new(None),
             pressed: RefCell::default(),
+            pressed_at: Cell::new(None),
             adding: Cell::new(false),
             dropping: glib::WeakRef::new(),
             state_box,

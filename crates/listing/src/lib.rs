@@ -458,7 +458,7 @@ fn name_of<'a>(names: &'a [u8], r: &Row) -> &'a [u8] {
 }
 
 /// Enough rows to fill a screen.
-const FIRST: usize = 100;
+pub const FIRST: usize = 100;
 
 /// Hands over the first rows at once, then the whole folder, which replaces
 /// them. `between` runs in the middle; it is the place to start a watch.
@@ -472,10 +472,11 @@ const FIRST: usize = 100;
 pub fn read_streaming(
     path: &Path,
     cancel: &AtomicBool,
+    first: usize,
     between: impl FnOnce(),
     mut emit: impl FnMut(Listing) -> bool,
 ) -> io::Result<bool> {
-    let Some(first) = read_up_to(path, cancel, FIRST)? else {
+    let Some(first) = read_up_to(path, cancel, first)? else {
         return Ok(false);
     };
     let (names, rows) = (first.names.clone(), first.rows.clone());

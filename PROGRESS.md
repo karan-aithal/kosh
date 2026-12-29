@@ -1521,6 +1521,26 @@ Measured in this way, 500,000 names, hidden window, Cairo:
 
 Compared picture by picture with the version before, in the list, the grid, the columns and sorted by size: same rows, apart from the blinking cursor and the fading scrollbar.
 
-Measured again with the better probe, longest busy moment: holding Down 7 ms, 40 pages 8 ms, to the end of 100,000 files 20 ms, `cat` of 100 MB 3 ms, preview 10 ms (pictures and text only), a new file in 500,000 25 ms and seen after 111 ms. **Missed: 100,000 hits of a search appear with a stall of 103 and 198 ms.** There, too, all rows are made anew. Changing the sort order and showing hidden files do the same; they were not measured.
+Measured again with the better probe, longest busy moment: holding Down 7 ms, 40 pages 8 ms, to the end of 100,000 files 20 ms, `cat` of 100 MB 3 ms, preview 10 ms (pictures and text only), a new file in 500,000 25 ms and seen after 111 ms. 100,000 hits of a search appeared with a stall of 103 and 198 ms, as there, too, all rows were made anew: see the next section.
 
 Not tested: Orca with the rows that stay, Wayland, the graphics card.
+
+## Search results, sort order, hidden files, 2026-12-29
+
+These now keep the rows on the screen as well and fill them again. Longest busy moment, 100,000 files in one folder, hidden window, Cairo, 3 runs each, before and after on the same day:
+
+| | Before | Now |
+|---|---|---|
+| Hits of a search appear | 196-210 ms | 12-13 ms |
+| Leaving the search | 131-134 ms | 24-27 ms |
+| Other sort order | 117-135 ms | 9-11 ms |
+| Showing or hiding hidden files | 112-137 ms | 11-17 ms |
+| Back from a folder with 3 files (rows have to be made) | 90-102 ms | **72-77 ms**, budget 50 |
+
+- Selection, focus and the start of a Shift range go by position in GTK, so they are set again after each change. In another folder and in new hits the arrow keys now start at the first row; before, GTK guessed a place from the old one.
+- **Not after a click on a row.** GTK counts clicks per row: with rows that stay, a double click during a change opened the file that had just come under the mouse. So for the time of a double click, and while the button is down, all rows are made anew as before. A folder opened by a double click is therefore not faster.
+- When the list already has more rows, the first part of a folder is up to 250 rows instead of 100, or GTK would take down half of its rows and make them again at once.
+
+Compared with the version before, step by step, by pictures and by what "Copy path" gives: list, grid, columns, tree, sort by size, hidden files, back and forward, F5, Shift ranges, all selected, fast, held and double clicks. The same but for the first rows named above, the highlight under the mouse, which is there at once, and the scroll position after showing hidden files or leaving the tree in a scrolled list, which GTK guesses in both versions.
+
+Not tested: Orca, Wayland, the graphics card, hits from a server in the window.

@@ -1,4 +1,4 @@
-use listing::{read, watch, Change, Delta, Listing, Order, SortBy};
+use listing::{read, watch, Change, Delta, Listing, Order, SortBy, FIRST};
 use std::{
     fs,
     path::PathBuf,
@@ -259,7 +259,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
         fs::write(d.join("f00008"), "longer").unwrap();
         fs::create_dir(d.join("new")).unwrap();
     };
-    assert!(listing::read_streaming(&d, &never, change, |b| {
+    assert!(listing::read_streaming(&d, &never, FIRST, change, |b| {
         got.push(b);
         true
     })
@@ -278,6 +278,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
     assert!(!listing::read_streaming(
         &d,
         &never,
+        FIRST,
         || (),
         |_| {
             n += 1;
@@ -286,7 +287,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
     )
     .unwrap());
     assert_eq!(n, 1);
-    assert!(!listing::read_streaming(&d, &AtomicBool::new(true), || (), |_| true).unwrap());
+    assert!(!listing::read_streaming(&d, &AtomicBool::new(true), FIRST, || (), |_| true).unwrap());
 
     // A small or empty folder that did not change is handed over once.
     let small = tmp("small");
@@ -295,6 +296,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
         listing::read_streaming(
             &small,
             &never,
+            FIRST,
             || (),
             |b| {
                 lens.push(b.len());

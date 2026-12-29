@@ -194,6 +194,7 @@ pub struct Inner {
     /// The selection as it was when the button went down: GTK reduces it to one row at once,
     /// but dragging several files must take them all.
     pressed: RefCell<Option<(u32, gtk::Bitset)>>,
+    pressed_at: Cell<Option<Instant>>,
     /// Ctrl was held at that moment.
     adding: Cell<bool>,
     dropping: glib::WeakRef<gtk::Widget>,
@@ -852,6 +853,7 @@ impl Pane {
     pub fn press(&self, x: f64, y: f64, ctrl: bool) {
         self.0.adding.set(ctrl);
         let was = self.row_at(x, y).map(|(i, _)| i);
+        self.0.pressed_at.set(was.map(|_| Instant::now()));
         *self.0.pressed.borrow_mut() = was
             .filter(|i| self.0.sel.is_selected(*i))
             .map(|i| (i, self.0.sel.selection().copy()));
@@ -1235,7 +1237,7 @@ impl Pane {
         if self.has_results() {
             return self.reload();
         }
-        self.keep_selection(|m| m.set_view(on, &q));
+        self.keep_selection(|m| m.refill(self.just_clicked(), |l| l.set_view(on, &q)));
         self.show_sides();
     }
     /// Sorting a big folder again takes long, so it is read again instead, off the UI thread.
@@ -1270,8 +1272,9 @@ impl Pane {
         if !self.has_results() {
             self.0.orders.set(self.path(), |o| o.order = order);
         }
-        self.keep_selection(|m| m.set_order(order));
-        self.0.scroll.vadjustment().set_value(0.0);
+        self.to_top();
+        self.keep_selection(|m| m.refill(self.just_clicked(), |l| l.set_order(order)));
+        self.to_top();
     }
     fn set_query(&self, q: &str) {
         let hidden = {
@@ -1284,9 +1287,45 @@ impl Pane {
         };
         // Other files stand there now.
         self.0.sel.unselect_all();
+        self.to_top();
+        let anew = self.just_clicked();
+        self.0.model.refill(anew, |l| l.set_view(hidden, q));
+        self.to_top();
+    }
+
+    /// The arrow keys and Shift start from the first row, not from where they were in another folder.
+    fn start_at_first_row(&self) {
+        // Off the row that has the focus: Enter would open what is in it now.
+        if has_focus_inside(&self.0.scroll) && self.focused_row().is_some() {
+            self.focus_list();
+        }
+        self.to_top();
+        let Some(rows) = self.rows().filter(|_| self.0.model.n_items() > 0) else {
+            return;
+        };
+        let _ = rows.activate_action("list.select-item", Some(&(0u32, false, false).to_variant()));
+        self.0.sel.unselect_all();
+        // GTK notes the row for the keys while scrolling, and takes it from here. This does not
+        // move the focus itself.
+        let mut row = rows.first_child();
+        while let Some(r) = row {
+            if cell_of(&r).is_some_and(|c| c.1 == 0) {
+                let before = rows.focus_child();
+                rows.set_focus_child(Some(&r));
+                self.to_top();
+                rows.set_focus_child(before.as_ref());
+                return;
+            }
+            row = r.next_sibling();
+        }
+    }
+
+    /// Before other files come, as only rows near the top may stay, and again after it, as the
+    /// focus may have moved the list.
+    fn to_top(&self) {
         self.0.scroll.vadjustment().set_value(0.0);
-        self.0.model.refill(hidden, q);
-        // The list would hold on to the row last clicked, and end a little below the top.
+        // GTK lays the list out around the row clicked last, now some other file. The list would
+        // start a little down.
         if let Some(rows) = self.rows().filter(|_| self.0.model.n_items() > 0) {
             let _ = rows.activate_action("list.scroll-to-item", Some(&0u32.to_variant()));
         }
@@ -1408,15 +1447,13 @@ impl Pane {
                 self.show_as(view);
             }
             if again {
-                self.keep_selection(|m| m.replace(l));
+                self.keep_selection(|m| m.refill(self.just_clicked(), |old| *old = l));
             } else {
-                self.0.model.replace(l);
-                self.0.scroll.vadjustment().set_value(0.0);
-                // GTK lays the list out around the row clicked last, now some other file. The
-                // list would start a little down, and `complete` would keep it there.
-                if let Some(rows) = self.rows().filter(|_| self.0.model.n_items() > 0) {
-                    let _ = rows.activate_action("list.scroll-to-item", Some(&0u32.to_variant()));
-                }
+                self.0.sel.unselect_all();
+                self.to_top();
+                let anew = self.just_clicked();
+                self.0.model.refill(anew, |old| *old = l);
+                self.start_at_first_row();
             }
         });
         if new_order {
@@ -1443,6 +1480,32 @@ impl Pane {
         if had && focus.is_none_or(|f| f.root().is_none()) {
             self.focus_list();
         }
+    }
+
+    /// Runs a change after which another file may stand in the row that has the focus. Then the
+    /// list itself has it, or Enter would open that other file.
+    fn leave_row(&self, change: impl FnOnce()) {
+        let before = self.focused_name();
+        change();
+        if before.is_some() && self.focused_name() != before {
+            self.focus_list();
+        }
+    }
+
+    /// Whether a row was clicked a moment ago, or still is. If it stays, GTK takes the next click on it for the
+    /// second one of a double click, and opens what is in it by then.
+    fn just_clicked(&self) -> bool {
+        let time = self.0.view.settings().gtk_double_click_time().max(0) as u64 + 100;
+        let Some(at) = self.0.pressed_at.get() else {
+            return false;
+        };
+        // Held down still: letting go would select what is there by then.
+        let held = || {
+            let mouse = self.0.view.display().default_seat()?.pointer()?;
+            let (_, _, keys) = self.0.view.native()?.surface()?.device_position(&mouse)?;
+            Some(keys.contains(gtk::gdk::ModifierType::BUTTON1_MASK))
+        };
+        at.elapsed() < std::time::Duration::from_millis(time) || held() == Some(true)
     }
 
     /// The row the arrow keys start from.
@@ -1488,6 +1551,7 @@ impl Pane {
     fn keep_selection(&self, change: impl FnOnce(&FileModel)) {
         let model = &self.0.model;
         let sel = self.0.sel.selection();
+        let none = sel.is_empty();
         let picked: Vec<Vec<u8>> = if sel.size() <= 5000 {
             let l = model.list();
             (0..sel.size())
@@ -1497,13 +1561,15 @@ impl Pane {
             vec![]
         };
         let focused = self.focused_name();
-        self.keep_focus(|| change(model));
+        self.keep_focus(|| self.leave_row(|| change(model)));
         if let Some(name) = focused {
             self.focus_again(name);
         }
-        if picked.is_empty() {
+        if none {
             return;
         }
+        // Also when nothing is to be selected again: rows that stay keep their selection, and
+        // other files are in them now.
         let keep = gtk::Bitset::new_empty();
         {
             let l = model.list();
@@ -1530,7 +1596,7 @@ impl Pane {
             all.set_order(st.order);
             all.set_view(st.hidden, &st.query);
         }
-        self.keep_selection(|m| m.replace(all));
+        self.keep_selection(|m| m.refill(self.just_clicked(), |old| *old = all));
         self.arrive(false);
         if let Some(top) = top.flatten() {
             self.back_to(top).await;
@@ -1617,6 +1683,9 @@ impl Pane {
         }
         let (p, q, seen) = (to.clone(), wanted.clone(), progress.clone());
         let as_tree = self.0.as_tree.clone();
+        // GTK keeps about 200 rows. Fewer, and it would take down half of those there are, to make
+        // them anew a moment later.
+        let first = (self.0.model.n_items() as usize).clamp(listing::FIRST, 250);
         let worker = gio::spawn_blocking(move || {
             if let Some(q) = q {
                 // Not connected: that is said as for a folder, not as a mistake in the search.
@@ -1646,7 +1715,7 @@ impl Pane {
             let mut watch = None;
             // Applying a change that the second read already saw is harmless.
             let start = || watch = Some(listing::watch(&p, move |b| tx.unbounded_send(b).is_ok()));
-            let r = listing::read_streaming(&p, &cancel, start, |mut b| {
+            let r = listing::read_streaming(&p, &cancel, first, start, |mut b| {
                 if mixed {
                     b.mix_folders();
                 }
