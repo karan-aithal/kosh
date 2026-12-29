@@ -1686,6 +1686,7 @@ impl Pane {
         // GTK keeps about 200 rows. Fewer, and it would take down half of those there are, to make
         // them anew a moment later.
         let first = (self.0.model.n_items() as usize).clamp(listing::FIRST, 250);
+        let hidden = self.0.state.borrow().hidden;
         let worker = gio::spawn_blocking(move || {
             if let Some(q) = q {
                 // Not connected: that is said as for a folder, not as a mistake in the search.
@@ -1715,7 +1716,7 @@ impl Pane {
             let mut watch = None;
             // Applying a change that the second read already saw is harmless.
             let start = || watch = Some(listing::watch(&p, move |b| tx.unbounded_send(b).is_ok()));
-            let r = listing::read_streaming(&p, &cancel, first, start, |mut b| {
+            let r = listing::read_streaming(&p, &cancel, first, hidden, start, |mut b| {
                 if mixed {
                     b.mix_folders();
                 }
@@ -1744,6 +1745,12 @@ impl Pane {
                     .and_then(|v| v.parse().ok())
                 {
                     glib::timeout_future(std::time::Duration::from_millis(ms)).await;
+                }
+                // Both parts in one go would be one long stall. A window out of sight draws no frame.
+                let limit = std::time::Duration::from_millis(100);
+                let _ = glib::future_with_timeout(limit, next_frame(&self.0.scroll)).await;
+                if self.0.state.borrow().generation != generation {
+                    return;
                 }
                 self.complete(batch).await;
             } else {

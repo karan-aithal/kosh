@@ -461,7 +461,8 @@ fn name_of<'a>(names: &'a [u8], r: &Row) -> &'a [u8] {
 pub const FIRST: usize = 100;
 
 /// Hands over the first rows at once, then the whole folder, which replaces
-/// them. `between` runs in the middle; it is the place to start a watch.
+/// them. There are `first` of them to be seen, with or without hidden ones: a home folder may begin
+/// with a hundred of those. `between` runs in the middle; it is the place to start a watch.
 ///
 /// Starting a watch before anything is shown would be simpler, but it makes the
 /// kernel visit every cached name: 50 ms for half a million files. So the first
@@ -473,10 +474,11 @@ pub fn read_streaming(
     path: &Path,
     cancel: &AtomicBool,
     first: usize,
+    show_hidden: bool,
     between: impl FnOnce(),
     mut emit: impl FnMut(Listing) -> bool,
 ) -> io::Result<bool> {
-    let Some(first) = read_up_to(path, cancel, first)? else {
+    let Some(first) = read_up_to(path, cancel, first, show_hidden)? else {
         return Ok(false);
     };
     let (names, rows) = (first.names.clone(), first.rows.clone());
@@ -484,7 +486,7 @@ pub fn read_streaming(
         return Ok(false);
     }
     between();
-    let Some(all) = read_up_to(path, cancel, usize::MAX)? else {
+    let Some(all) = read_up_to(path, cancel, usize::MAX, true)? else {
         return Ok(false);
     };
     Ok((all.names == names && all.rows == rows) || emit(all))
@@ -492,10 +494,16 @@ pub fn read_streaming(
 
 /// Reads a folder in one go. Returns `Ok(None)` if `cancel` was set, e.g. the user moved on.
 pub fn read(path: &Path, cancel: &AtomicBool) -> io::Result<Option<Listing>> {
-    read_up_to(path, cancel, usize::MAX)
+    read_up_to(path, cancel, usize::MAX, true)
 }
 
-fn read_up_to(path: &Path, cancel: &AtomicBool, limit: usize) -> io::Result<Option<Listing>> {
+/// Stops after so many rows. Without `show_hidden`, hidden ones do not count.
+fn read_up_to(
+    path: &Path,
+    cancel: &AtomicBool,
+    limit: usize,
+    show_hidden: bool,
+) -> io::Result<Option<Listing>> {
     let dir = fs::open(
         path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -504,7 +512,8 @@ fn read_up_to(path: &Path, cancel: &AtomicBool, limit: usize) -> io::Result<Opti
     let mut l = Listing::default();
     let mut buf = vec![MaybeUninit::<u8>::uninit(); 256 * 1024];
     let mut it = RawDir::new(&dir, &mut buf);
-    while l.rows.len() < limit {
+    let mut count = 0;
+    while count < limit {
         let Some(entry) = it.next() else { break };
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);
@@ -514,6 +523,7 @@ fn read_up_to(path: &Path, cancel: &AtomicBool, limit: usize) -> io::Result<Opti
         if name == b"." || name == b".." {
             continue;
         }
+        count += usize::from(show_hidden || name[0] != b'.');
         let at = u32::try_from(l.names.len()).map_err(|_| io::Error::other("folder too large"))?;
         l.names.extend_from_slice(name);
         l.names.push(0);

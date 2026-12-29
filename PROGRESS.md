@@ -1544,3 +1544,24 @@ These now keep the rows on the screen as well and fill them again. Longest busy 
 Compared with the version before, step by step, by pictures and by what "Copy path" gives: list, grid, columns, tree, sort by size, hidden files, back and forward, F5, Shift ranges, all selected, fast, held and double clicks. The same but for the first rows named above, the highlight under the mouse, which is there at once, and the scroll position after showing hidden files or leaving the tree in a scrolled list, which GTK guesses in both versions.
 
 Not tested: Orca, Wayland, the graphics card, hits from a server in the window.
+
+## Going back to a huge folder, 2026-12-29
+
+Longest busy moment on the way back from a folder with 3 files, hidden window, Cairo, 4 runs each unless noted:
+
+| Folder gone back to | Before | Now |
+|---|---|---|
+| 100,000 files | 38-46 ms, but 72-77 ms in some earlier runs | 31-35 ms |
+| 100,000 files and 300 hidden ones (3 runs) | 63 ms | 31-34 ms |
+| 500,000 files | 66-71 ms | 36-37 ms |
+
+Leaving a search in the folder with the hidden files: 62-66 ms before, 11-13 ms now (3 runs). All of these are within the budget of 50 ms. The whole folder is there after the same time as before (500,000 files: about 0.3 s).
+
+Four causes:
+
+- Each row had an arrow, a place and a number that only search results show. They are made when first needed.
+- The first rows and the rest of the folder could come in one go. Now a frame is painted in between; a window out of sight waits 0.1 s at most.
+- The first 100 entries could all be hidden files, so that nothing was to be seen and then all rows came at once. Now 100 rows that show are read.
+- The window's thread ended the watch on the old folder itself, and the kernel let it wait while the watch on the new one began (35 ms with 500,000 files). A thread of its own does that now. A new watch on the same folder can no longer be ended by the end of the old one (`crates/listing/src/watch.rs`, test `watching_the_same_folder_again_at_once_works`).
+
+Compared with the version before by pictures and selected files: list, grid, columns, tree and its arrows, back and forward, F5, live changes. No difference in what is shown or selected. Not tested: Orca, Wayland, the graphics card, hidden files first in a server folder (it still counts them), a drive that has to be read first.

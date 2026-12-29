@@ -245,6 +245,30 @@ fn dropping_the_watch_ends_the_thread_and_folder_removal_asks_for_reload() {
     fs::remove_dir_all(d).unwrap();
 }
 
+/// The kernel has one watch for a folder. The end of the old one must not end the new one.
+#[test]
+fn watching_the_same_folder_again_at_once_works() {
+    let d = tmp("again");
+    for i in 0..40 {
+        let (old, _rx) = start(&d);
+        let (new, rx) = std::thread::scope(|s| {
+            s.spawn(move || drop(old));
+            s.spawn(|| start(&d)).join().unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(5));
+        let name = format!("f{i}");
+        fs::write(d.join(&name), "").unwrap();
+        let got = collect(&rx, Duration::from_millis(120));
+        assert!(
+            got.iter()
+                .any(|g| matches!(g, Delta::Upsert { name: n, .. } if *n == name.as_bytes())),
+            "round {i}: {got:?}"
+        );
+        drop(new);
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
     let d = tmp("stream");
@@ -259,11 +283,13 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
         fs::write(d.join("f00008"), "longer").unwrap();
         fs::create_dir(d.join("new")).unwrap();
     };
-    assert!(listing::read_streaming(&d, &never, FIRST, change, |b| {
-        got.push(b);
-        true
-    })
-    .unwrap());
+    assert!(
+        listing::read_streaming(&d, &never, FIRST, true, change, |b| {
+            got.push(b);
+            true
+        })
+        .unwrap()
+    );
     assert_eq!(
         got.iter().map(Listing::len).collect::<Vec<_>>(),
         [100, 6000]
@@ -279,6 +305,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
         &d,
         &never,
         FIRST,
+        true,
         || (),
         |_| {
             n += 1;
@@ -287,7 +314,27 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
     )
     .unwrap());
     assert_eq!(n, 1);
-    assert!(!listing::read_streaming(&d, &AtomicBool::new(true), FIRST, || (), |_| true).unwrap());
+    assert!(
+        !listing::read_streaming(&d, &AtomicBool::new(true), FIRST, true, || (), |_| true).unwrap()
+    );
+
+    // Hidden ones do not count when they are not shown.
+    let dots = tmp("dots");
+    for i in 0..150 {
+        fs::write(dots.join(format!(".h{i:03}")), "").unwrap();
+        fs::write(dots.join(format!("f{i:03}")), "").unwrap();
+    }
+    for hidden in [false, true] {
+        let mut lens = vec![];
+        let emit = |mut b: Listing| {
+            b.set_view(hidden, "");
+            lens.push(b.len());
+            true
+        };
+        listing::read_streaming(&dots, &never, FIRST, hidden, || (), emit).unwrap();
+        assert_eq!(lens, [100, if hidden { 300 } else { 150 }]);
+    }
+    fs::remove_dir_all(dots).unwrap();
 
     // A small or empty folder that did not change is handed over once.
     let small = tmp("small");
@@ -297,6 +344,7 @@ fn first_rows_come_early_and_changes_before_the_watch_are_not_missed() {
             &small,
             &never,
             FIRST,
+            true,
             || (),
             |b| {
                 lens.push(b.len());

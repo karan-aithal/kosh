@@ -28,7 +28,10 @@ use std::{
     mem::MaybeUninit,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -88,18 +91,26 @@ pub struct Watch {
     hub: Arc<Hub>,
     wd: i32,
     id: u64,
+    over: Arc<AtomicBool>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        let mut st = lock(&self.hub.state);
-        if let Some(e) = st.wds.get_mut(&self.wd) {
-            e.subs.retain(|s| s.id != self.id);
-            if e.subs.is_empty() {
-                st.wds.remove(&self.wd);
-                let _ = inotify::remove_watch(&self.hub.ino, self.wd);
+        self.over.store(true, Ordering::Relaxed);
+        let (hub, wd, id) = (self.hub.clone(), self.wd, self.id);
+        // The kernel lets this wait while another watch begins: 35 ms if that is on a folder of
+        // half a million files. Whoever drops this may be the thread of the window. Without a
+        // thread, `run` clears up with the next event.
+        let _ = thread::Builder::new().spawn(move || {
+            let mut st = lock(&hub.state);
+            if let Some(e) = st.wds.get_mut(&wd) {
+                e.subs.retain(|s| s.id != id);
+                if e.subs.is_empty() {
+                    st.wds.remove(&wd);
+                    let _ = inotify::remove_watch(&hub.ino, wd);
+                }
             }
-        }
+        });
     }
 }
 
@@ -124,9 +135,14 @@ pub fn stat_name(dir: &Path, name: &[u8]) -> Option<Delta> {
 /// is listening any more (the watch then ends at the next batch).
 pub fn watch(
     dir: &Path,
-    send: impl FnMut(Vec<Delta>) -> bool + Send + 'static,
+    mut send: impl FnMut(Vec<Delta>) -> bool + Send + 'static,
 ) -> io::Result<Watch> {
     let hub = hub()?;
+    let over = Arc::new(AtomicBool::new(false));
+    let ended = over.clone();
+    // Held from here on: the kernel gives the same folder the same watch, and one that is just
+    // being dropped must not take it away before this one is noted down.
+    let mut st = lock(&hub.state);
     let wd = inotify::add_watch(
         &hub.ino,
         dir,
@@ -140,7 +156,6 @@ pub fn watch(
             | WatchFlags::MOVE_SELF
             | WatchFlags::ONLYDIR,
     )?;
-    let mut st = lock(&hub.state);
     st.next_id += 1;
     let id = st.next_id;
     st.wds
@@ -152,10 +167,10 @@ pub fn watch(
         .subs
         .push(Sub {
             id,
-            send: Box::new(send),
+            send: Box::new(move |b| !ended.load(Ordering::Relaxed) && send(b)),
         });
     drop(st);
-    Ok(Watch { hub, wd, id })
+    Ok(Watch { hub, wd, id, over })
 }
 
 struct Pending {
