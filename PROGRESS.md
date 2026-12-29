@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: what is missed is for the owner to decide. Small files and the filter are done, see the end.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** third version (adds phase 8, better sorting), adopted 2026-12-29. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. P8-01, which had to come before the release, is done; P8-02 needs the labels of the owner. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: what is missed is for the owner to decide. Small files and the filter are done, see the end.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -86,6 +86,23 @@
 | P7-01 | done: the owner keeps "Kosh" and the ID, 2026-12-28, see "Name (P7-01)" at the end |
 | P7-02 | done, see "Menu entry, icon, description (P7-02)" at the end |
 | P7-03 | done, see "Package (P7-03)" at the end |
+
+## Phase 8: better sorting
+
+P8-03 to P8-08 come after the release, on a branch, so that the version being tried does not change.
+
+| Task | State |
+|---|---|
+| P8-01 | done, see "Sorting: more kinds of projects (P8-01)" at the end |
+| P8-02 | open: needs the owner's labels, see P4-08 |
+| P8-03 | open |
+| P8-04 | open |
+| P8-05 | open |
+| P8-06 | open: owner decides |
+| P8-07 | open: owner decides |
+| P8-08 | open |
+| P8-09 | open, may be done at any time |
+| P8-10 | open, after P8-03 |
 
 ## Where the screenshots in the owner's `references/` folder lead
 Owner's decision, 2026-12-23: the window follows these screenshots in layout, colours, icon style and labels. This replaces the skill's stricter rule for the look. Still not taken: Arbora's name, logo and own artwork, and anything from its program files. The icons are Lucide 1.89.0 (ISC licence, `crates/app/icons/LICENSE`), converted by `crates/app/icons/convert.py`.
@@ -1589,3 +1606,14 @@ A jump gives all of the about 200 rows GTK keeps another file. That took 12.5 ms
 1,000 files are now all shown after 64-72 ms, budget 100 (8 runs; the version before 68-75 ms, so that came with the section above).
 
 Compared with the version before: pictures of list, grid, columns, tree, sorted, hidden files, rows that come and go, selected and hovered row; and all texts a screen reader gets in 15 such places, read over its own interface. The same. Not tested: Orca itself, Wayland, other themes that give `row:visited` a look of its own.
+
+## Sorting: more kinds of projects (P8-01)
+
+Done on 2026-12-29. With "look into folders inside" on, files out of Godot, Unity, Xcode and Blender projects were offered, and out of Gradle projects with only `settings.gradle` at the top. Shown by the test before the change.
+
+- `owner_of` in `organizer/src/scan.rs` now also knows `project.godot`, `ProjectSettings`, `settings.gradle`, `settings.gradle.kts`, `.xcodeproj`, `.xcworkspace`, `.uproject`, and a `.blend` file beside `textures`, `assets` or `materials`. A `.blend` file alone, or a folder `textures` alone, is still offered.
+- Not in the plan: capitals no longer matter for any of these names, because `Textures` and `makefile` are common too.
+- Nothing can be sorted into such a folder either; that check uses the same function.
+- **Known cost:** one such file lying loose in Downloads makes Kosh refuse all of Downloads, as a loose `Makefile` did before. New for `settings.gradle`, a `.uproject` file, or a `.blend` file beside a folder `assets`.
+- Known limit: a Blender file whose pictures lie in a folder with another name, or right beside it, is still offered.
+- Tested with made-up folders only, in a sandbox. Not tested: real projects of these programs.

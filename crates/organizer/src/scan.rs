@@ -211,20 +211,25 @@ fn collects(folder: &Path, home: Option<&Path>) -> bool {
 
 pub(crate) type Names = Vec<(OsString, FileType)>;
 
-/// What a folder belongs to, by the names in it.
+/// What a folder belongs to, by the names in it. Capitals don't matter.
 #[rustfmt::skip]
 pub(crate) fn owner_of(names: &Names) -> Option<Why> {
     const PROJECT: &[&str] = &[
-        ".git", "Cargo.toml", "package.json", "pyproject.toml", "go.mod", "CMakeLists.txt",
-        "Makefile", ".idea", ".vscode",
+        ".git", "cargo.toml", "package.json", "pyproject.toml", "go.mod", "cmakelists.txt",
+        "makefile", ".idea", ".vscode", "project.godot", "projectsettings", "settings.gradle",
+        "settings.gradle.kts",
     ];
+    const PROJECT_ENDS: &[&str] = &[".sln", ".xcodeproj", ".xcworkspace", ".uproject"];
     const LIBRARY: &[&str] = &["metadata.db", "digikam4.db", "libraryfolder.vdf"];
+    let all: Vec<_> = names.iter().map(|n| n.0.as_bytes().to_ascii_lowercase()).collect();
     let has = |list: &[&str], ends: &[&str]| {
-        names.iter().map(|n| n.0.as_bytes()).any(|n| {
+        all.iter().any(|n| {
             list.iter().any(|l| l.as_bytes() == n) || ends.iter().any(|e| n.ends_with(e.as_bytes()))
         })
     };
-    if has(PROJECT, &[".sln"]) {
+    // A scene of Blender finds its pictures by their place. Without them it is an ordinary file.
+    let scene = has(&[], &[".blend"]) && has(&["textures", "assets", "materials"], &[]);
+    if scene || has(PROJECT, PROJECT_ENDS) {
         return Some(Why::Project);
     }
     has(LIBRARY, &[".vbox", ".vmx", ".lrcat"]).then_some(Why::Library)

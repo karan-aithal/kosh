@@ -132,7 +132,14 @@ fn projects_and_libraries_are_left_alone() {
     let t = Tmp::new("projects");
     t.files("ok/a.txt ok/deep/b.txt ok/.dot/c.txt");
     let projects = "git/.git/HEAD rust/Cargo.toml js/package.json py/pyproject.toml go/go.mod \
-        cmake/CMakeLists.txt make/Makefile vs/x.sln idea/.idea/x code/.vscode/x";
+        cmake/CMakeLists.txt make/Makefile vs/x.sln idea/.idea/x code/.vscode/x \
+        godot/project.godot unity/ProjectSettings/x gradle/settings.gradle \
+        gradle2/settings.gradle.kts xcode/A.xcodeproj/x xcode2/A.xcworkspace/x unreal/A.uproject \
+        blend/textures/x.png blend2/assets/x.png blend3/Materials/x.png \
+        make2/makefile";
+    t.files("ok/blend/a.blend ok/blend2/a.blend ok/blend3/a.blend");
+    // Neither is a project by itself.
+    t.files("ok/model/a.blend ok/pictures/textures/x.png");
     let top = |f: &str| format!("ok/{}", f.split('/').next().unwrap());
     for f in projects.split_whitespace() {
         t.files(&format!("ok/{f} {}/in/note.txt", top(f)));
@@ -143,10 +150,16 @@ fn projects_and_libraries_are_left_alone() {
     }
     t.file("ok/Program Files/x", 9999);
     let s = t.scan("ok", true, None).unwrap();
-    assert_eq!(groups(&s), ["ok/a.txt", "ok/deep/b.txt"]);
+    let mine = [
+        "ok/a.txt",
+        "ok/deep/b.txt",
+        "ok/model/a.blend",
+        "ok/pictures/textures/x.png",
+    ];
+    assert_eq!(groups(&s), mine);
     let of = |w| s.skipped.iter().filter(|x| x.1 == w).count();
-    assert_eq!((of(Why::Project), of(Why::Library)), (10, 7));
-    assert_eq!(s.skipped.len(), 17);
+    assert_eq!((of(Why::Project), of(Why::Library)), (21, 7));
+    assert_eq!(s.skipped.len(), 28);
     // Chosen by hand, at the project or below it.
     for f in projects.split_whitespace() {
         for p in [top(f), format!("{}/in", top(f))] {
