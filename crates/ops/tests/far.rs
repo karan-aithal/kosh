@@ -1379,6 +1379,10 @@ fn many_small_files_there_and_back() {
 /// One file that cannot be read ends it, and nothing is left on either side.
 #[test]
 fn many_small_files_with_a_bad_one() {
+    // Root may read everything, and the checks on GitHub run as root.
+    if rustix::process::getuid().is_root() {
+        return;
+    }
     let p = Place::new("many-bad");
     let (mut ops, _) = p.ops();
     for side in [p.near("d"), p.far("d")] {
