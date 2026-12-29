@@ -5,7 +5,7 @@ use crate::{
     find::{split, Find},
     lines::Lines,
     look,
-    model::{FileModel, RowObject, ONE_BY_ONE},
+    model::{FileModel, Fill, RowObject, ONE_BY_ONE},
     preview::Aim,
     sides::{self, Side},
     thumbs,
@@ -1276,10 +1276,20 @@ impl Pane {
     fn set_query(&self, q: &str) {
         let hidden = {
             let mut st = self.0.state.borrow_mut();
+            if st.query == q {
+                return;
+            }
             st.query = q.to_owned();
             st.hidden
         };
-        self.0.model.set_view(hidden, q);
+        // Other files stand there now.
+        self.0.sel.unselect_all();
+        self.0.scroll.vadjustment().set_value(0.0);
+        self.0.model.refill(hidden, q);
+        // The list would hold on to the row last clicked, and end a little below the top.
+        if let Some(rows) = self.rows().filter(|_| self.0.model.n_items() > 0) {
+            let _ = rows.activate_action("list.scroll-to-item", Some(&0u32.to_variant()));
+        }
     }
 
     /// Applies live changes until this folder is left or the pane is closed.

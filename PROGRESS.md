@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: five budgets are missed, what to do about them is for the owner to decide.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** second version (task IDs), adopted 2026-12-23. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: what is missed is for the owner to decide. Small files and the filter are done, see the end.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -1443,10 +1443,10 @@ In a hidden window (Xvfb, Cairo). "Busy" is the longest time the window's thread
 
 | | Budget | Result |
 |---|---|---|
-| Filter 500,000 names, per key (4 runs of 5 keys) | 50 ms | seen after 41 ms (39-105); busy 32-48 ms, but **82-91 ms at the first key**, in every run |
+| Filter 500,000 names, per key | 50 ms | **wrong, see "Filter" at the end**; was 126-178 ms, is now 11-15 ms |
 | New file in a folder of 500,000 (5 tries) | 200 ms | 113-119 ms |
 | Holding Down, and 40 pages, 100,000 files | 50 ms busy | 5 ms |
-| Search with 100,000 hits, then 20 pages (3 runs) | 50 ms busy | 34 ms, then 4 ms |
+| Search with 100,000 hits, then 20 pages (2 runs) | 50 ms busy | **103 and 198 ms** (corrected, see "Filter" at the end), then 8 ms |
 | `cat` of 100 MB in the terminal | 50 ms busy | 2 ms; took 1.1 s |
 | Holding Down with the preview open | 50 ms busy | 6 ms |
 | 500 mixed files looked at one by one | back within 20 MB | 136 MB before, 155 MB after closing the panel; busy 9 ms. Just inside |
@@ -1501,3 +1501,26 @@ Same computer and files as above, medians:
 Not faster: many single files chosen by hand (1,000 took 1.9 s, about 2 ms each, as every one is an entry of its own in the history), merging into a folder on a server, copies between two servers, WebDAV.
 
 Tested in a sandbox: 900 files with odd names, empty and read-only ones, there and back and merged; one that can't be read; 90 copies cancelled at different moments, each complete or not there at all; both directions cut off again and again until done. In a trace of the system calls of one copy all 41 items were saved before they got their names. Not tested: a real power cut, turning disks, USB sticks, a server that is not OpenSSH.
+
+## Filter, 2026-12-29
+
+**Two mistakes in "Speed and memory" above.** What was seen 41 ms after a key was the letter in the box, not the filtered list: the search box of GTK waits 150 ms before it says anything. And the probe took it for rest when the window's thread waited for an answer in the middle of its work. The hidden window had no accessibility service either, which GTK then asks for with every single row; a real desktop has one. Now the service runs in the sandbox too, and only the main loop counts as rest.
+
+Measured in this way, 500,000 names, hidden window, Cairo:
+
+| Busy after a key | Before (3 runs) | Now (5 runs) |
+|---|---|---|
+| First letter | 175-178 ms, after 153 ms of waiting | 15 ms, at once |
+| More letters, Backspace | 126-139 ms, after 153 ms of waiting | 11-15 ms, at once |
+| Escape | 213-216 ms | 17-19 ms |
+| First letter from the end of the list (1 run) | 224 ms | 26 ms |
+
+- Names are compared without a copy of each, by up to 8 threads.
+- The rows on the screen stay and are filled again (`FileModel::refill`). GTK only hears how many there are. Making all of them anew was what took most of the time.
+- The list no longer waits 150 ms. After each key it starts at the top; before, it could stop a little below when it had been scrolled.
+
+Compared picture by picture with the version before, in the list, the grid, the columns and sorted by size: same rows, apart from the blinking cursor and the fading scrollbar.
+
+Measured again with the better probe, longest busy moment: holding Down 7 ms, 40 pages 8 ms, to the end of 100,000 files 20 ms, `cat` of 100 MB 3 ms, preview 10 ms (pictures and text only), a new file in 500,000 25 ms and seen after 111 ms. **Missed: 100,000 hits of a search appear with a stall of 103 and 198 ms.** There, too, all rows are made anew. Changing the sort order and showing hidden files do the same; they were not measured.
+
+Not tested: Orca with the rows that stay, Wayland, the graphics card.

@@ -168,19 +168,58 @@ impl Listing {
         name_of(&self.names, &self.rows[self.at(i)])
     }
 
-    fn passes(&self, name: &[u8]) -> bool {
+    /// `buf` is only there to be used again for the next name.
+    fn passes(&self, name: &[u8], buf: &mut String) -> bool {
         if !self.show_hidden && name.first() == Some(&b'.') {
             return false;
         }
         if self.words.is_empty() {
             return true;
         }
-        let f = if name.is_ascii() {
-            String::from_utf8_lossy(name).to_ascii_lowercase()
-        } else {
-            fold(name)
+        match std::str::from_utf8(name) {
+            Ok(n) if n.is_ascii() => {
+                buf.clear();
+                buf.push_str(n);
+                buf.make_ascii_lowercase();
+            }
+            _ => *buf = fold(name),
+        }
+        self.words.iter().all(|w| buf.contains(w.as_str()))
+    }
+
+    /// The rows that pass, by name. Many are divided among the processors, because this runs at
+    /// each key that is typed and the window waits for it.
+    fn passing(&self) -> Vec<u32> {
+        const PART: usize = 25_000;
+        let look = |rows: std::ops::Range<usize>| -> Vec<u32> {
+            let mut buf = String::new();
+            rows.filter(|&i| self.passes(name_of(&self.names, &self.rows[i]), &mut buf))
+                .map(|i| i as u32)
+                .collect()
         };
-        self.words.iter().all(|w| f.contains(w.as_str()))
+        let n = self.rows.len();
+        let hands = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let hands = hands.min(n / PART);
+        if hands < 2 || self.words.is_empty() {
+            return look(0..n);
+        }
+        let part = |k: usize| k * n / hands..(k + 1) * n / hands;
+        std::thread::scope(|s| {
+            let look = &look;
+            let others: Vec<_> = (1..hands)
+                .map(|k| {
+                    let one = std::thread::Builder::new().spawn_scoped(s, move || look(part(k)));
+                    (k, one)
+                })
+                .collect();
+            let mut all = look(part(0));
+            for (k, one) in others {
+                // Without a thread, or if it failed, it is done here.
+                let some = one.ok().and_then(|t| t.join().ok());
+                all.extend(some.unwrap_or_else(|| look(part(k))));
+            }
+            all
+        })
     }
 
     /// Chooses which rows show: hidden files (leading dot) and a typed filter.
@@ -229,13 +268,11 @@ impl Listing {
             self.visible = None;
             return;
         }
-        let shown = (0..self.rows.len())
-            .filter(|&i| self.passes(name_of(&self.names, &self.rows[i])))
-            .map(|i| i as u32);
+        let shown = self.passing();
         self.visible = Some(if by_name {
-            shown.collect()
+            shown
         } else {
-            let mut keys: Vec<_> = shown.map(|i| self.key(i)).collect();
+            let mut keys: Vec<_> = shown.into_iter().map(|i| self.key(i)).collect();
             keys.sort_unstable();
             keys.into_iter().map(|k| k.2).collect()
         });
@@ -333,7 +370,7 @@ impl Listing {
                                 mtime: *mtime,
                             },
                         );
-                        let shown = self.passes(name);
+                        let shown = self.passes(name, &mut String::new());
                         if let Some(mut v) = self.visible.take() {
                             for x in v.iter_mut().filter(|x| **x as usize >= i) {
                                 *x += 1;
@@ -650,5 +687,38 @@ mod tests {
         l.set_view(true, "zzz");
         assert!(l.is_empty());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Many rows are divided among threads. The answer has to be that of looking at one by one.
+    #[test]
+    fn many_names_are_filtered_as_few_are() {
+        let mut l = Listing::default();
+        for i in 0..130_007u32 {
+            let name = match i % 5 {
+                0 => format!("Caf\u{e9} {i}").into_bytes(),
+                1 => format!(".hidden {i}").into_bytes(),
+                2 => [&b"caf\xff"[..], i.to_string().as_bytes()].concat(),
+                _ => format!("CAFE {i}.TXT").into_bytes(),
+            };
+            l.push(&name, i % 7 == 0, 0, 0);
+        }
+        l.sort_by_name();
+        for (hidden, query) in [
+            (false, "cafe 12"),
+            (true, "12"),
+            (false, "txt"),
+            (true, "nothing"),
+        ] {
+            l.set_view(true, "");
+            let folded = query.split(' ').collect::<Vec<_>>();
+            let want: Vec<Vec<u8>> = (0..l.len())
+                .map(|i| l.name(i).to_vec())
+                .filter(|n| hidden || n[0] != b'.')
+                .filter(|n| folded.iter().all(|w| fold(n).contains(w)))
+                .collect();
+            l.set_view(hidden, query);
+            let got: Vec<Vec<u8>> = (0..l.len()).map(|i| l.name(i).to_vec()).collect();
+            assert!(got == want, "{query}: {} not {}", got.len(), want.len());
+        }
     }
 }

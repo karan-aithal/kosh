@@ -147,9 +147,9 @@ impl Listing {
         let n = self.rows.len();
         t.below = vec![0; n];
         t.finds = 0;
-        let mut shown = vec![false; n];
+        let (mut shown, mut buf) = (vec![false; n], String::new());
         for (i, r) in self.rows.iter().enumerate() {
-            if r.added || !self.passes(name_of(&self.names, r)) {
+            if r.added || !self.passes(name_of(&self.names, r), &mut buf) {
                 continue;
             }
             t.finds += 1;

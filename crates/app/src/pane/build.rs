@@ -227,7 +227,8 @@ impl Pane {
         let p = pane.clone();
         up_btn.connect_clicked(move |_| p.up());
         let p = pane.clone();
-        search.connect_search_changed(move |s| p.set_query(&s.text()));
+        // Not `search_changed`: that waits for 150 ms after each key.
+        search.connect_changed(move |s| p.set_query(&s.text()));
         let p = pane.clone();
         search.connect_stop_search(move |_| {
             p.0.search_bar.set_search_mode(false);

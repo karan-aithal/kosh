@@ -2,7 +2,13 @@
 //! and hold nothing, so half a million files cost no half a million objects. Which file one stands
 //! for is told by the position of its list item: that is right also after rows came or went.
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
-use std::cell::{Ref, RefCell};
+use std::{
+    cell::{Ref, RefCell},
+    rc::Rc,
+};
+
+/// Writes into a cell what belongs to its position.
+pub type Fill = Rc<dyn Fn(&gtk::ListItem)>;
 
 /// Up to so many live changes GTK is told of each by itself.
 pub const ONE_BY_ONE: usize = 20;
@@ -21,6 +27,8 @@ mod imp {
     #[derive(Default)]
     pub struct FileModel {
         pub list: RefCell<listing::Listing>,
+        /// The cells that show these rows, also some that are gone.
+        pub cells: RefCell<Vec<(glib::WeakRef<gtk::ListItem>, Fill)>>,
     }
     #[glib::object_subclass]
     impl ObjectSubclass for FileModel {
@@ -116,6 +124,39 @@ impl FileModel {
         let old = self.n_items();
         self.imp().list.borrow_mut().set_view(show_hidden, query);
         self.items_changed(0, old, self.n_items());
+    }
+    /// Each cell is made known here, for `refill`.
+    pub fn has_cell(&self, it: &gtk::ListItem, fill: &Fill) {
+        let mut cells = self.imp().cells.borrow_mut();
+        // Now and then those that are gone are left out.
+        if cells.len() == cells.capacity() {
+            cells.retain(|c| c.0.upgrade().is_some());
+            let n = cells.len().max(256);
+            cells.reserve_exact(n);
+        }
+        cells.push((it.downgrade(), fill.clone()));
+    }
+    /// As `set_view`, for each letter of a filter. To make all rows on the screen anew takes GTK
+    /// long. So it is only told how many there are now, and those that stay are filled again.
+    /// Whoever calls this looks after the selection, which goes by position.
+    pub fn refill(&self, show_hidden: bool, query: &str) {
+        let old = self.n_items();
+        self.imp().list.borrow_mut().set_view(show_hidden, query);
+        let new = self.n_items();
+        let stay = old.min(new);
+        let cells: Vec<_> = {
+            let cells = self.imp().cells.borrow();
+            let alive = cells
+                .iter()
+                .filter_map(|c| Some((c.0.upgrade()?, c.1.clone())));
+            alive.collect()
+        };
+        for (it, fill) in cells {
+            if it.item().is_some() && it.position() < stay {
+                fill(&it);
+            }
+        }
+        self.items_changed(stay, old - stay, new - stay);
     }
 }
 
@@ -224,6 +265,31 @@ mod tests {
                 let most = if n > ONE_BY_ONE { 1 } else { n };
                 assert!(heard.borrow().1 <= most);
             }
+        }
+    }
+
+    /// What `refill` tells GTK adds up to the right number of rows, and the first ones stay.
+    #[test]
+    fn a_filter_keeps_the_rows_there_are() {
+        let model = FileModel::new();
+        let mut l = Listing::default();
+        for i in 0..200 {
+            l.push(format!("n{i}").as_bytes(), false, 0, 0);
+        }
+        l.sort_by_name();
+        model.replace(l);
+        let heard = Rc::new(RefCell::new(vec![]));
+        let h = heard.clone();
+        model.connect_items_changed(move |_, at, gone, new| h.borrow_mut().push((at, gone, new)));
+        for (query, change) in [
+            ("n1", (111, 89, 0)),
+            ("n19", (11, 100, 0)),
+            ("nothing", (0, 11, 0)),
+            ("", (0, 0, 200)),
+        ] {
+            model.refill(true, query);
+            assert_eq!(heard.take(), [change], "{query}");
+            assert_eq!(model.n_items() as usize, model.list().len());
         }
     }
 }

@@ -9,6 +9,14 @@ pub(super) fn text_column(
 ) -> gtk::ColumnViewColumn {
     let f = gtk::SignalListItemFactory::new();
     let number = title == "Size";
+    let m = model.downgrade();
+    let fill: Fill = Rc::new(move |it| {
+        if let (Some(m), Some(label)) = (m.upgrade(), it.child().and_downcast::<gtk::Label>()) {
+            // Not the index in the row object: it is that of the time the row was made.
+            label.set_text(&text(&m.list(), it.position() as usize));
+        }
+    });
+    filled_by(&f, model, &fill);
     f.connect_setup(move |_, it| {
         let l = gtk::Label::builder()
             .xalign(if number { 1.0 } else { 0.0 })
@@ -19,26 +27,31 @@ pub(super) fn text_column(
         // The row takes the click. A cell that took it too would undo it, with Ctrl held.
         it.set_selectable(false);
     });
-    let model = model.downgrade();
-    f.connect_bind(move |_, it| {
-        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
-        let (Some(m), Some(label)) = (model.upgrade(), it.child().and_downcast::<gtk::Label>())
-        else {
-            return;
-        };
-        // Not the index in the row object: it is that of the time the row was made.
-        label.set_text(&text(&m.list(), it.position() as usize));
-    });
     let c = gtk::ColumnViewColumn::new(Some(title), Some(f));
     c.set_fixed_width(width);
     c
 }
 
+/// A cell is filled when it gets its row, and again when another file takes that place.
+fn filled_by(f: &gtk::SignalListItemFactory, model: &FileModel, fill: &Fill) {
+    let (model, again) = (model.downgrade(), fill.clone());
+    f.connect_setup(move |_, it| {
+        if let (Some(m), Some(it)) = (model.upgrade(), it.downcast_ref()) {
+            m.has_cell(it, &again);
+        }
+    });
+    let fill = fill.clone();
+    f.connect_bind(move |_, it| {
+        if let Some(it) = it.downcast_ref() {
+            fill(it);
+        }
+    });
+}
+
 /// Picture and name in one line, for the list and the columns.
 pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
     let f = gtk::SignalListItemFactory::new();
-    let model = model.downgrade();
-    let m = model.clone();
+    let m = model.downgrade();
     f.connect_setup(move |_, it| {
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         b.append(&arrow(&m));
@@ -85,9 +98,9 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
             }
         });
     });
-    f.connect_bind(move |_, it| {
-        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
-        if let (Some(m), Some((b, img, label))) = (model.upgrade(), parts(it)) {
+    let weak = model.downgrade();
+    let fill: Fill = Rc::new(move |it| {
+        if let (Some(m), Some((b, img, label))) = (weak.upgrade(), parts(it)) {
             let i = it.position() as usize;
             let l = m.list();
             let icon = listing::kind(l.name(i), l.row(i).is_dir).1;
@@ -107,6 +120,7 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
             mark_row(&b, &m, it.position());
         }
     });
+    filled_by(&f, model, &fill);
     f
 }
 
@@ -178,8 +192,7 @@ pub(super) fn show_picture(img: &gtk::Image, t: &gtk::gdk::Texture) {
 /// Picture above name, for the grid.
 pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListItemFactory {
     let f = gtk::SignalListItemFactory::new();
-    let (model, pictures) = (model.downgrade(), pictures.clone());
-    let m = model.clone();
+    let m = model.downgrade();
     f.connect_setup(move |_, it| {
         let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let img = look::icon("");
@@ -207,9 +220,9 @@ pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListIt
             }
         });
     });
-    f.connect_bind(move |_, it| {
-        let it = it.downcast_ref::<gtk::ListItem>().unwrap();
-        if let (Some(m), Some((b, img, label))) = (model.upgrade(), parts(it)) {
+    let (weak, pictures) = (model.downgrade(), pictures.clone());
+    let fill: Fill = Rc::new(move |it| {
+        if let (Some(m), Some((b, img, label))) = (weak.upgrade(), parts(it)) {
             let i = it.position() as usize;
             let l = m.list();
             let (name, row) = (l.name(i), l.row(i));
@@ -229,6 +242,7 @@ pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListIt
             mark_row(&b, &m, it.position());
         }
     });
+    filled_by(&f, model, &fill);
     f
 }
 
