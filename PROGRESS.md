@@ -1,6 +1,6 @@
 # Progress
 
-**Skill:** third version (adds phase 8, better sorting), adopted 2026-12-29. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. P8-01, which had to come before the release, is done; P8-02 needs the labels of the owner. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: what is missed is for the owner to decide. Small files and the filter are done, see the end.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
+**Skill:** third version (adds phase 8, better sorting), adopted 2026-12-29. **Current phase:** 6, started 2026-12-26 at the owner's wish. The gates of phases 1 and 2 are still open, that of phase 3 only for what is measured at the end. The other points of the gate of phase 4 are passed, see the end. The tools of phase 6 are built, S3 only if the owner still wants it, and its gate is passed except for the frame times, see the end. **Phase 7 started 2026-12-28.** **Next task:** P7-09, a trial with a few people. P8-01, which had to come before the release, is done; P8-02 has a first baseline for the rules alone. No release before 2027-01-11, when all libraries are old enough. Of the gate of phase 5 damaged files are done, see the end; and its two measurements (100 MB in the terminal, memory after 500 previews) are passed. **Speed and memory were measured on 2026-12-29, see the end: what is missed is for the owner to decide. Small files and the filter are done, see the end.** Still open from phase 4: P4-08, the labelled sample, which needs the owner. P4-01 to P4-07, P4-09 to P4-11, P4-13 and P4-14 are done. P4-12, the thresholds, comes after the sample.
 
 | Task | State |
 |---|---|
@@ -55,7 +55,7 @@
 | P4-06 | done, see "Sorting: the review (P4-06)" at the end |
 | P4-05 | done, the section of P4-03; nothing in the window uses the rules before P4-06 |
 | P4-07 | done, see "Sorting: moving and undo (P4-07)" at the end |
-| P4-08 | the tool is done, see "Sorting: the labelled sample (P4-08)" at the end. The owner still has to label about 300 files; only then is there a baseline |
+| P4-08 | the tool is done, see "Sorting: the labelled sample (P4-08)" at the end. The owner has labelled 211 files, see P8-02 |
 | P4-09 | first choice made, see "Sorting: engine and model (P4-09)" at the end. It is only final when it has been measured on the owner's sample |
 | P4-10 | done, see "Sorting: fetching the model (P4-10)" at the end |
 | P4-11 | done, see "Sorting: the helper (P4-11)" at the end. Experimental until P4-12 has the owner's labels |
@@ -94,7 +94,7 @@ P8-03 to P8-08 come after the release, on a branch, so that the version being tr
 | Task | State |
 |---|---|
 | P8-01 | done, see "Sorting: more kinds of projects (P8-01)" at the end |
-| P8-02 | open: needs the owner's labels, see P4-08 |
+| P8-02 | begun: 211 files labelled, rules alone measured, see "Sorting: first baseline (P8-02)" at the end. The language models are not measured |
 | P8-03 | open |
 | P8-04 | open |
 | P8-05 | open |
@@ -1629,3 +1629,27 @@ Done on 2026-12-29. In the third step of "Tidy up this drive", P or the button "
 - Tried in a sandbox with demo files only: PDF, text, several files, a folder; a PDF that takes seconds to draw, left by moving, "Look again", hiding and closing; 10,003 files moved while it was being read, and "Undo all": names, times and sizes as before.
 - For such a try the demo folder has to look like a drive of its own, since everything under `/tmp` belongs to the system: a small library loaded before Kosh gives it another `/proc/self/mountinfo`.
 - Not tested: a real drive, a real graphics card, Wayland, a screen reader.
+
+## Sorting: first baseline (P8-02)
+
+2026-12-29, version 6305f68. The owner labelled 211 files on one drive, with five folders as the choice: Documents, Pictures, Videos, Archives, Installers. Rules alone; no language model was set up.
+
+| Part | Files | Suggested | Right |
+|---|---|---|---|
+| Two thirds, for tuning | 136 | 114 | 100 (88%) |
+| One third, held back | 75 | 62 | 55 (89%) |
+| Have to be read | 97 | 68 | 68 |
+| Known by kind | 114 | 108 | 87 (81%) |
+
+| To | Suggested | Right |
+|---|---|---|
+| Documents | 68 | 68 |
+| Pictures | 40 | 40 |
+| Videos | 31 | 31 |
+| Archives | 26 | 5 |
+| Installers | 11 | 11 |
+
+- **All 21 wrong suggestions are archives.** The other 150 are all right. In the tuning part 12 of 17 archives belong in Documents, 2 in Installers, 3 in Archives: they are packed documents, not things kept for being archives.
+- 35 files got no suggestion.
+- **This says nothing about the language models.** All documents went into one folder, so there was nothing for a model to choose between, and that is also why "have to be read" is 100% right. It takes labels with at least two folders for documents.
+- One drive and one person, fewer than the 300 files planned. "None of these" was not chosen once in the tuning part.
