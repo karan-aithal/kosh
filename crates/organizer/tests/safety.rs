@@ -182,7 +182,7 @@ fn refuses_other_drive() {
 #[test]
 fn refuses_the_system_and_programs_even_if_planned() {
     let t = Tmp::new("programs");
-    for f in ["Program Files/a.txt", "D/x.dll", "D/a.txt", "D/b.txt"] {
+    for f in "Program Files/a.txt|Users/Public/a.mp4|D/x.dll|D/a.txt|D/b.txt".split('|') {
         let p = t.0.join(f);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, "x").unwrap();
@@ -190,6 +190,8 @@ fn refuses_the_system_and_programs_even_if_planned() {
     let d = Drive::open(&t.0).unwrap();
     for (from, to) in [
         ("Program Files/a.txt", "Out"),
+        ("Users/Public/a.mp4", "Out"),
+        ("D/a.txt", "Users/Public/D"),
         ("D/x.dll", "Out"),
         ("D/a.txt", "Program Files"),
         ("D/a.txt", "Out/node_modules"),

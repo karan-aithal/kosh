@@ -1664,3 +1664,26 @@ Done on 2026-12-29. In the third step of "Tidy up this drive", P or the button "
 - The suggestions themselves are the same as before. The 5 archives that were right now need a tick by hand.
 - Read this with care: it is one drive of one person, and the report by folder, on which the change rests, counts the held back third too. So that third is no fresh proof of this change. Labels from another drive would be.
 - To measure without touching anything: the whole system read-only in `bwrap`, a copy of the data folder, and the real table of mounts given to Kosh, since it does not offer drives that are read-only.
+
+## Sorting: second drive, and what it showed (P8-02, P8-01)
+
+2026-12-30, version 99df0d9. The owner labelled 83 files on a second drive (NTFS, from Windows), all as "none of these". Rules alone.
+
+| With a tick | Ticked | Right |
+|---|---|---|
+| First drive, 211 files | 150 | 150 |
+| Second drive, 83 files | 48 | 0 |
+| Both | 198 | 150 (76%) |
+
+- All 83 are in `Users/Public`, 59 of them in a folder `Adobe`. 28 of the 48 are pictures, video or sound in a folder right below one with a Premiere Pro project. Moving them could have broken those projects.
+- This is no measure of how well the owner's own files on that drive are sorted: none were in the sample. That takes another round.
+
+**Changed after this:**
+
+- `named` in `organizer/src/scan.rs`: `Public` right below `Users` belongs to programs, at the top of a drive or in a copy further down. The last check before a move refuses it too, in both directions. `Public` elsewhere, also `Users/me/Public`, is an ordinary folder.
+- `owner_of`: a folder with a project of Premiere Pro, After Effects, Audition, Vegas, Kdenlive, Shotcut, OpenShot, Audacity (`.aup`), Ableton Live, FL Studio, Cubase, Reaper or Ardour is a project, with everything below it. Folders that are one file on a Mac (`.fcpbundle`, `.imovielibrary`, `.logicx`, `.band`) belong to a program.
+- **Known cost:** one such project file lying loose in Downloads or Videos makes Kosh refuse all of that folder. Files of the owner's own in `Users/Public` are never offered.
+- **Known limit:** media beside the folder of the project, not in or below it (`Film/Project/a.prproj` and `Film/Footage/a.mp4`), is still offered. DaVinci Resolve and Pro Tools are not recognised.
+- The report judges the labelled files without looking at where they are now allowed, so these 83 still count as wrong there.
+- Tested with made-up files only, in a sandbox; the new tests failed before the change. Not tested: the window, real projects of these programs, the real drive.
+- Seen once in some 60 runs: `what_belongs_together_stays_together` failed, before the change. Probably a file of that test counted as open in a program while the test beside it started one; not proven, not fixed.

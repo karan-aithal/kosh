@@ -139,7 +139,7 @@ All of them are in the menu and in Ctrl+Shift+P.
 2. Say which folders files may go to.
 3. Look through the suggestions. Space ticks, M sends a file to another folder, R makes a rule for files like it, P shows beside the list what is in the selected file.
 
-Files stay on their drive. The system, installed programs and projects are never sorted. Only drives with ext4 or NTFS are offered.
+Files stay on their drive. The system, installed programs and projects are never sorted. Folders with a project of a video or sound editor (Premiere Pro, Kdenlive, Audacity and others) count as projects, and `Users/Public` on a Windows drive counts as belonging to programs. Only drives with ext4 or NTFS are offered.
 
 Suggestions come from rules at first. Two helpers can look at the text of documents as well, both off until you turn them on in "Language model for sorting":
 

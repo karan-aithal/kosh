@@ -179,6 +179,77 @@ fn projects_and_libraries_are_left_alone() {
     assert!(t.scan("ok", false, Some("ok")).is_err());
 }
 
+/// Editors of video and sound find what they use by its place.
+#[test]
+fn never_out_of_a_project_with_video_or_sound() {
+    let t = Tmp::new("editing");
+    let ends = "PRPROJ prproj aep aepx veg kdenlive mlt osp sesx aup als flp cpr rpp ardour";
+    let mut tops = vec![];
+    for end in ends.split(' ') {
+        let top = format!("ok/{end} film");
+        for f in [
+            &format!("a.{end}"),
+            "beside.mp4",
+            "Media/a.mp4",
+            "Media/in/b.wav",
+        ] {
+            t.file(&format!("{top}/{f}"), 9999);
+        }
+        tops.push(top);
+    }
+    // These are folders that look like one file on a Mac.
+    let bundles = "a.fcpbundle a.imovielibrary a.logicx a.band";
+    bundles
+        .split(' ')
+        .for_each(|b| t.files(&format!("ok/{b}/in/a.mov")));
+    t.files("ok/a.mp4 ok/holiday/b.mp4 ok/holiday/b.jpg ok/holiday/prproj");
+    let s = t.scan("ok", true, None).unwrap();
+    let mine = [
+        "ok/a.mp4",
+        "ok/holiday/b.jpg",
+        "ok/holiday/b.mp4",
+        "ok/holiday/prproj",
+    ];
+    assert_eq!(groups(&s), mine);
+    let of = |w| s.skipped.iter().filter(|x| x.1 == w).count();
+    assert_eq!((of(Why::Project), of(Why::Library)), (tops.len(), 4));
+    // Chosen by hand, at the project or below it.
+    for top in &tops {
+        for p in [top.clone(), format!("{top}/Media/in")] {
+            let e = t.scan(&p, true, None).unwrap_err();
+            assert_eq!(e, format!("{top} belongs to a project"));
+        }
+    }
+}
+
+/// Programs keep their examples in the folder that Windows has for all users.
+#[test]
+fn never_the_shared_folder_of_windows() {
+    let t = Tmp::new("shared");
+    let shared = "Documents/Adobe/x/a.mp4 Pictures/a.jpg a.txt";
+    for top in ["Users/Public", "old/USERS/public"] {
+        shared
+            .split(' ')
+            .for_each(|f| t.files(&format!("{top}/{f}")));
+        for p in [top.to_string(), format!("{top}/Documents/Adobe")] {
+            let e = t.scan(&p, true, None).unwrap_err();
+            assert_eq!(e, format!("{top} belongs to a program or a library"));
+        }
+    }
+    // Elsewhere it is an ordinary name, and Ubuntu makes one too.
+    t.files("Users/me/Documents/a.pdf Users/me/Public/b.txt Public/c.txt home/me/Public/d.txt");
+    let s = t.scan("", true, None).unwrap();
+    let mine = [
+        "Public/c.txt",
+        "Users/me/Documents/a.pdf",
+        "Users/me/Public/b.txt",
+        "home/me/Public/d.txt",
+    ];
+    assert_eq!(groups(&s), mine);
+    let left = ["Users/Public", "old/USERS/public"];
+    assert_eq!(why(&s), left.map(|p| (p.to_string(), Why::Library)));
+}
+
 #[test]
 fn never_out_of_the_drive() {
     let (t, out) = (Tmp::new("in"), Tmp::new("out"));

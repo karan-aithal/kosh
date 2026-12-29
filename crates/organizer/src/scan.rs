@@ -96,8 +96,8 @@ pub(crate) fn is_library(name: &OsStr) -> bool {
         "windowsapps", "winsxs", "xboxgames",
     ];
     const ENDS: &[&str] = &[
-        ".app", ".aplibrary", ".lrdata", ".lrlibrary", ".mbox", ".photoslibrary", ".utm",
-        ".vmwarevm",
+        ".app", ".aplibrary", ".band", ".fcpbundle", ".imovielibrary", ".logicx", ".lrdata",
+        ".lrlibrary", ".mbox", ".photoslibrary", ".utm", ".vmwarevm",
     ];
     let name = name.as_bytes().to_ascii_lowercase();
     // `$Recycle.Bin`, `$WinREAgent` and others that Windows makes.
@@ -220,6 +220,11 @@ pub(crate) fn owner_of(names: &Names) -> Option<Why> {
         "settings.gradle.kts",
     ];
     const PROJECT_ENDS: &[&str] = &[".sln", ".xcodeproj", ".xcworkspace", ".uproject"];
+    // Editors of video and sound find what they use by its place too.
+    const EDITING: &[&str] = &[
+        ".aep", ".aepx", ".als", ".ardour", ".aup", ".cpr", ".flp", ".kdenlive", ".mlt", ".osp",
+        ".prproj", ".rpp", ".sesx", ".veg",
+    ];
     const LIBRARY: &[&str] = &["metadata.db", "digikam4.db", "libraryfolder.vdf"];
     let all: Vec<_> = names.iter().map(|n| n.0.as_bytes().to_ascii_lowercase()).collect();
     let has = |list: &[&str], ends: &[&str]| {
@@ -229,7 +234,7 @@ pub(crate) fn owner_of(names: &Names) -> Option<Why> {
     };
     // A scene of Blender finds its pictures by their place. Without them it is an ordinary file.
     let scene = has(&[], &[".blend"]) && has(&["textures", "assets", "materials"], &[]);
-    if scene || has(PROJECT, PROJECT_ENDS) {
+    if scene || has(PROJECT, PROJECT_ENDS) || has(&[], EDITING) {
         return Some(Why::Project);
     }
     has(LIBRARY, &[".vbox", ".vmx", ".lrcat"]).then_some(Why::Library)
@@ -346,11 +351,13 @@ impl Drive {
             return Some(Why::Library);
         }
         if let Some(above) = folder.parent().filter(|p| !p.as_os_str().is_empty()) {
-            // What apps keep on a phone, in a copy of it.
             let is = |n: &OsStr, l: &str| n.as_bytes().eq_ignore_ascii_case(l.as_bytes());
-            let phone = above.file_name().is_some_and(|n| is(n, "android"));
-            let app = phone && (is(name, "data") || is(name, "obb"));
-            return app.then_some(Why::Library);
+            let within = |l: &str| above.file_name().is_some_and(|n| is(n, l));
+            // What apps keep on a phone, in a copy of it.
+            let app = within("android") && (is(name, "data") || is(name, "obb"));
+            // Windows has it for all users, and programs put their examples there.
+            let shared = within("users") && is(name, "public");
+            return (app || shared).then_some(Why::Library);
         }
         let top = self.names(Path::new("")).unwrap_or_default();
         let is = |s: &&str| name.as_bytes().eq_ignore_ascii_case(s.as_bytes());
