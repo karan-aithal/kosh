@@ -1565,3 +1565,27 @@ Four causes:
 - The window's thread ended the watch on the old folder itself, and the kernel let it wait while the watch on the new one began (35 ms with 500,000 files). A thread of its own does that now. A new watch on the same folder can no longer be ended by the end of the old one (`crates/listing/src/watch.rs`, test `watching_the_same_folder_again_at_once_works`).
 
 Compared with the version before by pictures and selected files: list, grid, columns, tree and its arrows, back and forward, F5, live changes. No difference in what is shown or selected. Not tested: Orca, Wayland, the graphics card, hidden files first in a server folder (it still counts them), a drive that has to be read first.
+
+## Jumps through a list, 2026-12-29
+
+Jump, p95, real screen at 100 Hz, X11, 2560x1440, on a desktop in use, versions taken in turn. Budget: 1.5 frames, 15 ms.
+
+| | Before | Now |
+|---|---|---|
+| 500,000 files, graphics card | 16.9-17.9 ms, once 60.5 (6 runs) | 11.5-12.2 ms (6 runs) |
+| 1,000 files, graphics card | 16.8-17.7 ms (8 runs) | 11.3-12.3 ms (8 runs) |
+| 500,000 files, Cairo | 20.6-35.8 ms (3 runs) | 14.4-15.0 ms (3 runs) |
+
+Of 14 more runs of the new version with a probe on it, 12 took 11.5-14.6 ms, one 15.6 ms, one 60.5 ms (see below).
+
+A jump gives all of the about 200 rows GTK keeps another file. That took 12.5 ms of work, more than a frame:
+
+- The tint of every other row was a style class. When it changes, GTK works out the style of all that is in the row again: 5 ms, on every second jump. Now it is a state of the row (`ODD` in `pane/rows.rs`), below 1 ms.
+- The words for a screen reader were made twice for each row, 2 ms. Now once, and "today" and "yesterday" are worked out once a second. They are still set at once, not later.
+- The picture of a row is only styled again when it is another one.
+
+**The rare stall of about 60 ms, known since phase 1:** in a run that had it, Kosh was never busy for more than 19 ms, while 27 jumps began more than 40 ms apart. So Kosh waits there for the desktop to let it draw the next frame. Why the desktop does that was not looked into. It was seen in the version before as well.
+
+1,000 files are now all shown after 64-72 ms, budget 100 (8 runs; the version before 68-75 ms, so that came with the section above).
+
+Compared with the version before: pictures of list, grid, columns, tree, sorted, hidden files, rows that come and go, selected and hovered row; and all texts a screen reader gets in 15 such places, read over its own interface. The same. Not tested: Orca itself, Wayland, other themes that give `row:visited` a look of its own.

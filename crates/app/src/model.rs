@@ -1,5 +1,5 @@
 //! A `gio::ListModel` over a `listing::Listing`. Row objects are created on demand
-//! and hold nothing, so half a million files cost no half a million objects. Which file one stands
+//! and hold next to nothing, so half a million files cost no half a million objects. Which file one stands
 //! for is told by the position of its list item: that is right also after rows came or went.
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 use std::{
@@ -16,7 +16,10 @@ pub const ONE_BY_ONE: usize = 20;
 mod imp {
     use super::*;
     #[derive(Default)]
-    pub struct RowObject;
+    pub struct RowObject {
+        /// A cell was filled for it.
+        pub shown: std::cell::Cell<bool>,
+    }
     #[glib::object_subclass]
     impl ObjectSubclass for RowObject {
         const NAME: &'static str = "FmRow";
@@ -55,6 +58,9 @@ glib::wrapper! { pub struct FileModel(ObjectSubclass<imp::FileModel>) @implement
 impl RowObject {
     pub fn new() -> Self {
         glib::Object::new()
+    }
+    pub fn shown(&self) -> &std::cell::Cell<bool> {
+        &self.imp().shown
     }
 }
 

@@ -48,6 +48,11 @@ fn filled_by(f: &gtk::SignalListItemFactory, model: &FileModel, fill: &Fill) {
     });
 }
 
+/// Every other row, for its tint: `row:visited` in the style. Not a class, for which GTK works out
+/// the style of all that is in the row again: 5 ms for the 200 rows of a jump. Rows are no links,
+/// so nothing else uses this state.
+const ODD: gtk::StateFlags = gtk::StateFlags::VISITED;
+
 /// Picture and name in one line, for the list and the columns.
 pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
     let f = gtk::SignalListItemFactory::new();
@@ -71,13 +76,16 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
             let (Some(cell), Some(m)) = (it.child(), m.upgrade()) else {
                 return;
             };
-            mark_row(&cell, &m, it.position());
-            let odd = it.position() % 2 == 1;
-            if let Some(row) = row_of(&cell).filter(|r| r.has_css_class("odd") != odd) {
-                if odd {
-                    row.add_css_class("odd");
+            // Another file: the cell is about to be filled, which marks the row too.
+            let item = it.item().and_downcast::<RowObject>();
+            if item.is_none_or(|r| r.shown().get()) {
+                mark_row(&cell, &m, it.position());
+            }
+            if let Some(row) = row_of(&cell) {
+                if it.position() % 2 == 1 {
+                    row.set_state_flags(ODD, false);
                 } else {
-                    row.remove_css_class("odd");
+                    row.unset_state_flags(ODD);
                 }
             }
         });
@@ -85,11 +93,17 @@ pub fn name_cells(model: &FileModel) -> gtk::SignalListItemFactory {
     let weak = model.downgrade();
     let fill: Fill = Rc::new(move |it| {
         if let (Some(m), Some((b, img, label))) = (weak.upgrade(), parts(it)) {
+            if let Some(row) = it.item().and_downcast::<RowObject>() {
+                row.shown().set(true);
+            }
             let i = it.position() as usize;
             let l = m.list();
             let icon = listing::kind(l.name(i), l.row(i).is_dir).1;
-            img.set_icon_name(Some(icon));
-            img.set_css_classes(&["kind", icon]);
+            // Most rows get a file of the same kind. Setting the classes makes GTK style it again.
+            if img.icon_name().as_deref() != Some(icon) {
+                img.set_icon_name(Some(icon));
+                img.set_css_classes(&["kind", icon]);
+            }
             // set_text, never set_markup: file names are untrusted.
             let (mut dir, mut name) = split(l.name(i));
             if let Some(branch) = l.branch(i) {
@@ -258,6 +272,23 @@ pub(super) fn tiles(model: &FileModel, pictures: &Pictures) -> gtk::SignalListIt
     f
 }
 
+type Day = Option<(i32, i32, i32)>;
+
+/// Today and yesterday, worked out once a second and not for each row.
+fn days() -> (Day, Day) {
+    thread_local!(static KNOWN: Cell<(i64, (Day, Day))> = const { Cell::new((-1, (None, None))) });
+    let second = glib::real_time() / 1_000_000;
+    let (at, known) = KNOWN.get();
+    if at == second {
+        return known;
+    }
+    let now = glib::DateTime::now_local().ok();
+    let before = now.as_ref().and_then(|n| n.add_days(-1).ok());
+    let new = (now.map(|d| d.ymd()), before.map(|d| d.ymd()));
+    KNOWN.set((second, new));
+    new
+}
+
 /// "notes.md, Text, 2 kB, changed yesterday 14:05, 2 of 214": a row for a screen reader.
 pub(super) fn row_words(l: &listing::Listing, i: usize) -> String {
     let (row, name) = (l.row(i), seen(l.name(i)));
@@ -272,15 +303,12 @@ pub(super) fn row_words(l: &listing::Listing, i: usize) -> String {
     if !row.is_dir {
         s += &format!(", {}", glib::format_size(row.size));
     }
-    let at = glib::DateTime::from_unix_local(row.mtime);
-    if let (Ok(at), Ok(now)) = (at, glib::DateTime::now_local()) {
-        let same = |d: Result<glib::DateTime, _>| d.is_ok_and(|d| d.ymd() == at.ymd());
-        let day = if same(Ok(now.clone())) {
-            "today %H:%M"
-        } else if same(now.add_days(-1)) {
-            "yesterday %H:%M"
-        } else {
-            "%e %B %Y"
+    if let Ok(at) = glib::DateTime::from_unix_local(row.mtime) {
+        let (today, yesterday) = days();
+        let day = match Some(at.ymd()) {
+            d if d == today => "today %H:%M",
+            d if d == yesterday => "yesterday %H:%M",
+            _ => "%e %B %Y",
         };
         s += &format!(", changed {}", at.format(day).unwrap_or_default().trim());
     }
