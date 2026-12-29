@@ -1955,7 +1955,7 @@ fn activate(app: &gtk::Application, asked: Option<&folders::Asked>) {
     side_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     side_box.append(&sidebar::shelf());
     let (header, dual, preview_button) = header_bar();
-    let panel = preview::Preview::new(Some("win.preview"));
+    let panel = preview::Preview::new(Some("win.preview"), 800);
     panel.root.set_visible(false);
     panel.root.set_width_request(260);
     let win = gtk::ApplicationWindow::builder()

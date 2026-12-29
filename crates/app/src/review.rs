@@ -4,7 +4,9 @@ use crate::{
     find::number,
     label, language, look,
     pane::next_frame,
-    picker, props,
+    picker,
+    preview::{self, Aim, Preview},
+    props,
     rules::{self, files, short},
     sorting::{self, category, usual},
     suggest::{self, Which, With},
@@ -32,6 +34,10 @@ use std::{
 
 /// So many files sent to one folder by hand, and a rule for them is offered.
 const ALIKE: usize = 3;
+/// How wide the preview is.
+const BESIDE: i32 = 300;
+/// So long whoever reads for the preview may take to let go of a file.
+const LET_GO: Duration = Duration::from_millis(100);
 
 /// What the program found out, at one moment.
 struct Found {
@@ -365,6 +371,9 @@ struct Win {
     list: gtk::ListView,
     store: gio::ListStore,
     chosen: gtk::MultiSelection,
+    /// Of the selected file, beside the list.
+    preview: Rc<Preview>,
+    preview_button: gtk::ToggleButton,
     ones: RefCell<Vec<One>>,
     parts: RefCell<Vec<Part>>,
     /// The lines that are on the screen.
@@ -645,6 +654,48 @@ impl Win {
         let new: Vec<_> = new.into_iter().map(glib::BoxedAnyObject::new).collect();
         self.store.splice(at + 1, old as u32, &new);
         self.refresh();
+        self.look();
+    }
+
+    /// Shows what is in the selected file, if that is wanted.
+    fn look(&self) {
+        let review = self.pages.visible_child_name().as_deref() == Some("review");
+        if !review || !self.preview.root.is_visible() {
+            return self.preview.clear();
+        }
+        let set = self.chosen.selection();
+        // Not `picked`: a key held down with Shift may select very many.
+        let line = (set.size() == 1)
+            .then(|| self.line(set.minimum()))
+            .flatten();
+        self.preview.show(match line {
+            Some(Line::One(i)) => {
+                let o = &self.ones.borrow()[i];
+                let d = self.draft.borrow();
+                let group = d.found.as_ref().zip(o.group).map(|(f, g)| &f.groups[g]);
+                let known = group.and_then(|g| g.iter().find(|f| f.path == o.path));
+                Aim::One(preview::Item {
+                    path: self.known.borrow().drive.path.join(&o.path),
+                    is_dir: false,
+                    size: known.map_or(0, |f| f.size),
+                    mtime: known.map_or(0, |f| f.mtime),
+                })
+            }
+            None if set.size() > 1 => Aim::Many(set.size()),
+            _ => Aim::Nothing,
+        });
+    }
+
+    /// Shows or hides the preview. The window grows by it, so that the list keeps its room.
+    fn turn_preview(&self, on: bool) {
+        self.preview.root.set_visible(on);
+        let by = if on { BESIDE } else { -BESIDE };
+        self.win
+            .set_default_width(self.win.default_width().saturating_add(by).max(BESIDE));
+        if let Some(app) = self.app.upgrade() {
+            app.set_review_preview(on);
+        }
+        self.look();
     }
 
     /// Asks where the selected files are to go.
@@ -794,6 +845,10 @@ impl Win {
         let page = if name == "moving" { "busy" } else { name };
         self.pages.set_visible_child_name(page);
         self.moving.set(name == "moving");
+        if name != "review" {
+            // Nothing holds a file open while files are looked at or moved.
+            self.preview.clear();
+        }
         let (step, back, next) = match name {
             "folders" => ("1 of 3: Choose folders", false, "_Next"),
             "into" => ("2 of 3: Where files may go", true, "_Next"),
@@ -903,6 +958,7 @@ impl Win {
         self.watch(going.clone(), round, "Looked at");
         let (drive, home) = (self.known.borrow().drive.clone(), glib::home_dir());
         let (quick, w) = (app.quick.clone(), Rc::downgrade(self));
+        let looked = self.preview.root.is_visible();
         // Labels are there to judge it by, so it has no say in which files are asked about.
         let read = (!label::on()).then(|| app.prefs.borrow().local());
         glib::spawn_future_local(async move {
@@ -911,6 +967,10 @@ impl Win {
                 Some(None) => Some(None),
                 None => None,
             };
+            if looked {
+                // Or the file that was shown would count as open in a program.
+                glib::timeout_future(LET_GO).await;
+            }
             let work = gio::spawn_blocking(move || {
                 let ops = quick.lock().unwrap_or_else(|e| e.into_inner()).sibling();
                 look_through(&drive, &places, inside, &ops?, &home, read, &going)
@@ -1021,6 +1081,9 @@ impl Win {
             Key::space => self.toggle(self.picked_ones()),
             Key::m | Key::M => self.choose(),
             Key::r | Key::R => self.make_rule(),
+            Key::p | Key::P => self
+                .preview_button
+                .set_active(!self.preview_button.is_active()),
             Key::Left => at.into_iter().for_each(|a| self.unfold(a, Some(false))),
             Key::Right => at.into_iter().for_each(|a| self.unfold(a, Some(true))),
             _ => return false,
@@ -1100,6 +1163,12 @@ impl Win {
             }
         });
         self.list.set_factory(Some(&make));
+        let w = Rc::downgrade(self);
+        self.chosen.connect_selection_changed(move |_, _, _| {
+            if let Some(w) = w.upgrade() {
+                w.look();
+            }
+        });
         let w = Rc::downgrade(self);
         self.list.connect_activate(move |_, at| {
             if let Some(w) = w.upgrade() {
@@ -1396,6 +1465,7 @@ pub fn open(app: &Rc<App>) {
 }
 
 fn show(app: &Rc<App>, known: rules::Known) {
+    let beside = app.prefs.borrow().review_preview();
     let drive = match (known.drive.path.file_name(), known.base.file_name()) {
         // The home folder is what people know.
         (_, Some(_)) => "your home folder".to_owned(),
@@ -1406,7 +1476,7 @@ fn show(app: &Rc<App>, known: rules::Known) {
         .transient_for(&app.win)
         .modal(true)
         .title("Tidy up")
-        .default_width(860)
+        .default_width(860 + if beside { BESIDE } else { 0 })
         .default_height(600)
         .build();
     look::escape_closes(&win);
@@ -1466,7 +1536,16 @@ fn show(app: &Rc<App>, known: rules::Known) {
     let three = column();
     let made = words("", "dim-label");
     let again = gtk::Button::with_mnemonic("Look _again");
-    three.append(&line(&[made.upcast_ref(), again.upcast_ref()]));
+    let preview_button = gtk::ToggleButton::with_label("Preview");
+    preview_button.set_tooltip_text(Some("Show what is in the selected file (P)"));
+    // The list keeps the keys.
+    preview_button.set_focus_on_click(false);
+    preview_button.set_active(beside);
+    three.append(&line(&[
+        made.upcast_ref(),
+        preview_button.upcast_ref(),
+        again.upcast_ref(),
+    ]));
     let offer_text = props::text("");
     offer_text.set_selectable(false);
     let make = gtk::Button::with_mnemonic("Make a r_ule");
@@ -1480,8 +1559,20 @@ fn show(app: &Rc<App>, known: rules::Known) {
     let list = gtk::ListView::builder().model(&chosen).build();
     list.add_css_class("review");
     look::spoken(&list, "Suggestions");
-    three.append(&scrolled(list.upcast_ref()));
-    let keys = "Space ticks. M changes the folder. R makes a rule. Left and Right close and open.";
+    let preview = Preview::new(None, 800);
+    preview.root.set_width_request(BESIDE);
+    preview.root.set_visible(beside);
+    // The list keeps its width, whatever the preview shows.
+    let both = gtk::Paned::builder()
+        .start_child(&scrolled(list.upcast_ref()))
+        .end_child(&preview.root)
+        .resize_end_child(false)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .build();
+    three.append(&both);
+    let keys = "Space ticks. M changes the folder. R makes a rule. P shows what is in the file. \
+                Left and Right close and open.";
     three.append(&words(keys, "small"));
     pages.add_named(&three, Some("review"));
     let four = column();
@@ -1566,6 +1657,8 @@ fn show(app: &Rc<App>, known: rules::Known) {
         list,
         store,
         chosen,
+        preview,
+        preview_button,
         ones: RefCell::default(),
         parts: RefCell::default(),
         bound: RefCell::default(),
@@ -1594,6 +1687,12 @@ fn show(app: &Rc<App>, known: rules::Known) {
     on(&edit_folders, Win::edit_folders);
     on(&edit_rules, |w| w.edit_rules(None, Win::check));
     on(&again, Win::start);
+    let own = Rc::downgrade(&w);
+    w.preview_button.connect_toggled(move |b| {
+        if let Some(w) = own.upgrade() {
+            w.turn_preview(b.is_active());
+        }
+    });
     on(&no, |w| w.offer.set_visible(false));
     on(&make, |w| {
         w.offer.set_visible(false);
@@ -1615,6 +1714,7 @@ fn show(app: &Rc<App>, known: rules::Known) {
         if let Some(w) = own.take() {
             w.turn();
             w.renew().stop.store(true, Relaxed);
+            w.preview.clear();
         }
         glib::Propagation::Proceed
     });

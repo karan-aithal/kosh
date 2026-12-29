@@ -101,7 +101,7 @@ P8-03 to P8-08 come after the release, on a branch, so that the version being tr
 | P8-06 | open: owner decides |
 | P8-07 | open: owner decides |
 | P8-08 | open |
-| P8-09 | open, may be done at any time |
+| P8-09 | done, see "Sorting: preview beside the suggestions (P8-09)" at the end |
 | P8-10 | open, after P8-03 |
 
 ## Where the screenshots in the owner's `references/` folder lead
@@ -1617,3 +1617,15 @@ Done on 2026-12-29. With "look into folders inside" on, files out of Godot, Unit
 - **Known cost:** one such file lying loose in Downloads makes Kosh refuse all of Downloads, as a loose `Makefile` did before. New for `settings.gradle`, a `.uproject` file, or a `.blend` file beside a folder `assets`.
 - Known limit: a Blender file whose pictures lie in a folder with another name, or right beside it, is still offered.
 - Tested with made-up folders only, in a sandbox. Not tested: real projects of these programs.
+
+## Sorting: preview beside the suggestions (P8-09)
+
+Done on 2026-12-29. In the third step of "Tidy up this drive", P or the button "Preview" shows what is in the selected file beside the list, with the `Preview` of the main window. Off at first; the choice is kept (`review_preview` in the settings file, also in the settings window).
+
+- The list keeps the keyboard and its width. Space still ticks. For several files it says how many, for a folder of suggestions nothing. What was skipped can be looked at too.
+- It is emptied whenever the list is left: before moving, "Look again", "Back" and closing. The helper that reads lets go of the file within some 20 ms; "Look again" waits 100 ms for that, or the file would count as open in a program.
+- The panel of the main window now also shows the date of items of which a list knows only the path.
+- Down held for 12 s in a list of about 10,000 suggestions (some 280 lines passed), under `strace`, Cairo, in a hidden window, one run each: the main thread was busy for at most 42.5 ms with the preview, 39.5 ms without. Limit 50. The preview only reads after 80 ms of rest, so while the key is held it hardly reads at all.
+- Tried in a sandbox with demo files only: PDF, text, several files, a folder; a PDF that takes seconds to draw, left by moving, "Look again", hiding and closing; 10,003 files moved while it was being read, and "Undo all": names, times and sizes as before.
+- For such a try the demo folder has to look like a drive of its own, since everything under `/tmp` belongs to the system: a small library loaded before Kosh gives it another `/proc/self/mountinfo`.
+- Not tested: a real drive, a real graphics card, Wayland, a screen reader.

@@ -90,22 +90,24 @@ struct How {
 fn look_at(i: &Item, how: How, stop: &AtomicBool) -> Seen {
     let name = i.path.file_name().unwrap_or_default();
     let mut rows = vec![];
-    let known = i.mtime > 0;
     let far = remote::split(&i.path).is_some();
     let meta = if far {
         None
     } else {
         fs::metadata(&i.path).ok()
     };
-    if !i.is_dir {
+    let is_dir = i.is_dir || meta.as_ref().is_some_and(fs::Metadata::is_dir);
+    if !is_dir {
         let size = meta.as_ref().map_or(i.size, fs::Metadata::len);
         rows.push(("Size", glib::format_size(size).into()));
     }
-    rows.extend(
-        props::when(i.mtime)
-            .filter(|_| known)
-            .map(|t| ("Modified", t)),
-    );
+    // Not every list knows it.
+    let mtime = match i.mtime {
+        0 => meta.as_ref().map_or(0, MetadataExt::mtime),
+        t => t,
+    };
+    let when = props::when(mtime).filter(|_| mtime > 0);
+    rows.extend(when.map(|t| ("Modified", t)));
     if let Some(m) = &meta {
         rows.push(("Permissions", props::mode_text(m.mode())));
     }
@@ -487,8 +489,8 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// `close`: with a title and a button for that.
-    pub fn new(close: Option<&str>) -> Rc<Preview> {
+    /// `close`: with a title and a button for that. `side`: the longest side of a picture.
+    pub fn new(close: Option<&str>, side: u16) -> Rc<Preview> {
         let column = || gtk::Box::new(gtk::Orientation::Vertical, 0);
         let root = column();
         root.add_css_class("preview");
@@ -630,7 +632,7 @@ impl Preview {
             pages,
             as_text: Cell::default(),
             pdf: Cell::default(),
-            side: if close.is_some() { 800 } else { 2000 },
+            side,
             icon,
             note,
             part,
@@ -1173,7 +1175,7 @@ pub fn quick(app: &Rc<App>) {
         .default_width(760)
         .default_height(620)
         .build();
-    let preview = Preview::new(None);
+    let preview = Preview::new(None, 2000);
     win.set_child(Some(&preview.root));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);

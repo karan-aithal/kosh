@@ -79,7 +79,8 @@ const ICONS: [&str; 4] = [
 /// Key, label, default.
 /// Position in `FLAGS`.
 const PREVIEW: usize = 4;
-const FLAGS: [(&str, &str, bool); 5] = [
+const REVIEW_PREVIEW: usize = 5;
+const FLAGS: [(&str, &str, bool); 6] = [
     ("folders_first", "Folders before files", true),
     ("show_hidden", "Show hidden files", false),
     ("confirm_trash", "Ask before moving to the trash", false),
@@ -89,6 +90,11 @@ const FLAGS: [(&str, &str, bool); 5] = [
         false,
     ),
     ("preview", "Show a preview beside the files", false),
+    (
+        "review_preview",
+        "Show a preview beside suggestions for sorting",
+        false,
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +131,10 @@ impl Prefs {
     /// How folders without a view of their own are shown.
     pub fn view(&self) -> View {
         [View::List, View::Grid, View::Columns][self.picks[2]]
+    }
+    /// Whether the window that tidies up shows what is in the selected file.
+    pub fn review_preview(&self) -> bool {
+        self.flags[REVIEW_PREVIEW]
     }
     /// The name of the program's icon.
     pub fn icon(&self) -> &'static str {
@@ -459,6 +469,13 @@ impl App {
     pub fn toggle_preview(self: &Rc<Self>) {
         let mut p = self.prefs.borrow().clone();
         p.flags[PREVIEW] = !p.flags[PREVIEW];
+        self.use_prefs(p);
+        self.save_prefs();
+    }
+
+    pub fn set_review_preview(self: &Rc<Self>, on: bool) {
+        let mut p = self.prefs.borrow().clone();
+        p.flags[REVIEW_PREVIEW] = on;
         self.use_prefs(p);
         self.save_prefs();
     }

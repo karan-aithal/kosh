@@ -137,7 +137,7 @@ All of them are in the menu and in Ctrl+Shift+P.
 
 1. Choose the folders to look through.
 2. Say which folders files may go to.
-3. Look through the suggestions. Space ticks, M sends a file to another folder, R makes a rule for files like it.
+3. Look through the suggestions. Space ticks, M sends a file to another folder, R makes a rule for files like it, P shows beside the list what is in the selected file.
 
 Files stay on their drive. The system, installed programs and projects are never sorted. Only drives with ext4 or NTFS are offered.
 
