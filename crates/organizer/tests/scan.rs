@@ -246,6 +246,13 @@ fn never_the_shared_folder_of_windows() {
         "home/me/Public/d.txt",
     ];
     assert_eq!(groups(&s), mine);
+    // The report on labelled files asks the same about one folder.
+    let d = Drive::open(&t.0).unwrap();
+    let of = |p| d.left_alone(Path::new(p), None);
+    let (at, _) = of("Users/Public/Documents/Adobe/x").unwrap().unwrap();
+    assert_eq!(at, Path::new("Users/Public"));
+    assert_eq!(of("Users/me/Documents").unwrap(), None);
+    assert!(of("gone").is_err());
     let left = ["Users/Public", "old/USERS/public"];
     assert_eq!(why(&s), left.map(|p| (p.to_string(), Why::Library)));
 }

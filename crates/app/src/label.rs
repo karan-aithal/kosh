@@ -345,7 +345,7 @@ fn compare() -> io::Result<String> {
     drives.dedup();
     let (there, home) = (organizer::drives()?, glib::home_dir());
     for (n, uuid) in drives.into_iter().enumerate() {
-        let mine: Vec<_> = all.iter().filter(|l| l.drive == *uuid).collect();
+        let mut mine: Vec<_> = all.iter().filter(|l| l.drive == *uuid).collect();
         let Some(d) = there.iter().find(|d| d.uuid == *uuid) else {
             out += &format!(
                 "\nDrive {}: not connected, {} files left out\n",
@@ -354,6 +354,15 @@ fn compare() -> io::Result<String> {
             );
             continue;
         };
+        let on = Drive::open(&d.path)?;
+        let own_home = home.strip_prefix(&d.path).ok();
+        let labelled = mine.len();
+        // What a newer version leaves alone would only be counted as wrong.
+        mine.retain(|l| {
+            let folder = l.item.path.parent().unwrap_or(Path::new(""));
+            !matches!(on.left_alone(folder, own_home), Ok(Some(_)))
+        });
+        let alone = labelled - mine.len();
         let cats: Vec<_> = kept.categories(uuid)?.into_iter().map(category).collect();
         let own: Vec<_> = kept.rules(uuid)?.iter().map(rules::rule).collect();
         let (own, worker) = (Own::new(&own, &cats), worker::beside().unwrap_or_default());
@@ -365,7 +374,6 @@ fn compare() -> io::Result<String> {
             seen: &AtomicUsize::new(0),
         };
         let groups: Vec<_> = mine.iter().map(|l| vec![l.item.clone()]).collect();
-        let on = Drive::open(&d.path)?;
         let picks = rules.picks(&on, &groups, &AtomicBool::new(false))?;
         let mut better = picks.clone();
         let with = With {
@@ -381,7 +389,7 @@ fn compare() -> io::Result<String> {
             &worker,
             &Going::default(),
         )?;
-        let base = home.strip_prefix(&d.path).unwrap_or(Path::new(""));
+        let base = own_home.unwrap_or(Path::new(""));
         let mut by = vec![Score::default(); cats.len()];
         let mut lost = 0;
         for ((l, p), b) in mine.iter().zip(&picks).zip(&better) {
@@ -408,7 +416,10 @@ fn compare() -> io::Result<String> {
                 by[place.category].count(truth, p);
             }
         }
-        out += &format!("\nDrive {}, {} files:\n", n + 1, mine.len());
+        out += &format!("\nDrive {}, {labelled} files:\n", n + 1);
+        if alone > 0 {
+            out += &format!("  not counted: {alone}, in folders that are left alone now\n");
+        }
         for (c, s) in cats.iter().zip(&by).filter(|(_, s)| s.files > 0) {
             let name = visible(Path::new(&rules::short(&c.folder, base)).as_os_str());
             out += &format!(

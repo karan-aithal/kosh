@@ -399,6 +399,31 @@ impl Drive {
         self.dir(dir).is_ok_and(may)
     }
 
+    /// The folder that keeps files in `folder` from being sorted, and why: this one, or one above
+    /// it. `home` as in `How`.
+    pub fn left_alone<'a>(
+        &self,
+        folder: &'a Path,
+        home: Option<&Path>,
+    ) -> io::Result<Option<(&'a Path, &'static str)>> {
+        for p in folder.ancestors() {
+            if p.file_name().is_some_and(is_hidden) {
+                return Ok(Some((p, "is hidden")));
+            }
+            let names = match self.names(p) {
+                Err(e) if p == folder => return Err(e),
+                // One above that can't be read says nothing about this one.
+                r => r.unwrap_or_default(),
+            };
+            let own = p != folder && home == Some(p);
+            let why = owner_of(&names).filter(|_| !own);
+            if let Some(why) = why.or_else(|| self.installed(p, &names, home)) {
+                return Ok(Some((p, why.text())));
+            }
+        }
+        Ok(None)
+    }
+
     /// Looks through `folder` for files that may be sorted. Changes nothing. An error means that
     /// nothing in this folder may be, and says why.
     pub fn scan(&self, folder: &Path, how: &How, stop: &AtomicBool) -> io::Result<Scan> {
@@ -412,23 +437,8 @@ impl Drive {
             };
             Err(io::Error::other(format!("{name} {why}")))
         };
-        // Whatever is above it counts too.
-        for p in folder.ancestors() {
-            if p.file_name().is_some_and(is_hidden) {
-                return refuse(p, "is hidden");
-            }
-            let names = match self.names(p) {
-                Err(e) if p == folder => return Err(e),
-                // One above that can't be read says nothing about this one.
-                r => r.unwrap_or_default(),
-            };
-            let home = p != folder && how.home == Some(p);
-            if let Some(why) = owner_of(&names).filter(|_| !home) {
-                return refuse(p, why.text());
-            }
-            if let Some(why) = self.installed(p, &names, how.home) {
-                return refuse(p, why.text());
-            }
+        if let Some((p, why)) = self.left_alone(folder, how.home)? {
+            return refuse(p, why);
         }
         if !self.may_change(folder) {
             return refuse(folder, Why::NoPermission.text());
