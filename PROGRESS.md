@@ -1699,3 +1699,20 @@ Done on 2026-12-30, after the owner could not tidy up their folder below `Users`
 - Left alone from now on, at the owner's wish: every folder named `temp` or `tmp`, on all drives. Also `Saved Games`, `My Games`, `Rainmeter` and `Users/Default`.
 - **Why Rainmeter:** a dry run on the owner's folder, names only, offered 8,882 files, 7,322 of them skins of Rainmeter. Now 1,545. Folders of other programs in Documents may still be offered; `go` and `iCloudDrive` are.
 - Tried in a sealed window with a made-up person: 3 ordinary files moved; project, skins, `Temp`, `AppData` and a loose `.jar` stayed. Not tested: a move on the real drive.
+
+## Sorting: the sample is large enough (P8-02)
+
+2026-12-30, version 30207e7. 560 files labelled on two drives, 164 of them set aside because they lie in folders that are left alone now. Rules alone, 396 files counted.
+
+| With a tick | Ticked | Right |
+|---|---|---|
+| Two thirds, for tuning | 178 | 174 |
+| One third, held back | 91 | 90 |
+| Both | 269 | 264 (98%) |
+
+- The 171 new files are from Downloads of the owner's Windows folder: all 114 ticked suggestions right. The 5 wrong ones are from the 14 files labelled before in two other folders, as "none of these".
+- Archives, without a tick: 39 suggested, 5 right (both drives).
+- No suggestion for 88 files. Among the new ones are 23 `.torrent` files, which the owner puts into Documents.
+- Still one person, and the rules about folders were changed after looking at labels of this drive, so the held back third is no fresh proof of those.
+- The language models are still not measured: all documents go into one folder.
+- With `--label` the window looks the same as for tidying up, and the owner took labelling for moving. Nothing was moved on the real drive so far.
