@@ -31,7 +31,10 @@ impl Tmp {
         f.set_modified(then).unwrap();
     }
     fn files(&self, names: &str) {
-        names.split(' ').for_each(|n| self.file(n, 9999));
+        // `~` stands for a blank.
+        names
+            .split(' ')
+            .for_each(|n| self.file(&n.replace('~', " "), 9999));
     }
     fn scan(&self, folder: &str, inside: bool, home: Option<&str>) -> Result<Scan, String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -443,4 +446,79 @@ fn a_drive_with_a_system_on_it() {
     t.files("Intel/a.txt opt/b.txt loose.txt");
     let s = t.scan("", true, None).unwrap();
     assert_eq!(groups(&s), ["Intel/a.txt", "loose.txt", "opt/b.txt"]);
+}
+
+/// Programs leave the same things in the folder of a person on Windows as in the home folder.
+#[test]
+fn a_person_on_a_drive_of_windows() {
+    let t = Tmp::new("person");
+    let me = "Users/me";
+    t.files("Users/me/NTUSER.DAT Users/me/AppData/Local/x.txt Users/me/.vscode/x");
+    t.files("Users/me/bin/tool.txt Users/me/lib/x.txt Users/me/loose.pdf");
+    t.files("Users/me/Downloads/a.pdf Users/me/Downloads/b.jar Users/me/Downloads/setup.exe");
+    t.files("Users/me/Downloads/dir/c.pdf Users/me/Documents/d.pdf");
+    // These stay, in there too.
+    t.files("Users/me/code/.git/x Users/me/code/readme.txt Users/me/web/.vscode/x");
+    t.files("Users/me/web/page.txt Users/me/Downloads/app/x.dll Users/me/Downloads/app/a.txt");
+    t.files("Users/me/Saved~Games/a.txt Users/me/Documents/My~Games/b.txt");
+    t.files("Users/me/Documents/Rainmeter/Skins/a.png");
+    let near = ["Downloads/a.pdf", "Downloads/setup.exe"].map(|f| format!("{me}/{f}"));
+    let s = t.scan("Users/me/Downloads", false, None).unwrap();
+    assert_eq!(groups(&s), near);
+    let mine = [
+        "Documents/d.pdf",
+        "Downloads/a.pdf",
+        "Downloads/dir/c.pdf",
+        "Downloads/setup.exe",
+        "bin/tool.txt",
+        "lib/x.txt",
+        "loose.pdf",
+    ];
+    let mine = mine.map(|f| format!("{me}/{f}"));
+    // By itself, and on the way down from the top.
+    for from in [me, "Users", ""] {
+        let s = t.scan(from, true, None).unwrap();
+        assert_eq!(groups(&s), mine, "{from}");
+        let left = [
+            ("AppData", Why::Library),
+            ("Documents/My Games", Why::Library),
+            ("Documents/Rainmeter", Why::Library),
+            ("Downloads/app", Why::Library),
+            ("Downloads/b.jar", Why::Library),
+            ("NTUSER.DAT", Why::Library),
+            ("Saved Games", Why::Library),
+            ("code", Why::Project),
+            ("web", Why::Project),
+        ];
+        assert_eq!(why(&s), left.map(|(p, w)| (format!("{me}/{p}"), w)));
+    }
+    let d = Drive::open(&t.0).unwrap();
+    let to = d.category_folder(Path::new(""), "Users/me/Documents");
+    assert_eq!(to, Ok("Users/me/Documents".into()));
+    // Offered by name, without looking for them. Not of the one that Windows copies for new people.
+    t.files("Users/Default/NTUSER.DAT Users/Default/AppData/x Users/Default/Documents/x");
+    let f = Found {
+        path: t.0.clone(),
+        uuid: "1".into(),
+        kind: Kind::Ntfs,
+        system_name: "fuseblk".into(),
+    };
+    let want = ["", "Users", "Users/me/Documents", "Users/me/Downloads"].map(PathBuf::from);
+    assert_eq!(f.offers(Path::new("/none"), &[]).unwrap(), want);
+    // One of the two signs is not enough, and a project itself is still one.
+    t.files("other/NTUSER.DAT other/.vscode/x other/a.txt");
+    assert!(t.scan("other", true, None).is_err());
+    t.files("Users/me/package.json");
+    assert!(t.scan(me, true, None).is_err());
+}
+
+#[test]
+fn never_out_of_a_temp_folder() {
+    let t = Tmp::new("temp");
+    t.files("temp/a.pdf D/Temp/b.pdf D/TMP/in/c.pdf D/temperature/d.pdf D/temp.pdf");
+    let s = t.scan("", true, None).unwrap();
+    assert_eq!(groups(&s), ["D/temp.pdf", "D/temperature/d.pdf"]);
+    let left = ["D/TMP", "D/Temp", "temp"];
+    assert_eq!(why(&s), left.map(|p| (p.to_string(), Why::Library)));
+    assert!(t.scan("D/TMP/in", true, None).is_err());
 }

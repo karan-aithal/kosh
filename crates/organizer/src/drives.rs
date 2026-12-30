@@ -132,7 +132,7 @@ impl Found {
 
     /// Folders to offer, as paths on this drive. `usual` are Downloads, Pictures and so on. On a
     /// drive with the system or the home folder only those, elsewhere the drive itself and the
-    /// folders at its top.
+    /// folders at its top, and the usual ones of the people on a drive of Windows.
     pub fn offers(&self, home: &Path, usual: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
         let mut all: Vec<PathBuf> = vec![];
         if home.starts_with(&self.path) || self.path == Path::new("/") {
@@ -154,6 +154,25 @@ impl Found {
                 let hidden = crate::scan::is_hidden(&name) || drive.named(name.as_ref()).is_some();
                 if !hidden && e.file_type().is_ok_and(|t| t.is_dir()) {
                     all.push(name.into());
+                }
+            }
+            for e in fs::read_dir(self.path.join("Users"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let person = Path::new("Users").join(e.file_name());
+                // Not of the one that Windows copies for new people.
+                if drive.named(&person).is_some() {
+                    continue;
+                }
+                if drive
+                    .names(&person)
+                    .is_ok_and(|n| crate::scan::is_person(&n))
+                {
+                    let usual = "Desktop Documents Downloads Music Pictures Videos".split(' ');
+                    let usual = usual.map(|n| person.join(n));
+                    all.extend(usual.filter(|p| drive.dir(p).is_ok()));
                 }
             }
         }

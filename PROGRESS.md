@@ -1685,6 +1685,17 @@ Done on 2026-12-29. In the third step of "Tidy up this drive", P or the button "
 - **Known cost:** one such project file lying loose in Downloads or Videos makes Kosh refuse all of that folder. Files of the owner's own in `Users/Public` are never offered.
 - **Known limit:** media beside the folder of the project, not in or below it (`Film/Project/a.prproj` and `Film/Footage/a.mp4`), is still offered. DaVinci Resolve and Pro Tools are not recognised.
 - `--label-report` now sets such files aside: labelled files in a folder that is left alone today are counted in a line of their own and not as wrong (`Drive::left_alone`, the same check that starts a scan). On the labels of that day: 83 set aside on the second drive, none on the first, whose numbers stay the same.
-- Provisional, the owner was still labelling: 95 more files on the second drive, again all "none of these". 13 suggested, 10 of them with a tick, none right. 81 of the 95 are in one folder `temp` at the top of the drive, most without an ending. Nothing was changed for this.
+- Provisional, the owner was still labelling: 95 more files on the second drive, again all "none of these". 13 suggested, 10 of them with a tick, none right. 81 of the 95 are in one folder `temp` at the top of the drive, most without an ending. See the next section.
 - Tested with made-up files only, in a sandbox; the new tests failed before the change. Not tested: the window, real projects of these programs, the real drive.
 - Seen once in some 60 runs: `what_belongs_together_stays_together` failed, before the change. Probably a file of that test counted as open in a program while the test beside it started one; not proven, not fixed.
+
+## Sorting: the folder of a person on a Windows drive (P8-01)
+
+Done on 2026-12-30, after the owner could not tidy up their folder below `Users` on the second drive: "belongs to a project". It holds `.vscode`, which the editor leaves there, so everything below it was refused as well.
+
+- `is_person` in `organizer/src/scan.rs`: a folder with `NTUSER.DAT` and `AppData` is that of a person. Like the home folder it is not taken for a program, and signs of a project in it do not count for what is below. `.vscode` and `.idea` in it are no project; `package.json`, `.git` and others still are, if the folder itself is chosen.
+- Looking into folders inside, Downloads and the other usual folders of a person (also of the home folder) are no longer skipped as a whole because of a loose `.jar` or licence. Such files themselves stay.
+- `Found::offers` also gives Desktop, Documents, Downloads, Music, Pictures and Videos of each person in `Users`. New folders to sort into still go to the top of the drive.
+- Left alone from now on, at the owner's wish: every folder named `temp` or `tmp`, on all drives. Also `Saved Games`, `My Games`, `Rainmeter` and `Users/Default`.
+- **Why Rainmeter:** a dry run on the owner's folder, names only, offered 8,882 files, 7,322 of them skins of Rainmeter. Now 1,545. Folders of other programs in Documents may still be offered; `go` and `iCloudDrive` are.
+- Tried in a sealed window with a made-up person: 3 ordinary files moved; project, skins, `Temp`, `AppData` and a loose `.jar` stayed. Not tested: a move on the real drive.

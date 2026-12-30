@@ -89,10 +89,10 @@ pub(crate) fn is_library(name: &OsStr) -> bool {
     const NAMES: &[&str] = &[
         "appdata", "applications", "battle.net", "calibre library", "dist-packages", "drive_c",
         "ea games", "efi", "epic games", "game", "games", "gog games", "lost+found", "maildir", "msocache",
-        "node_modules", "origin games", "perflogs", "program files", "program files (arm)",
-        "program files (x86)", "programdata", "recovery", "riot games", "site-packages", "snap",
+        "my games", "node_modules", "origin games", "perflogs", "program files", "program files (arm)",
+        "program files (x86)", "programdata", "rainmeter", "recovery", "riot games", "saved games", "site-packages", "snap",
         "steam", "steamapps", "steamlibrary", "system volume information", "system32", "syswow64",
-        "thunderbird", "ubisoft", "virtualbox vms", "vmware", "windows", "windows.old",
+        "temp", "thunderbird", "tmp", "ubisoft", "virtualbox vms", "vmware", "windows", "windows.old",
         "windowsapps", "winsxs", "xboxgames",
     ];
     const ENDS: &[&str] = &[
@@ -211,6 +211,17 @@ fn collects(folder: &Path, home: Option<&Path>) -> bool {
 
 pub(crate) type Names = Vec<(OsString, FileType)>;
 
+/// The folder of a person on a drive of Windows. Like the home folder, programs leave things in it
+/// that look like a project or a program.
+pub(crate) fn is_person(names: &Names) -> bool {
+    let has = |l: &str| {
+        names
+            .iter()
+            .any(|n| n.0.as_bytes().eq_ignore_ascii_case(l.as_bytes()))
+    };
+    has("ntuser.dat") && has("appdata")
+}
+
 /// What a folder belongs to, by the names in it. Capitals don't matter.
 #[rustfmt::skip]
 pub(crate) fn owner_of(names: &Names) -> Option<Why> {
@@ -226,7 +237,11 @@ pub(crate) fn owner_of(names: &Names) -> Option<Why> {
         ".prproj", ".rpp", ".sesx", ".veg",
     ];
     const LIBRARY: &[&str] = &["metadata.db", "digikam4.db", "libraryfolder.vdf"];
-    let all: Vec<_> = names.iter().map(|n| n.0.as_bytes().to_ascii_lowercase()).collect();
+    let mut all: Vec<_> = names.iter().map(|n| n.0.as_bytes().to_ascii_lowercase()).collect();
+    if is_person(names) {
+        // Settings of an editor.
+        all.retain(|n| n != b".vscode" && n != b".idea");
+    }
     let has = |list: &[&str], ends: &[&str]| {
         all.iter().any(|n| {
             list.iter().any(|l| l.as_bytes() == n) || ends.iter().any(|e| n.ends_with(e.as_bytes()))
@@ -355,8 +370,8 @@ impl Drive {
             let within = |l: &str| above.file_name().is_some_and(|n| is(n, l));
             // What apps keep on a phone, in a copy of it.
             let app = within("android") && (is(name, "data") || is(name, "obb"));
-            // Windows has it for all users, and programs put their examples there.
-            let shared = within("users") && is(name, "public");
+            // Windows has these for all users, and programs put their examples there.
+            let shared = within("users") && (is(name, "public") || is(name, "default"));
             return (app || shared).then_some(Why::Library);
         }
         let top = self.names(Path::new("")).unwrap_or_default();
@@ -373,8 +388,9 @@ impl Drive {
     ) -> Option<Why> {
         // The top of a drive with a system has `bin` and `lib` too. See `system_folders`.
         let top = folder.as_os_str().is_empty() && !system_folders(names).is_empty();
-        let own = home == Some(folder);
-        let is = !top && !own && is_program(names) || !collects(folder, home) && has_parts(names);
+        let own = home == Some(folder) || is_person(names);
+        let is = !top && !own && is_program(names)
+            || !own && !collects(folder, home) && has_parts(names);
         self.named(folder).or(is.then_some(Why::Library))
     }
 
@@ -415,7 +431,7 @@ impl Drive {
                 // One above that can't be read says nothing about this one.
                 r => r.unwrap_or_default(),
             };
-            let own = p != folder && home == Some(p);
+            let own = p != folder && (home == Some(p) || is_person(&names));
             let why = owner_of(&names).filter(|_| !own);
             if let Some(why) = why.or_else(|| self.installed(p, &names, home)) {
                 return Ok(Some((p, why.text())));
@@ -473,7 +489,12 @@ impl Drive {
             if let Some(why) = owner_of(&names) {
                 return Err(why);
             }
-            if is_program(&names) || has_parts(&names) {
+            let own = is_person(&names);
+            // Parts of programs lie about in Downloads and the like of a person.
+            let of_person =
+                |p: &Path| how.home == Some(p) || self.names(p).is_ok_and(|n| is_person(&n));
+            let usual = || collects(dir, None) && dir.parent().is_some_and(of_person);
+            if !own && (is_program(&names) || has_parts(&names) && !usual()) {
                 return Err(Why::Library);
             }
             if !self.may_change(dir) {
