@@ -1715,4 +1715,5 @@ Done on 2026-12-30, after the owner could not tidy up their folder below `Users`
 - No suggestion for 88 files. Among the new ones are 23 `.torrent` files, which the owner puts into Documents.
 - Still one person, and the rules about folders were changed after looking at labels of this drive, so the held back third is no fresh proof of those.
 - The language models are still not measured: all documents go into one folder.
-- With `--label` the window looks the same as for tidying up, and the owner took labelling for moving. Nothing was moved on the real drive so far.
+- With `--label` the window looks the same as for tidying up, and the owner took labelling for moving. Nothing was moved by that.
+- **First real move on NTFS, the same evening:** the owner moved 92 files out of Downloads. Checked against the journal: all there under the new place with the same number, size and time, none left at the old one, none replaced, all readable to the end. There were no sums of the contents from before.
